@@ -43,12 +43,23 @@ char g_logs_dir_utf8[kLogsPathCap * 3] = {};
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_crash_written{false};
 
+// Gene - Dec, 02, 2026: Suppress MSVC C4324 intentional cache-line alignment padding warning on BreadcrumbSlot (treated as error under /WX).
+// Old implementation:
+// struct alignas(64) BreadcrumbSlot {
+//   std::atomic<uint32_t> seq{0};
+//   uint64_t tick_ms = 0;
+//   DWORD tid = 0;
+//   char text[kBreadcrumbTextCap] = {};
+// };
+#pragma warning(push)
+#pragma warning(disable : 4324)
 struct alignas(64) BreadcrumbSlot {
   std::atomic<uint32_t> seq{0};
   uint64_t tick_ms = 0;
   DWORD tid = 0;
   char text[kBreadcrumbTextCap] = {};
 };
+#pragma warning(pop)
 
 struct BreadcrumbCopy {
   uint32_t seq = 0;

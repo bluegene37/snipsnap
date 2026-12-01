@@ -53,6 +53,8 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # System-level dependencies.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
+# Gene - Dec, 02, 2026: Pre-resolve keybinder-3.0 PkgConfig target before generated_plugins.cmake because hotkey_manager_linux 0.2.0 links PkgConfig::KEYBINDER prior to calling pkg_check_modules.
+pkg_check_modules(KEYBINDER REQUIRED IMPORTED_TARGET keybinder-3.0)
 
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
@@ -73,6 +75,11 @@ set_target_properties(${BINARY_NAME}
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
+
+# Gene - Dec, 02, 2026: Relax -Werror for upstream hotkey_manager_linux_plugin (contains -Wunused-variable, -Wsign-compare, and -Wsometimes-uninitialized warnings under Clang) while keeping -Wall -Werror strict on our runner.
+if(TARGET hotkey_manager_linux_plugin)
+  target_compile_options(hotkey_manager_linux_plugin PRIVATE -Wno-error)
+endif()
 
 
 # === Installation ===

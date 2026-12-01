@@ -122,11 +122,28 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
   }
 
   Future<void> _pickCustomFolder() async {
+    // Gene - Dec, 02, 2026: Migrated from deprecated FilePicker.getDirectoryPath to FilePicker.pickDirectory (file_picker ^13.4.0).
+    // Old implementation:
+    // try {
+    //   final selectedDir = await FilePicker.getDirectoryPath(
+    //     dialogTitle: 'Select Target Save Folder',
+    //   );
+    //   if (selectedDir != null && selectedDir.isNotEmpty) {
+    //     setState(() {
+    //       _selectedLocationKey = 'custom';
+    //       _customFolderPath = selectedDir;
+    //       _customFolderDisplay = p.basename(selectedDir);
+    //     });
+    //   }
+    // } catch (e) {
+    //   debugPrint('SnipSnap pick custom folder error: $e');
+    // }
     try {
-      final selectedDir = await FilePicker.getDirectoryPath(
+      final selectedUri = await FilePicker.pickDirectory(
         dialogTitle: 'Select Target Save Folder',
       );
-      if (selectedDir != null && selectedDir.isNotEmpty) {
+      final selectedDir = selectedUri?.toFilePath();
+      if (mounted && selectedDir != null && selectedDir.isNotEmpty) {
         setState(() {
           _selectedLocationKey = 'custom';
           _customFolderPath = selectedDir;
