@@ -84,9 +84,15 @@ enum AppShortcutAction {
     'Record entire desktop display as H.264 MP4',
   ),
   openImage('Open Image File', 'Import external image into editor'),
+  // Gene - Nov, 27, 2026: Clarify that pasteImage overlays onto an active image canvas or opens a new capture when empty.
+  // Old implementation:
+  // pasteImage(
+  //   'Paste from Clipboard',
+  //   'Import image from system clipboard into editor',
+  // ),
   pasteImage(
     'Paste from Clipboard',
-    'Import image from system clipboard into editor',
+    'Paste clipboard image onto active canvas, or as a new capture',
   ),
   copyToClipboard(
     'Copy to Clipboard',

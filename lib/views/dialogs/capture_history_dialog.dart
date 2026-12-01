@@ -24,6 +24,8 @@ class CaptureHistoryDialog extends StatefulWidget {
   final int imageRevision;
   final ValueChanged<CaptureItem> onSelectItem;
   final Future<void> Function(CaptureItem) onDeleteItem;
+  // Gene - Nov, 27, 2026: Added optional onInsertItemOnCanvas callback to insert archived images onto the active canvas.
+  final ValueChanged<CaptureItem>? onInsertItemOnCanvas;
   final VoidCallback? onOpenLibraryLocation;
   final ValueChanged<CaptureItem>? onRevealItemInFolder;
   final ArchiveHistoryPageLoader? loadPage;
@@ -39,6 +41,8 @@ class CaptureHistoryDialog extends StatefulWidget {
     this.imageRevision = 0,
     required this.onSelectItem,
     required this.onDeleteItem,
+    // Gene - Nov, 27, 2026: Accept optional onInsertItemOnCanvas callback.
+    this.onInsertItemOnCanvas,
     this.onOpenLibraryLocation,
     this.onRevealItemInFolder,
     this.loadPage,
@@ -777,6 +781,41 @@ class _CaptureHistoryDialogState extends State<CaptureHistoryDialog> {
                               Icons.check_rounded,
                               size: 11,
                               color: t.onActive,
+                            ),
+                          ),
+                        ),
+                      // Gene - Nov, 27, 2026: Quick-insert overlay button on non-active archive image cards to overlay onto the active canvas.
+                      if (!isSelected &&
+                          !item.isVideo &&
+                          widget.activeItem != null &&
+                          !widget.activeItem!.isVideo &&
+                          widget.onInsertItemOnCanvas != null)
+                        Positioned(
+                          top: 4,
+                          right: 4,
+                          child: Tooltip(
+                            message: 'Insert onto current canvas',
+                            child: Material(
+                              color: t.ink,
+                              borderRadius: BorderRadius.circular(4),
+                              child: InkWell(
+                                key: ValueKey(
+                                  'history-dialog-insert-${item.id}',
+                                ),
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: () {
+                                  widget.onInsertItemOnCanvas!(item);
+                                  Navigator.of(context).pop();
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.all(3),
+                                  child: Icon(
+                                    Icons.add_photo_alternate_rounded,
+                                    size: 12,
+                                    color: t.onActive,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),

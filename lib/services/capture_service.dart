@@ -217,10 +217,16 @@ class CaptureService {
   /// cdhash) meant a prompt on every screenshot while System Settings showed
   /// the toggle already on.
   static bool _screenCapturePromptShownThisLaunch = false;
+  // Gene - Dec, 01, 2026: Track whether the user opened Screen Recording Settings in this launch so we can re-probe live grants and offer non-destructive Relaunch instead of repeating modals.
+  static bool _settingsOpenedThisLaunch = false;
+
+  bool get hasOpenedScreenRecordingSettingsThisLaunch =>
+      _settingsOpenedThisLaunch;
 
   @visibleForTesting
   static void resetScreenCapturePromptForTesting() {
     _screenCapturePromptShownThisLaunch = false;
+    _settingsOpenedThisLaunch = false;
   }
 
   /// Whether the OS will actually let this app see the screen.
@@ -236,6 +242,26 @@ class CaptureService {
   ///
   /// True on platforms with no such gate, and true when the plugin is absent,
   /// so the `screencapture` fallback path is never blocked by this check.
+  // Gene - Dec, 01, 2026: Honor a live `true` return from `requestScreenCaptureAccess` so users who already enabled or just toggled Screen Recording never see a spurious permission dialog.
+  // Old implementation:
+  // Future<bool> hasScreenCapturePermission() async {
+  //   if (!Platform.isMacOS) return true;
+  //   try {
+  //     final granted =
+  //         await _channel.invokeMethod<bool>('screenCaptureAuthorized') ?? true;
+  //     if (granted) return true;
+  //     if (!_screenCapturePromptShownThisLaunch) {
+  //       _screenCapturePromptShownThisLaunch = true;
+  //       await _channel.invokeMethod<bool>('requestScreenCaptureAccess');
+  //     }
+  //     return false;
+  //   } on MissingPluginException catch (_) {
+  //     return true;
+  //   } catch (e) {
+  //     debugPrint('SnipSnap permission check error: $e');
+  //     return true;
+  //   }
+  // }
   Future<bool> hasScreenCapturePermission() async {
     if (!Platform.isMacOS) return true;
     try {
@@ -244,7 +270,10 @@ class CaptureService {
       if (granted) return true;
       if (!_screenCapturePromptShownThisLaunch) {
         _screenCapturePromptShownThisLaunch = true;
-        await _channel.invokeMethod<bool>('requestScreenCaptureAccess');
+        final grantedAfterRequest =
+            await _channel.invokeMethod<bool>('requestScreenCaptureAccess') ??
+            false;
+        if (grantedAfterRequest) return true;
       }
       return false;
     } on MissingPluginException catch (_) {
@@ -270,28 +299,98 @@ class CaptureService {
     }
   }
 
-  // Gene - Nov, 03, 2026: Added openAccessibilitySettings to deep-link users directly to Privacy & Security > Accessibility.
-  Future<void> openAccessibilitySettings() async {
+  // Gene - Dec, 01, 2026: Shared macOS System Settings opener and boolean channel helper, resetting the launch prompt guard when opening Screen Recording settings and adding non-destructive relaunchApp.
+  // Old implementation:
+  // Future<void> openAccessibilitySettings() async {
+  //   if (!Platform.isMacOS) return;
+  //   try {
+  //     final opened =
+  //         await _channel.invokeMethod<bool>('openAccessibilitySettings') ??
+  //         false;
+  //     if (!opened) {
+  //       await Process.run('open', [
+  //         'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+  //       ]);
+  //     }
+  //   } catch (e) {
+  //     try {
+  //       await Process.run('open', [
+  //         'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+  //       ]);
+  //     } catch (e2) {
+  //       debugPrint('SnipSnap could not open Accessibility settings: $e2');
+  //     }
+  //   }
+  // }
+  //
+  // Future<void> openScreenRecordingSettings() async {
+  //   if (!Platform.isMacOS) return;
+  //   try {
+  //     await Process.run('open', [
+  //       'x-apple.systempreferences:com.apple.preference.security'
+  //           '?Privacy_ScreenCapture',
+  //     ]);
+  //   } catch (e) {
+  //     debugPrint('SnipSnap could not open Screen Recording settings: $e');
+  //   }
+  // }
+  //
+  // Future<bool> resetScreenCapturePermissionAndRelaunch() async {
+  //   if (!Platform.isMacOS) return false;
+  //   try {
+  //     return await _channel.invokeMethod<bool>(
+  //           'resetScreenCapturePermissionAndRelaunch',
+  //         ) ??
+  //         false;
+  //   } on MissingPluginException catch (_) {
+  //     return false;
+  //   } catch (e) {
+  //     debugPrint('SnipSnap could not reset Screen Recording permission: $e');
+  //     return false;
+  //   }
+  // }
+  Future<void> _openMacPrivacySettings({
+    required String channelMethod,
+    required String settingsUrl,
+    required String errorLabel,
+  }) async {
     if (!Platform.isMacOS) return;
     try {
-      final opened =
-          await _channel.invokeMethod<bool>('openAccessibilitySettings') ??
-          false;
+      final opened = await _channel.invokeMethod<bool>(channelMethod) ?? false;
       if (!opened) {
-        await Process.run('open', [
-          'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
-        ]);
+        await Process.run('open', [settingsUrl]);
       }
-    } catch (e) {
+    } catch (_) {
       try {
-        await Process.run('open', [
-          'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
-        ]);
+        await Process.run('open', [settingsUrl]);
       } catch (e2) {
-        debugPrint('SnipSnap could not open Accessibility settings: $e2');
+        debugPrint('SnipSnap could not open $errorLabel settings: $e2');
       }
     }
   }
+
+  Future<bool> _invokeBoolChannelAction(
+    String method,
+    String errorLabel,
+  ) async {
+    if (!Platform.isMacOS) return false;
+    try {
+      return await _channel.invokeMethod<bool>(method) ?? false;
+    } on MissingPluginException catch (_) {
+      return false;
+    } catch (e) {
+      debugPrint('SnipSnap $errorLabel error: $e');
+      return false;
+    }
+  }
+
+  // Gene - Nov, 03, 2026: Added openAccessibilitySettings to deep-link users directly to Privacy & Security > Accessibility.
+  Future<void> openAccessibilitySettings() => _openMacPrivacySettings(
+    channelMethod: 'openAccessibilitySettings',
+    settingsUrl:
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+    errorLabel: 'Accessibility',
+  );
 
   /// Opens System Settings on the Screen Recording pane (macOS only).
   ///
@@ -299,31 +398,28 @@ class CaptureService {
   /// one toggle that matters; a no-op elsewhere.
   Future<void> openScreenRecordingSettings() async {
     if (!Platform.isMacOS) return;
-    try {
-      await Process.run('open', [
-        'x-apple.systempreferences:com.apple.preference.security'
-            '?Privacy_ScreenCapture',
-      ]);
-    } catch (e) {
-      debugPrint('SnipSnap could not open Screen Recording settings: $e');
-    }
+    _settingsOpenedThisLaunch = true;
+    // Allow the next capture click to re-probe live Screen Recording access
+    // once the user returns from System Settings.
+    _screenCapturePromptShownThisLaunch = false;
+    await _openMacPrivacySettings(
+      channelMethod: 'openScreenRecordingSettings',
+      settingsUrl:
+          'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+      errorLabel: 'Screen Recording',
+    );
   }
 
   // Gene - Nov, 25, 2026: Reset stale macOS TCC ScreenCapture entry (e.g. after upgrading from an ad-hoc build to a Developer ID signed release) and relaunch SnipSnap cleanly.
-  Future<bool> resetScreenCapturePermissionAndRelaunch() async {
-    if (!Platform.isMacOS) return false;
-    try {
-      return await _channel.invokeMethod<bool>(
-            'resetScreenCapturePermissionAndRelaunch',
-          ) ??
-          false;
-    } on MissingPluginException catch (_) {
-      return false;
-    } catch (e) {
-      debugPrint('SnipSnap could not reset Screen Recording permission: $e');
-      return false;
-    }
-  }
+  Future<bool> resetScreenCapturePermissionAndRelaunch() =>
+      _invokeBoolChannelAction(
+        'resetScreenCapturePermissionAndRelaunch',
+        'could not reset Screen Recording permission',
+      );
+
+  // Gene - Dec, 01, 2026: Non-destructive relaunch helper when macOS Screen Recording was toggled ON for a running process.
+  Future<bool> relaunchApp() =>
+      _invokeBoolChannelAction('relaunchApp', 'could not relaunch app');
 
   /// Returns [path] when it names a file with actual pixels in it, deleting it
   /// and returning null otherwise.

@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+// Gene - Nov, 27, 2026: Import path for auto-cleaned temp file path in readClipboardImageBytes.
+import 'package:path/path.dart' as p;
 
 class ClipboardService {
   // Gene - Nov, 08, 2026: Added native MethodChannel for <5ms NSPasteboard / Win32 clipboard image copy, paste, and file copy without spawning osascript or powershell.exe.
@@ -138,6 +140,38 @@ class ClipboardService {
       debugPrint('SnipSnap pasteImageFromClipboard error: $e');
     }
     return null;
+  }
+
+  // Gene - Nov, 27, 2026: Added readClipboardImageBytes using an auto-cleaned system temp file so pasting onto the active canvas never creates orphan files in Captures.
+  /// Reads an image from the system clipboard as PNG bytes without leaving any
+  /// capture file behind in the library directory.
+  static Future<Uint8List?> readClipboardImageBytes() async {
+    final tempPath = p.join(
+      Directory.systemTemp.path,
+      'snipsnap_clip_${DateTime.now().microsecondsSinceEpoch}.png',
+    );
+    String? savedPath;
+    try {
+      savedPath = await pasteImageFromClipboard(tempPath);
+      if (savedPath == null) return null;
+      final file = File(savedPath);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      return bytes.isEmpty ? null : bytes;
+    } catch (e) {
+      debugPrint('SnipSnap readClipboardImageBytes error: $e');
+      return null;
+    } finally {
+      for (final path in <String?>{tempPath, savedPath}) {
+        if (path == null) continue;
+        try {
+          final file = File(path);
+          if (await file.exists()) {
+            await file.delete();
+          }
+        } catch (_) {}
+      }
+    }
   }
 
   /// Copies a file URL (such as an `.mp4` screen recording) to the system clipboard.

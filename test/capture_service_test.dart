@@ -140,9 +140,11 @@ void main() {
     // on screen. It must now preflight every time but request only once per
     // launch.
     bool authorized = false;
+    bool requestResult = false;
 
     setUp(() {
       authorized = false;
+      requestResult = false;
       CaptureService.resetScreenCapturePromptForTesting();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(const MethodChannel('snipsnap/capture'), (
@@ -153,13 +155,18 @@ void main() {
               case 'screenCaptureAuthorized':
                 return authorized;
               case 'requestScreenCaptureAccess':
-                // The real call returns false until the app is relaunched.
-                return false;
+                // The real call returns false unless ScreenCaptureKit/window probing confirms access.
+                return requestResult;
               // Gene - Nov, 03, 2026: Mock handlers for accessibility check and open settings.
               case 'accessibilityAuthorized':
                 return authorized;
               case 'openAccessibilitySettings':
                 return true;
+              // Gene - Dec, 01, 2026: Mock handlers for Screen Recording settings deep link and non-destructive relaunch.
+              case 'openScreenRecordingSettings':
+                return true;
+              case 'relaunchApp':
+                return authorized;
               // Gene - Nov, 25, 2026: Mock handler for resetScreenCapturePermissionAndRelaunch.
               case 'resetScreenCapturePermissionAndRelaunch':
                 return authorized;
@@ -270,6 +277,79 @@ void main() {
             (c) => c.method == 'resetScreenCapturePermissionAndRelaunch',
           ),
           hasLength(2),
+        );
+      },
+      skip: skipOffMacOS,
+    );
+
+    // Gene - Dec, 01, 2026: Regression tests for stale preflight / live-grant detection, Settings prompt re-arm, and non-destructive relaunch.
+    test(
+      'stale preflight but live request returns true: returns true so no permission dialog pops up',
+      () async {
+        authorized = false;
+        requestResult = true;
+
+        expect(await captureService.hasScreenCapturePermission(), isTrue);
+        expect(
+          methodCalls.where((c) => c.method == 'screenCaptureAuthorized'),
+          hasLength(1),
+        );
+        expect(
+          methodCalls.where((c) => c.method == 'requestScreenCaptureAccess'),
+          hasLength(1),
+        );
+      },
+      skip: skipOffMacOS,
+    );
+
+    test(
+      'openScreenRecordingSettings resets prompt guard so next check re-probes live permission',
+      () async {
+        authorized = false;
+        requestResult = false;
+        expect(await captureService.hasScreenCapturePermission(), isFalse);
+        expect(
+          captureService.hasOpenedScreenRecordingSettingsThisLaunch,
+          isFalse,
+        );
+
+        await captureService.openScreenRecordingSettings();
+        expect(
+          captureService.hasOpenedScreenRecordingSettingsThisLaunch,
+          isTrue,
+        );
+        expect(
+          methodCalls.where((c) => c.method == 'openScreenRecordingSettings'),
+          hasLength(1),
+        );
+
+        requestResult = true;
+        expect(await captureService.hasScreenCapturePermission(), isTrue);
+        expect(
+          methodCalls.where((c) => c.method == 'requestScreenCaptureAccess'),
+          hasLength(2),
+        );
+      },
+      skip: skipOffMacOS,
+    );
+
+    test(
+      'relaunchApp: invokes native relaunchApp without resetting TCC',
+      () async {
+        authorized = true;
+        expect(await captureService.relaunchApp(), isTrue);
+        authorized = false;
+        expect(await captureService.relaunchApp(), isFalse);
+
+        expect(
+          methodCalls.where((c) => c.method == 'relaunchApp'),
+          hasLength(2),
+        );
+        expect(
+          methodCalls.where(
+            (c) => c.method == 'resetScreenCapturePermissionAndRelaunch',
+          ),
+          isEmpty,
         );
       },
       skip: skipOffMacOS,

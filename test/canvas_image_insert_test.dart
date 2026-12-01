@@ -1,0 +1,740 @@
+// Gene - Nov, 27, 2026: Unit & widget tests for inserting external images onto the active canvas via CanvasImageInsert, ClipboardService, EditorCanvas, StylePicker, HeaderBar, ToolSidebar, GallerySidebar, and CaptureHistoryDialog.
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:snipsnap/models/annotation.dart';
+import 'package:snipsnap/models/capture_item.dart';
+import 'package:snipsnap/services/clipboard_service.dart';
+import 'package:snipsnap/services/render_service.dart';
+import 'package:snipsnap/utils/canvas_image_insert.dart';
+import 'package:snipsnap/utils/constants.dart';
+import 'package:snipsnap/utils/snip_theme.dart';
+import 'package:snipsnap/views/components/header_bar.dart';
+import 'package:snipsnap/views/components/style_picker.dart';
+import 'package:snipsnap/views/components/tool_sidebar.dart';
+import 'package:snipsnap/views/dialogs/capture_history_dialog.dart';
+import 'package:snipsnap/views/editor_canvas.dart';
+import 'package:snipsnap/views/gallery_sidebar.dart';
+
+import 'support/base_image_settle.dart';
+
+Uint8List _solidPng(int w, int h, {int r = 20, int g = 140, int b = 220}) {
+  final image = img.Image(width: w, height: h);
+  img.fill(image, color: img.ColorRgb8(r, g, b));
+  return Uint8List.fromList(img.encodePng(image));
+}
+
+Uint8List _solidJpg(int w, int h, {int r = 220, int g = 80, int b = 40}) {
+  final image = img.Image(width: w, height: h);
+  img.fill(image, color: img.ColorRgb8(r, g, b));
+  return Uint8List.fromList(img.encodeJpg(image));
+}
+
+CaptureItem _captureItem(
+  String id, {
+  CaptureMediaType mediaType = CaptureMediaType.image,
+  DateTime? createdAt,
+}) => CaptureItem(
+  id: id,
+  filePath: mediaType == CaptureMediaType.video
+      ? '/nonexistent/$id.mp4'
+      : '/nonexistent/$id.png',
+  title: 'Capture $id',
+  createdAt: createdAt ?? DateTime(2026, 11, 27, 12, 0),
+  mediaType: mediaType,
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('CanvasImageInsert.computePlacementRect', () {
+    test('keeps 1:1 native pixel size and centers small overlays', () {
+      final rect = CanvasImageInsert.computePlacementRect(
+        baseSize: const Size(1000, 800),
+        overlaySize: const Size(200, 100),
+      );
+      expect(rect, const Rect.fromLTWH(400, 350, 200, 100));
+    });
+
+    test('scales oversized landscape overlay proportionally within 80%', () {
+      final rect = CanvasImageInsert.computePlacementRect(
+        baseSize: const Size(1000, 800),
+        overlaySize: const Size(2000, 1000),
+      );
+      // Max allowed box is 800 x 640; width binds: scale = 800 / 2000 = 0.4
+      expect(rect.width, closeTo(800, 0.01));
+      expect(rect.height, closeTo(400, 0.01));
+      expect(rect.left, closeTo(100, 0.01));
+      expect(rect.top, closeTo(200, 0.01));
+    });
+
+    test('scales oversized portrait overlay proportionally within 80%', () {
+      final rect = CanvasImageInsert.computePlacementRect(
+        baseSize: const Size(1000, 800),
+        overlaySize: const Size(500, 1600),
+      );
+      // Max allowed box is 800 x 640; height binds: scale = 640 / 1600 = 0.4
+      expect(rect.width, closeTo(200, 0.01));
+      expect(rect.height, closeTo(640, 0.01));
+      expect(rect.left, closeTo(400, 0.01));
+      expect(rect.top, closeTo(80, 0.01));
+    });
+
+    test('cascades consecutive inserts diagonally and stays inside bounds', () {
+      final first = CanvasImageInsert.buildPatchAnnotation(
+        id: 'p1',
+        imageBytes: Uint8List(0),
+        baseSize: const Size(1000, 800),
+        overlaySize: const Size(200, 100),
+      );
+      final second = CanvasImageInsert.computePlacementRect(
+        baseSize: const Size(1000, 800),
+        overlaySize: const Size(200, 100),
+        existingAnnotations: [first],
+      );
+      final firstRect = Rect.fromPoints(first.startPoint!, first.endPoint!);
+      expect(second.topLeft.dx, greaterThan(firstRect.topLeft.dx));
+      expect(second.topLeft.dy, greaterThan(firstRect.topLeft.dy));
+      expect(second.right, lessThanOrEqualTo(1000));
+      expect(second.bottom, lessThanOrEqualTo(800));
+    });
+
+    test('returns Rect.zero for degenerate sizes', () {
+      expect(
+        CanvasImageInsert.computePlacementRect(
+          baseSize: Size.zero,
+          overlaySize: const Size(100, 100),
+        ),
+        Rect.zero,
+      );
+      expect(
+        CanvasImageInsert.computePlacementRect(
+          baseSize: const Size(800, 600),
+          overlaySize: const Size(0, 100),
+        ),
+        Rect.zero,
+      );
+    });
+  });
+
+  group('CanvasImageInsert.prepareImageBytes', () {
+    test(
+      'accepts valid PNG and returns original bytes and dimensions',
+      () async {
+        final png = _solidPng(64, 48);
+        final prepared = await CanvasImageInsert.prepareImageBytes(png);
+        expect(prepared, isNotNull);
+        expect(prepared!.bytes, same(png));
+        expect(prepared.size, const Size(64, 48));
+      },
+    );
+
+    test('accepts valid JPEG and returns dimensions', () async {
+      final jpg = _solidJpg(90, 60);
+      final prepared = await CanvasImageInsert.prepareImageBytes(jpg);
+      expect(prepared, isNotNull);
+      expect(prepared!.size, const Size(90, 60));
+    });
+
+    test('returns null for empty or corrupt bytes', () async {
+      expect(await CanvasImageInsert.prepareImageBytes(Uint8List(0)), isNull);
+      expect(
+        await CanvasImageInsert.prepareImageBytes(
+          Uint8List.fromList([1, 2, 3, 4, 5, 6]),
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('CanvasImageInsert + RenderService.renderFlattenedPng', () {
+    test('composites an inserted imagePatch onto the base canvas', () async {
+      final tempDir = await Directory.systemTemp.createTemp('snipsnap_ins_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final basePath = '${tempDir.path}/base.png';
+      await File(
+        basePath,
+      ).writeAsBytes(_solidPng(200, 200, r: 240, g: 240, b: 240));
+      final overlayBytes = _solidPng(60, 40, r: 220, g: 30, b: 30);
+
+      final patch = CanvasImageInsert.buildPatchAnnotation(
+        id: 'overlay-1',
+        imageBytes: overlayBytes,
+        baseSize: const Size(200, 200),
+        overlaySize: const Size(60, 40),
+      );
+      expect(patch.tool, CanvasTool.imagePatch);
+      expect(patch.patchBytes, same(overlayBytes));
+
+      final flattened = await RenderService.renderFlattenedPng(
+        imagePath: basePath,
+        annotations: [patch],
+        canvasSize: const Size(400, 400),
+      );
+      expect(flattened, isNotNull);
+
+      final decoded = img.decodePng(flattened!)!;
+      expect(decoded.width, 200);
+      expect(decoded.height, 200);
+
+      // Center pixel should now reflect the red overlay.
+      final center = decoded.getPixel(100, 100);
+      expect(center.r, greaterThan(180));
+      expect(center.g, lessThan(80));
+      expect(center.b, lessThan(80));
+
+      // Corner pixel should remain light gray background.
+      final corner = decoded.getPixel(5, 5);
+      expect(corner.r, greaterThan(200));
+      expect(corner.g, greaterThan(200));
+    });
+  });
+
+  group('ClipboardService.readClipboardImageBytes', () {
+    const channel = MethodChannel('snipsnap/capture');
+    final skipWithoutNativeChannel = !(Platform.isMacOS || Platform.isWindows);
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    test('returns pasted PNG bytes and deletes the temporary file', () async {
+      final payload = _solidPng(16, 12);
+      String? createdTempPath;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+            if (call.method == 'pasteImageFromClipboard') {
+              final args = call.arguments as Map<Object?, Object?>;
+              createdTempPath = args['targetPath'] as String;
+              await File(createdTempPath!).writeAsBytes(payload);
+              return createdTempPath;
+            }
+            return null;
+          });
+
+      final bytes = await ClipboardService.readClipboardImageBytes();
+      expect(bytes, isNotNull);
+      expect(bytes, equals(payload));
+      expect(createdTempPath, isNotNull);
+      expect(File(createdTempPath!).existsSync(), isFalse);
+    }, skip: skipWithoutNativeChannel);
+
+    test('returns null when clipboard has no image', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async => null);
+
+      final bytes = await ClipboardService.readClipboardImageBytes();
+      expect(bytes, isNull);
+    });
+  });
+
+  group('EditorCanvas patch sync & selection preservation', () {
+    testWidgets(
+      'switching tool to Select while assigning a new imagePatch preserves selection chrome',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('snipsnap_ec_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final basePath = '${tempDir.path}/base.png';
+        File(basePath).writeAsBytesSync(_solidPng(400, 300));
+
+        final repaintKey = GlobalKey();
+        final selectCallbacks = <Annotation?>[];
+
+        Widget buildCanvas({
+          required CanvasTool tool,
+          required List<Annotation> annotations,
+          String? selectedId,
+        }) {
+          return SnipThemeScope(
+            theme: SnipTheme.forMode(SnipThemeMode.dark),
+            child: MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 600,
+                  height: 500,
+                  child: EditorCanvas(
+                    imagePath: basePath,
+                    annotations: annotations,
+                    activeTool: tool,
+                    selectedAnnotationId: selectedId,
+                    onSelectAnnotation: selectCallbacks.add,
+                    activeColor: const Color(0xFFEF4444),
+                    strokeWidth: 4,
+                    fontSize: 16,
+                    isFilled: false,
+                    stepCounter: 1,
+                    onAnnotationAdded: (_) {},
+                    onStepCounterIncremented: (_) {},
+                    repaintBoundaryKey: repaintKey,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.runAsync(() async {
+          await tester.pumpWidget(
+            buildCanvas(tool: CanvasTool.arrow, annotations: const []),
+          );
+          await settleBaseImage(tester, expected: const Size(400, 300));
+        });
+        await tester.pumpAndSettle();
+
+        final patch = CanvasImageInsert.buildPatchAnnotation(
+          id: 'pasted-1',
+          imageBytes: _solidPng(80, 60, r: 220, g: 40, b: 40),
+          baseSize: const Size(400, 300),
+          overlaySize: const Size(80, 60),
+        );
+
+        await tester.runAsync(() async {
+          await tester.pumpWidget(
+            buildCanvas(
+              tool: CanvasTool.select,
+              annotations: [patch],
+              selectedId: patch.id,
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+          await tester.pump();
+        });
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('selection-action-duplicate')),
+          findsOneWidget,
+        );
+        expect(selectCallbacks, isNot(contains(null)));
+      },
+    );
+
+    testWidgets('rapid consecutive patch list updates settle without errors', (
+      tester,
+    ) async {
+      final tempDir = Directory.systemTemp.createTempSync('snipsnap_ec_race_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final basePath = '${tempDir.path}/base.png';
+      File(basePath).writeAsBytesSync(_solidPng(400, 300));
+      final repaintKey = GlobalKey();
+
+      Widget buildCanvas(List<Annotation> annotations) {
+        return SnipThemeScope(
+          theme: SnipTheme.forMode(SnipThemeMode.light),
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600,
+                height: 500,
+                child: EditorCanvas(
+                  imagePath: basePath,
+                  annotations: annotations,
+                  activeTool: CanvasTool.select,
+                  activeColor: const Color(0xFF000000),
+                  strokeWidth: 4,
+                  fontSize: 16,
+                  isFilled: false,
+                  stepCounter: 1,
+                  onAnnotationAdded: (_) {},
+                  onStepCounterIncremented: (_) {},
+                  repaintBoundaryKey: repaintKey,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      await tester.runAsync(() async {
+        await tester.pumpWidget(buildCanvas(const []));
+        await settleBaseImage(tester, expected: const Size(400, 300));
+      });
+      await tester.pumpAndSettle();
+
+      final p1 = CanvasImageInsert.buildPatchAnnotation(
+        id: 'p1',
+        imageBytes: _solidPng(60, 40, r: 200, g: 30, b: 30),
+        baseSize: const Size(400, 300),
+        overlaySize: const Size(60, 40),
+      );
+      final p2 = CanvasImageInsert.buildPatchAnnotation(
+        id: 'p2',
+        imageBytes: _solidPng(70, 50, r: 30, g: 200, b: 30),
+        baseSize: const Size(400, 300),
+        overlaySize: const Size(70, 50),
+        existingAnnotations: [p1],
+      );
+
+      await tester.runAsync(() async {
+        await tester.pumpWidget(buildCanvas([p1]));
+        await tester.pumpWidget(buildCanvas([p1, p2]));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await tester.pump();
+      });
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('StylePicker imagePatch properties', () {
+    testWidgets(
+      'hides Color swatches while keeping Opacity and layer quick actions',
+      (tester) async {
+        final patch = CanvasImageInsert.buildPatchAnnotation(
+          id: 'patch-1',
+          imageBytes: _solidPng(50, 50),
+          baseSize: const Size(500, 500),
+          overlaySize: const Size(50, 50),
+        );
+
+        await tester.pumpWidget(
+          SnipThemeScope(
+            theme: SnipTheme.forMode(SnipThemeMode.dark),
+            child: MaterialApp(
+              home: Scaffold(
+                body: StylePicker(
+                  selectedColor: const Color(0xFFEF4444),
+                  onColorChanged: (_) {},
+                  strokeWidth: 4,
+                  onStrokeWidthChanged: (_) {},
+                  opacity: 0.8,
+                  onOpacityChanged: (_) {},
+                  fontSize: 18,
+                  onFontSizeChanged: (_) {},
+                  isFilled: false,
+                  onFillChanged: (_) {},
+                  activeTool: CanvasTool.select,
+                  selectedAnnotation: patch,
+                  onDuplicateSelected: () {},
+                  onBringToFront: () {},
+                  onSendToBack: () {},
+                  onDeleteSelected: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        tester.takeException();
+
+        expect(find.text('COLOR'), findsNothing);
+        expect(find.text('OPACITY'), findsOneWidget);
+        expect(find.byIcon(Icons.copy_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.flip_to_front_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.flip_to_back_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+      },
+    );
+  });
+
+  group('HeaderBar canvas insert & paste menu', () {
+    Widget buildHeader(
+      double width, {
+      VoidCallback? onPasteOntoCanvas,
+      VoidCallback? onInsertImageOnCanvas,
+      VoidCallback? onPasteFromClipboard,
+    }) {
+      return SnipThemeScope(
+        theme: SnipTheme.forMode(SnipThemeMode.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: width,
+              child: HeaderBar(
+                onSnipInteractive: () {},
+                onImportImage: () {},
+                onPasteFromClipboard: onPasteFromClipboard,
+                onPasteOntoCanvas: onPasteOntoCanvas,
+                onInsertImageOnCanvas: onInsertImageOnCanvas,
+                onUndo: () {},
+                onRedo: () {},
+                onClear: () {},
+                onCopyToClipboard: () {},
+                onSaveAs: () {},
+                onToggleSidebar: () {},
+                onOpenShortcutSettings: () {},
+                onToggleThemeMode: () {},
+                onOpenAboutDialog: () {},
+                canUndo: false,
+                canRedo: false,
+                isSidebarOpen: true,
+                hasCapture: true,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    for (final width in <double>[720, 1440]) {
+      testWidgets('lays out without overflow at ${width.toInt()}px', (
+        tester,
+      ) async {
+        tester.view.physicalSize = Size(width, 700);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          buildHeader(
+            width,
+            onPasteOntoCanvas: () {},
+            onInsertImageOnCanvas: () {},
+            onPasteFromClipboard: () {},
+          ),
+        );
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets(
+      'Capture Modes menu shows and triggers Paste onto Canvas, Insert Image, and Paste as New Capture',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 700);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var pastedCanvas = 0;
+        var insertedFile = 0;
+        var pastedNew = 0;
+
+        await tester.pumpWidget(
+          buildHeader(
+            1440,
+            onPasteOntoCanvas: () => pastedCanvas++,
+            onInsertImageOnCanvas: () => insertedFile++,
+            onPasteFromClipboard: () => pastedNew++,
+          ),
+        );
+
+        Future<void> openMenuAndTap(String label) async {
+          await tester.tap(find.byTooltip('Capture Modes'));
+          await tester.pumpAndSettle();
+          expect(find.text(label), findsOneWidget);
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+        }
+
+        await openMenuAndTap('Paste onto Canvas');
+        expect(pastedCanvas, 1);
+
+        await openMenuAndTap('Insert Image onto Canvas…');
+        expect(insertedFile, 1);
+
+        await openMenuAndTap('Paste as New Capture');
+        expect(pastedNew, 1);
+      },
+    );
+  });
+
+  group('ToolSidebar Insert Image button', () {
+    testWidgets('renders Image button when wired and triggers callback', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(400, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var tapped = 0;
+      await tester.pumpWidget(
+        SnipThemeScope(
+          theme: SnipTheme.forMode(SnipThemeMode.light),
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 1300,
+                child: ToolSidebar(
+                  activeTool: CanvasTool.select,
+                  onToolSelected: (_) {},
+                  onInsertImage: () => tapped++,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final btn = find.byKey(const ValueKey('tool-sidebar-insert-image'));
+      expect(btn, findsOneWidget);
+      await tester.tap(btn);
+      expect(tapped, 1);
+    });
+  });
+
+  group('GallerySidebar quick-insert overlay', () {
+    testWidgets(
+      'shows insert button only on non-active image cards and inserts without switching capture',
+      (tester) async {
+        final active = _captureItem('a');
+        final otherImg = _captureItem('b');
+        final video = _captureItem('v', mediaType: CaptureMediaType.video);
+
+        final selected = <CaptureItem>[];
+        final inserted = <CaptureItem>[];
+
+        await tester.pumpWidget(
+          SnipThemeScope(
+            theme: SnipTheme.forMode(SnipThemeMode.dark),
+            child: MaterialApp(
+              home: Scaffold(
+                body: GallerySidebar(
+                  items: [active, otherImg, video],
+                  activeItem: active,
+                  onSelectItem: selected.add,
+                  onDeleteItem: (_) {},
+                  onClose: () {},
+                  onInsertItemOnCanvas: inserted.add,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('insert-item-on-canvas-a')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('insert-item-on-canvas-v')),
+          findsNothing,
+        );
+        final insertBtn = find.byKey(const ValueKey('insert-item-on-canvas-b'));
+        expect(insertBtn, findsOneWidget);
+
+        await tester.tap(insertBtn);
+        await tester.pumpAndSettle();
+
+        expect(inserted.map((c) => c.id), ['b']);
+        expect(selected, isEmpty);
+      },
+    );
+
+    testWidgets('hides insert buttons when active capture is a video', (
+      tester,
+    ) async {
+      final activeVideo = _captureItem('v', mediaType: CaptureMediaType.video);
+      final otherImg = _captureItem('b');
+
+      await tester.pumpWidget(
+        SnipThemeScope(
+          theme: SnipTheme.forMode(SnipThemeMode.dark),
+          child: MaterialApp(
+            home: Scaffold(
+              body: GallerySidebar(
+                items: [activeVideo, otherImg],
+                activeItem: activeVideo,
+                onSelectItem: (_) {},
+                onDeleteItem: (_) {},
+                onClose: () {},
+                onInsertItemOnCanvas: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('insert-item-on-canvas-b')),
+        findsNothing,
+      );
+    });
+  });
+
+  group('CaptureHistoryDialog quick-insert overlay', () {
+    testWidgets(
+      'shows insert button on non-active image cards and calls onInsertItemOnCanvas',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final now = DateTime(2026, 11, 27, 12, 0);
+        final cutoff = DateTime(2026, 11, 20);
+        final active = _captureItem('active', createdAt: now);
+        final oldImg = _captureItem(
+          'old_img',
+          createdAt: DateTime(2026, 11, 18, 10, 0),
+        );
+        final oldVid = _captureItem(
+          'old_vid',
+          mediaType: CaptureMediaType.video,
+          createdAt: DateTime(2026, 11, 18, 9, 0),
+        );
+
+        final inserted = <CaptureItem>[];
+        final selected = <CaptureItem>[];
+
+        await tester.pumpWidget(
+          SnipThemeScope(
+            theme: SnipTheme.forMode(SnipThemeMode.light),
+            child: MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => ElevatedButton(
+                    onPressed: () {
+                      showDialog<void>(
+                        context: context,
+                        builder: (_) => CaptureHistoryDialog(
+                          recentCutoff: cutoff,
+                          olderCount: 2,
+                          activeItem: active,
+                          nowOverride: now,
+                          onSelectItem: selected.add,
+                          onDeleteItem: (_) async {},
+                          onInsertItemOnCanvas: inserted.add,
+                          loadPage:
+                              ({
+                                before,
+                                required limit,
+                                required offset,
+                              }) async {
+                                final pool = [oldImg, oldVid];
+                                return (
+                                  items: pool,
+                                  dbCount: pool.length,
+                                  hasMore: false,
+                                );
+                              },
+                        ),
+                      );
+                    },
+                    child: const Text('Open'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('history-dialog-insert-old_vid')),
+          findsNothing,
+        );
+        final insertBtn = find.byKey(
+          const ValueKey('history-dialog-insert-old_img'),
+        );
+        expect(insertBtn, findsOneWidget);
+
+        await tester.tap(insertBtn);
+        await tester.pumpAndSettle();
+
+        expect(inserted.map((c) => c.id), ['old_img']);
+        expect(selected, isEmpty);
+      },
+    );
+  });
+}

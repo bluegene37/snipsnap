@@ -77,6 +77,8 @@ class ToolSidebar extends StatelessWidget {
   final ValueChanged<ShapeKind>? onShapeKindSelected;
   final bool isSidebarOpen;
   final VoidCallback? onToggleSidebar;
+  // Gene - Nov, 27, 2026: Optional action button to insert an image file onto the active canvas.
+  final VoidCallback? onInsertImage;
 
   const ToolSidebar({
     super.key,
@@ -86,6 +88,7 @@ class ToolSidebar extends StatelessWidget {
     this.onShapeKindSelected,
     this.isSidebarOpen = true,
     this.onToggleSidebar,
+    this.onInsertImage,
   });
 
   static const tools = [
@@ -313,6 +316,66 @@ class ToolSidebar extends StatelessWidget {
                             color: t.border,
                           ),
                         ),
+                    ],
+                    // Gene - Nov, 27, 2026: Add compact Insert Image action at the bottom of the tool rail when wired.
+                    if (onInsertImage != null) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 1, 8, 6),
+                        child: Divider(
+                          height: 1,
+                          thickness: 1,
+                          color: t.border,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 5),
+                        child: Tooltip(
+                          message: 'Insert image onto canvas from file',
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              key: const ValueKey('tool-sidebar-insert-image'),
+                              borderRadius: BorderRadius.circular(t.radius),
+                              onTap: onInsertImage,
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 150),
+                                width: 56,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 6,
+                                  horizontal: 4,
+                                ),
+                                decoration: t.controlDecoration(active: false),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.add_photo_alternate_outlined,
+                                      size: 20,
+                                      color: t.controlForeground(active: false),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Image',
+                                      style: TextStyle(
+                                        color: t.controlForeground(
+                                          active: false,
+                                          dim: true,
+                                        ),
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
                   ],
                 ),

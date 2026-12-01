@@ -50,6 +50,8 @@ class GallerySidebar extends StatefulWidget {
   // Gene - Nov, 25, 2026: Added olderCount, onBrowseArchive, and nowOverride for 7-day tray scoping and date-grouped archive access.
   final int olderCount;
   final VoidCallback? onBrowseArchive;
+  // Gene - Nov, 27, 2026: Added optional onInsertItemOnCanvas callback to overlay a gallery image onto the active canvas.
+  final ValueChanged<CaptureItem>? onInsertItemOnCanvas;
 
   @visibleForTesting
   final DateTime? nowOverride;
@@ -103,6 +105,8 @@ class GallerySidebar extends StatefulWidget {
     this.onLoadMore,
     this.olderCount = 0,
     this.onBrowseArchive,
+    // Gene - Nov, 27, 2026: Accept optional onInsertItemOnCanvas callback.
+    this.onInsertItemOnCanvas,
     this.nowOverride,
   });
 
@@ -1389,6 +1393,60 @@ class _GallerySidebarState extends State<GallerySidebar> {
                                                                     size: 11,
                                                                     color: t
                                                                         .onActive,
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                            // Gene - Nov, 27, 2026: Quick-insert overlay button on non-active image thumbnails to paste onto the active image canvas.
+                                                            if (!isSelected &&
+                                                                !item.isVideo &&
+                                                                widget.activeItem !=
+                                                                    null &&
+                                                                !widget
+                                                                    .activeItem!
+                                                                    .isVideo &&
+                                                                widget.onInsertItemOnCanvas !=
+                                                                    null)
+                                                              Positioned(
+                                                                top: 4,
+                                                                right: 4,
+                                                                child: Tooltip(
+                                                                  message:
+                                                                      'Insert onto current canvas',
+                                                                  child: Material(
+                                                                    color:
+                                                                        t.ink,
+                                                                    borderRadius:
+                                                                        BorderRadius.circular(
+                                                                          4,
+                                                                        ),
+                                                                    child: InkWell(
+                                                                      key: ValueKey(
+                                                                        'insert-item-on-canvas-${item.id}',
+                                                                      ),
+                                                                      borderRadius:
+                                                                          BorderRadius.circular(
+                                                                            4,
+                                                                          ),
+                                                                      onTap: () =>
+                                                                          widget
+                                                                              .onInsertItemOnCanvas!(
+                                                                            item,
+                                                                          ),
+                                                                      child: Padding(
+                                                                        padding:
+                                                                            const EdgeInsets.all(
+                                                                              3,
+                                                                            ),
+                                                                        child: Icon(
+                                                                          Icons
+                                                                              .add_photo_alternate_rounded,
+                                                                          size:
+                                                                              12,
+                                                                          color:
+                                                                              t.onActive,
+                                                                        ),
+                                                                      ),
+                                                                    ),
                                                                   ),
                                                                 ),
                                                               ),

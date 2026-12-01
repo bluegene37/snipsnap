@@ -577,6 +577,8 @@ class _MainScreenState extends State<MainScreen> {
   // Gene - Nov, 08, 2026: Added ScreenRecordingController and auto-copy after capture preference.
   late final ScreenRecordingController _recordingController;
   bool _autoCopyAfterCapture = false;
+  // Gene - Dec, 01, 2026: Show the blocking Screen Recording modal at most once per launch so subsequent clicks stay non-intrusive.
+  bool _permissionDialogShownThisLaunch = false;
   // Gene - Nov, 13, 2026: Per-video edit undo history for non-destructive Snagit Cut/Trim with 1-click Undo / Restore Original.
   final Map<String, List<({String filePath, int durationMs})>>
   _videoEditUndoStacks = {};
@@ -2060,25 +2062,106 @@ class _MainScreenState extends State<MainScreen> {
   //   );
   //   return false;
   // }
+  // Gene - Dec, 01, 2026: Show the blocking Screen Recording modal at most once per launch, offer non-destructive Relaunch when already toggled ON, and avoid re-popping when Settings was just opened.
+  // Old implementation:
+  // Future<bool> _ensureCapturePermission() async {
+  //   if (await _captureService.hasScreenCapturePermission()) return true;
+  //   if (!mounted) return false;
+  //   final dialogCtx = _dialogContext;
+  //   if (dialogCtx == null || !dialogCtx.mounted) {
+  //     _showToast(
+  //       'SnipSnap needs Screen Recording access. In System Settings > Privacy & '
+  //       'Security > Screen Recording, turn SnipSnap on. If already on, remove SnipSnap '
+  //       'using the [-] button first, then quit & reopen SnipSnap.',
+  //       duration: const Duration(seconds: 10),
+  //       action: SnackBarAction(
+  //         label: 'Open Settings',
+  //         textColor: _theme.emphasis,
+  //         onPressed: () =>
+  //             unawaited(_captureService.openScreenRecordingSettings()),
+  //       ),
+  //     );
+  //     return false;
+  //   }
+  //   final t = _theme;
+  //   await showDialog<void>(
+  //     context: dialogCtx,
+  //     builder: (ctx) => AlertDialog(
+  //       backgroundColor: t.surfaceRaised,
+  //       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+  //       title: Text(
+  //         'Screen Recording Permission Needed',
+  //         style: TextStyle(
+  //           color: t.ink,
+  //           fontSize: 16,
+  //           fontWeight: FontWeight.w600,
+  //         ),
+  //       ),
+  //       content: SizedBox(
+  //         width: 440,
+  //         child: Text(
+  //           'SnipSnap needs macOS Screen Recording access to capture your screen.\n\n'
+  //           'If SnipSnap is already toggled ON in System Settings (which happens once '
+  //           'after upgrading from an older unsigned build), click Reset & Reopen to '
+  //           'clear the stale macOS entry automatically, then allow permission once — '
+  //           'future signed updates will keep it automatically.',
+  //           style: TextStyle(color: t.inkMuted, fontSize: 13, height: 1.45),
+  //         ),
+  //       ),
+  //       actions: [
+  //         TextButton(
+  //           onPressed: () => Navigator.of(ctx).pop(),
+  //           child: Text('Later', style: TextStyle(color: t.inkMuted)),
+  //         ),
+  //         OutlinedButton(
+  //           onPressed: () {
+  //             Navigator.of(ctx).pop();
+  //             unawaited(
+  //               _captureService.resetScreenCapturePermissionAndRelaunch(),
+  //             );
+  //           },
+  //           child: Text('Reset & Reopen', style: TextStyle(color: t.ink)),
+  //         ),
+  //         FilledButton(
+  //           style: FilledButton.styleFrom(backgroundColor: t.emphasis),
+  //           onPressed: () {
+  //             Navigator.of(ctx).pop();
+  //             unawaited(_captureService.openScreenRecordingSettings());
+  //           },
+  //           child: const Text('Open Settings'),
+  //         ),
+  //       ],
+  //     ),
+  //   );
+  //   return false;
+  // }
   Future<bool> _ensureCapturePermission() async {
     if (await _captureService.hasScreenCapturePermission()) return true;
     if (!mounted) return false;
     final dialogCtx = _dialogContext;
-    if (dialogCtx == null || !dialogCtx.mounted) {
+    if (_permissionDialogShownThisLaunch ||
+        dialogCtx == null ||
+        !dialogCtx.mounted) {
+      final openedSettings =
+          _captureService.hasOpenedScreenRecordingSettingsThisLaunch;
       _showToast(
-        'SnipSnap needs Screen Recording access. In System Settings > Privacy & '
-        'Security > Screen Recording, turn SnipSnap on. If already on, remove SnipSnap '
-        'using the [-] button first, then quit & reopen SnipSnap.',
-        duration: const Duration(seconds: 10),
+        openedSettings
+            ? 'If SnipSnap is toggled ON in Screen Recording, click Relaunch so macOS applies it.'
+            : 'SnipSnap needs Screen Recording access. Turn SnipSnap ON in Settings, or Relaunch if already enabled.',
+        duration: const Duration(seconds: 8),
         action: SnackBarAction(
-          label: 'Open Settings',
+          label: openedSettings ? 'Relaunch' : 'Open Settings',
           textColor: _theme.emphasis,
-          onPressed: () =>
-              unawaited(_captureService.openScreenRecordingSettings()),
+          onPressed: () => unawaited(
+            openedSettings
+                ? _captureService.relaunchApp()
+                : _captureService.openScreenRecordingSettings(),
+          ),
         ),
       );
       return false;
     }
+    _permissionDialogShownThisLaunch = true;
     final t = _theme;
     await showDialog<void>(
       context: dialogCtx,
@@ -2094,13 +2177,12 @@ class _MainScreenState extends State<MainScreen> {
           ),
         ),
         content: SizedBox(
-          width: 440,
+          width: 460,
           child: Text(
             'SnipSnap needs macOS Screen Recording access to capture your screen.\n\n'
-            'If SnipSnap is already toggled ON in System Settings (which happens once '
-            'after upgrading from an older unsigned build), click Reset & Reopen to '
-            'clear the stale macOS entry automatically, then allow permission once — '
-            'future signed updates will keep it automatically.',
+            '• Not enabled yet: click Open Settings and toggle SnipSnap ON.\n'
+            '• Already toggled ON: click Relaunch — macOS requires restarting a running app to apply the toggle.\n'
+            '• Upgraded from an older unsigned build and still blocked after relaunch: use Reset & Reopen once.',
             style: TextStyle(color: t.inkMuted, fontSize: 13, height: 1.45),
           ),
         ),
@@ -2109,14 +2191,21 @@ class _MainScreenState extends State<MainScreen> {
             onPressed: () => Navigator.of(ctx).pop(),
             child: Text('Later', style: TextStyle(color: t.inkMuted)),
           ),
-          OutlinedButton(
+          TextButton(
             onPressed: () {
               Navigator.of(ctx).pop();
               unawaited(
                 _captureService.resetScreenCapturePermissionAndRelaunch(),
               );
             },
-            child: Text('Reset & Reopen', style: TextStyle(color: t.ink)),
+            child: Text('Reset & Reopen', style: TextStyle(color: t.inkMuted)),
+          ),
+          OutlinedButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              unawaited(_captureService.relaunchApp());
+            },
+            child: Text('Relaunch', style: TextStyle(color: t.ink)),
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: t.emphasis),

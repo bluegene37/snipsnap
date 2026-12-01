@@ -32,6 +32,9 @@ class HeaderBar extends StatelessWidget {
   final VoidCallback? onRecordArea;
   final VoidCallback? onRecordFullScreen;
   final VoidCallback? onPasteFromClipboard;
+  // Gene - Nov, 27, 2026: Added callbacks to paste clipboard image or insert image file onto the active canvas.
+  final VoidCallback? onPasteOntoCanvas;
+  final VoidCallback? onInsertImageOnCanvas;
   final bool recordMicrophone;
   final ValueChanged<bool>? onToggleRecordMicrophone;
   // Gene - Nov, 13, 2026: Added system audio toggle, live mic mute, and restart recording controls to HeaderBar.
@@ -95,6 +98,9 @@ class HeaderBar extends StatelessWidget {
     this.onRecordArea,
     this.onRecordFullScreen,
     this.onPasteFromClipboard,
+    // Gene - Nov, 27, 2026: Accept optional onPasteOntoCanvas and onInsertImageOnCanvas callbacks.
+    this.onPasteOntoCanvas,
+    this.onInsertImageOnCanvas,
     this.recordMicrophone = false,
     this.onToggleRecordMicrophone,
     // Gene - Nov, 13, 2026: Added optional system audio, live mic mute, and restart parameters.
@@ -433,6 +439,9 @@ class HeaderBar extends StatelessWidget {
                   'toggle_sys_audio' => onToggleRecordSystemAudio?.call(
                     !recordSystemAudio,
                   ),
+                  // Gene - Nov, 27, 2026: Added paste_canvas and insert_image actions to Capture Modes dropdown.
+                  'paste_canvas' => onPasteOntoCanvas?.call(),
+                  'insert_image' => onInsertImageOnCanvas?.call(),
                   'paste' => onPasteFromClipboard?.call(),
                   _ => null,
                 },
@@ -538,18 +547,56 @@ class HeaderBar extends StatelessWidget {
                           : 'System Audio: OFF',
                       subtitle: 'Capture computer & browser audio',
                     ),
-                  if (onPasteFromClipboard != null) ...[
+                  // Gene - Nov, 27, 2026: Expose Paste onto Canvas and Insert Image onto Canvas alongside Paste as New Capture.
+                  // Old implementation:
+                  // if (onPasteFromClipboard != null) ...[
+                  //   const PopupMenuDivider(height: 8),
+                  //   _captureMenuItem(
+                  //     t,
+                  //     value: 'paste',
+                  //     icon: Icons.content_paste_rounded,
+                  //     title: 'Paste from Clipboard',
+                  //     subtitle: _shortcut(
+                  //       AppShortcutAction.pasteImage,
+                  //       'Cmd+V',
+                  //     ),
+                  //   ),
+                  // ],
+                  if (onPasteOntoCanvas != null ||
+                      onInsertImageOnCanvas != null ||
+                      onPasteFromClipboard != null) ...[
                     const PopupMenuDivider(height: 8),
-                    _captureMenuItem(
-                      t,
-                      value: 'paste',
-                      icon: Icons.content_paste_rounded,
-                      title: 'Paste from Clipboard',
-                      subtitle: _shortcut(
-                        AppShortcutAction.pasteImage,
-                        'Cmd+V',
+                    if (onPasteOntoCanvas != null)
+                      _captureMenuItem(
+                        t,
+                        value: 'paste_canvas',
+                        icon: Icons.content_paste_go_rounded,
+                        title: 'Paste onto Canvas',
+                        subtitle: _shortcut(
+                          AppShortcutAction.pasteImage,
+                          'Cmd+V',
+                        ),
                       ),
-                    ),
+                    if (onInsertImageOnCanvas != null)
+                      _captureMenuItem(
+                        t,
+                        value: 'insert_image',
+                        icon: Icons.add_photo_alternate_rounded,
+                        title: 'Insert Image onto Canvas…',
+                        subtitle: 'Overlay image file on current canvas',
+                      ),
+                    if (onPasteFromClipboard != null)
+                      _captureMenuItem(
+                        t,
+                        value: 'paste',
+                        icon: Icons.content_paste_rounded,
+                        title: onPasteOntoCanvas != null
+                            ? 'Paste as New Capture'
+                            : 'Paste from Clipboard',
+                        subtitle: onPasteOntoCanvas != null
+                            ? 'Open clipboard image as a new capture'
+                            : _shortcut(AppShortcutAction.pasteImage, 'Cmd+V'),
+                      ),
                   ],
                 ],
                 child: Padding(

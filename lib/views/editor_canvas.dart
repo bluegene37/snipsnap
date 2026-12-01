@@ -502,6 +502,8 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   /// patches changes, and swapped in wholesale so the painter can tell "some
   /// bitmap is new" by reference alone.
   Map<String, ui.Image> _patchImages = const {};
+  // Gene - Nov, 27, 2026: Generation counter to guard _syncPatchImages against async decode races.
+  int _patchSyncGeneration = 0;
 
   /// True while a space-held drag is moving the viewport rather than drawing.
   bool _isPanningView = false;
@@ -720,6 +722,11 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       _liveAnnotations = null;
     }
 
+    // Gene - Nov, 27, 2026: Preserve parent-assigned selection when switching to Select alongside a newly inserted annotation (e.g. imagePatch).
+    final parentAssignedNewSelection =
+        oldWidget.selectedAnnotationId != widget.selectedAnnotationId &&
+        widget.selectedAnnotationId != null;
+
     // Gene - Nov, 23, 2026: Sync parent-driven selection changes (e.g., StylePicker Deselect or Duplicate) to canvas selection chrome.
     if (oldWidget.selectedAnnotationId != widget.selectedAnnotationId) {
       _selectedAnnotationId = widget.selectedAnnotationId;
@@ -729,6 +736,10 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         _isRotatingAnnotation = false;
         _currentAnnHandle = _AnnHandle.none;
         _gestureOrigin = null;
+      } else if (_floatingSelectionRect != null && !_hasExtractedSelection) {
+        _floatingSelectionRect = null;
+        _floatingSelectionOriginRect = null;
+        _selectionMarquee = null;
       }
     }
 
@@ -766,16 +777,33 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       _currentSelectionHandle = _CropHandle.none;
       _selectionGestureOriginRect = null;
 
-      _selectedAnnotationId = null;
+      // Gene - Nov, 27, 2026: Keep newly assigned parent selection intact when tool switches to Select for an inserted image/item.
+      // Old implementation:
+      // _selectedAnnotationId = null;
+      // if (widget.activeTool != CanvasTool.crop) {
+      //   _activeCropRect = null;
+      //   _cropRectIsPristine = false;
+      // }
+      // final callback = widget.onSelectAnnotation;
+      // if (callback != null) {
+      //   WidgetsBinding.instance.addPostFrameCallback((_) {
+      //     if (mounted) callback(null);
+      //   });
+      // }
+      if (!parentAssignedNewSelection) {
+        _selectedAnnotationId = null;
+      }
       if (widget.activeTool != CanvasTool.crop) {
         _activeCropRect = null;
         _cropRectIsPristine = false;
       }
-      final callback = widget.onSelectAnnotation;
-      if (callback != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) callback(null);
-        });
+      if (!parentAssignedNewSelection) {
+        final callback = widget.onSelectAnnotation;
+        if (callback != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) callback(null);
+          });
+        }
       }
       if (widget.activeTool == CanvasTool.crop) {
         _ensureCropRectInitialized();
@@ -1267,7 +1295,47 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   /// undone, or belonging to a capture we switched away from — are disposed,
   /// because these are native handles and leaking them is exactly what
   /// AGENTS.md §2.1 is about.
+  // Gene - Nov, 27, 2026: Guard _syncPatchImages with _patchSyncGeneration so superseded async decodes never dispose live _patchImages or overwrite newer maps.
+  // Old implementation:
+  // Future<void> _syncPatchImages() async {
+  //   final wanted = <String, Uint8List>{};
+  //   for (final ann in widget.annotations) {
+  //     if (ann.tool != CanvasTool.imagePatch) continue;
+  //     final bytes = ann.patchBytes;
+  //     if (bytes != null) wanted[ann.id] = bytes;
+  //   }
+  //
+  //   final haveIds = _patchImages.keys.toSet();
+  //   if (haveIds.length == wanted.length && haveIds.every(wanted.containsKey)) {
+  //     return;
+  //   }
+  //
+  //   final next = <String, ui.Image>{};
+  //   for (final entry in wanted.entries) {
+  //     final existing = _patchImages[entry.key];
+  //     if (existing != null) {
+  //       next[entry.key] = existing;
+  //       continue;
+  //     }
+  //     final decoded = await RenderService.decodeImageBytes(entry.value);
+  //     if (decoded != null) next[entry.key] = decoded;
+  //   }
+  //
+  //   // Anything the new map does not carry over is ours to release.
+  //   for (final entry in _patchImages.entries) {
+  //     if (!identical(next[entry.key], entry.value)) entry.value.dispose();
+  //   }
+  //
+  //   if (!mounted) {
+  //     for (final image in next.values) {
+  //       image.dispose();
+  //     }
+  //     return;
+  //   }
+  //   setState(() => _patchImages = next);
+  // }
   Future<void> _syncPatchImages() async {
+    final generation = ++_patchSyncGeneration;
     final wanted = <String, Uint8List>{};
     for (final ann in widget.annotations) {
       if (ann.tool != CanvasTool.imagePatch) continue;
@@ -1281,6 +1349,7 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     }
 
     final next = <String, ui.Image>{};
+    final newlyDecoded = <ui.Image>[];
     for (final entry in wanted.entries) {
       final existing = _patchImages[entry.key];
       if (existing != null) {
@@ -1288,7 +1357,17 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         continue;
       }
       final decoded = await RenderService.decodeImageBytes(entry.value);
-      if (decoded != null) next[entry.key] = decoded;
+      if (decoded != null) {
+        next[entry.key] = decoded;
+        newlyDecoded.add(decoded);
+      }
+    }
+
+    if (!mounted || generation != _patchSyncGeneration) {
+      for (final image in newlyDecoded) {
+        image.dispose();
+      }
+      return;
     }
 
     // Anything the new map does not carry over is ours to release.
@@ -1296,12 +1375,6 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       if (!identical(next[entry.key], entry.value)) entry.value.dispose();
     }
 
-    if (!mounted) {
-      for (final image in next.values) {
-        image.dispose();
-      }
-      return;
-    }
     setState(() => _patchImages = next);
   }
 

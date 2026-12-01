@@ -90,6 +90,115 @@ class CapturePlugin: NSObject {
   private var activeResult: FlutterResult?
   // Gene - Nov, 20, 2026: Track async ScreenCaptureKit interactive overlay pre-capture generation so stale completions never present outdated panels.
   private var interactiveCaptureGeneration: Int = 0
+  // Gene - Dec, 01, 2026: Thread-safe cache of verified ScreenCaptureKit authorization plus silent non-prompting probe helpers.
+  private let liveCaptureStateLock = NSLock()
+  private var _liveScreenCaptureVerified: Bool = false
+
+  private var liveScreenCaptureVerified: Bool {
+    get {
+      liveCaptureStateLock.lock()
+      defer { liveCaptureStateLock.unlock() }
+      return _liveScreenCaptureVerified
+    }
+    set {
+      liveCaptureStateLock.lock()
+      _liveScreenCaptureVerified = newValue
+      liveCaptureStateLock.unlock()
+    }
+  }
+
+  private static let ignoredWindowProbeOwners: Set<String> = [
+    "Window Server",
+    "Dock",
+    "SystemUIServer",
+    "Control Center",
+    "Notification Center",
+    "Wallpaper",
+  ]
+
+  private static func hasLiveWindowTitleCaptureAccess() -> Bool {
+    guard
+      let windowList = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements],
+        kCGNullWindowID
+      ) as? [[String: Any]]
+    else {
+      return false
+    }
+    let selfPid = ProcessInfo.processInfo.processIdentifier
+    for info in windowList {
+      let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+      if layer != 0 { continue }
+      let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+      if ownerPid == 0 || ownerPid == selfPid { continue }
+      let ownerName = (info[kCGWindowOwnerName as String] as? String) ?? ""
+      if ignoredWindowProbeOwners.contains(ownerName) { continue }
+      if let title = (info[kCGWindowName as String] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+        !title.isEmpty
+      {
+        return true
+      }
+    }
+    return false
+  }
+
+  private static func isScreenCaptureUserDeclinedError(_ error: Error?) -> Bool {
+    guard let error = error else { return false }
+    if #available(macOS 13.0, *),
+       let scError = error as? SCStreamError,
+       scError.code == .userDeclined
+    {
+      return true
+    }
+    return (error as NSError).code == -3801
+  }
+
+  private func relaunchApplication(
+    resetScreenCaptureTcc: Bool,
+    result: @escaping FlutterResult
+  ) {
+    let bundlePath = Bundle.main.bundlePath
+    let bundleId = Bundle.main.bundleIdentifier ?? ""
+    let pid = ProcessInfo.processInfo.processIdentifier
+    guard !bundleId.isEmpty, bundlePath.hasSuffix(".app") else {
+      result(false)
+      return
+    }
+    let helperScript = """
+    PID="$1"; BUNDLE_ID="$2"; APP="$3"; RESET_TCC="$4"
+    TRIES=0
+    while /bin/kill -0 "$PID" 2>/dev/null; do
+      /bin/sleep 0.1
+      TRIES=$((TRIES + 1))
+      if [ "$TRIES" -ge 50 ]; then break; fi
+    done
+    if [ "$RESET_TCC" = "1" ]; then
+      /usr/bin/tccutil reset ScreenCapture "$BUNDLE_ID" >/dev/null 2>&1 || true
+    fi
+    /usr/bin/open "$APP"
+    """
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = [
+      "-c",
+      helperScript,
+      "snipsnap-relaunch",
+      "\(pid)",
+      bundleId,
+      bundlePath,
+      resetScreenCaptureTcc ? "1" : "0",
+    ]
+    do {
+      try process.run()
+      result(true)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+        NSApp.terminate(nil)
+      }
+    } catch {
+      result(false)
+    }
+  }
 
   private var scrollingGuideWindow: NSPanel?
   private var scrollingHudWindow: NSPanel?
@@ -155,59 +264,82 @@ class CapturePlugin: NSObject {
     case "screenCaptureAuthorized":
       // Preflight only. It never prompts, so a granted app pays nothing and a
       // refused one gets a plain `false` the Dart side can act on.
-      //
-      // Without this, a missing grant is invisible: CGWindowListCreateImage
-      // quietly returns desktop wallpaper with no windows in it, and
-      // `screencapture` exits 0 having written a file — so every guard on the
-      // Dart side passes and the user just gets a blank-looking capture.
-      //
-      // The request used to live here too, fired whenever preflight said no.
-      // That put the system dialog on screen for every single capture, which
-      // is exactly what an ad-hoc signed build hits after a rebuild: TCC keys
-      // the Screen Recording grant to the binary's cdhash, so the toggle in
-      // System Settings still reads "on" for the previous build while this
-      // one is refused. Requesting is now its own method so Dart can decide
-      // to ask once per launch instead of once per capture.
-      result(CGPreflightScreenCaptureAccess())
+      // Gene - Dec, 01, 2026: Combine CGPreflightScreenCaptureAccess with live ScreenCaptureKit/CGWindowList verification so already-granted/toggled permissions never falsely report denied.
+      // Old implementation:
+      // result(CGPreflightScreenCaptureAccess())
+      result(
+        CGPreflightScreenCaptureAccess() ||
+          self.liveScreenCaptureVerified ||
+          CapturePlugin.hasLiveWindowTitleCaptureAccess()
+      )
 
     case "requestScreenCaptureAccess":
-      // Shows the system prompt (or, when an entry already exists, nothing).
-      // Returns false on first call; the grant only takes effect after a
-      // relaunch, which is why the Dart side words its message that way.
-      result(CGRequestScreenCaptureAccess())
-
-    // Gene - Nov, 25, 2026: Reset stale macOS ScreenCapture TCC entry (e.g. after upgrading from an ad-hoc build to a Developer ID signed release) and relaunch the app cleanly.
-    case "resetScreenCapturePermissionAndRelaunch":
-      let bundlePath = Bundle.main.bundlePath
-      let bundleId = Bundle.main.bundleIdentifier ?? ""
-      let pid = ProcessInfo.processInfo.processIdentifier
-      guard !bundleId.isEmpty, bundlePath.hasSuffix(".app") else {
-        result(false)
+      // Gene - Dec, 01, 2026: Fast-path already-granted permissions and probe ScreenCaptureKit on macOS 14+ without stacking CGRequestScreenCaptureAccess popups.
+      // Old implementation:
+      // result(CGRequestScreenCaptureAccess())
+      if CGPreflightScreenCaptureAccess() ||
+        self.liveScreenCaptureVerified ||
+        CapturePlugin.hasLiveWindowTitleCaptureAccess()
+      {
+        result(true)
         return
       }
-      let helperScript = """
-      PID="$1"; BUNDLE_ID="$2"; APP="$3"
-      TRIES=0
-      while /bin/kill -0 "$PID" 2>/dev/null; do
-        /bin/sleep 0.1
-        TRIES=$((TRIES + 1))
-        if [ "$TRIES" -ge 50 ]; then break; fi
-      done
-      /usr/bin/tccutil reset ScreenCapture "$BUNDLE_ID" >/dev/null 2>&1 || true
-      /usr/bin/open "$APP"
-      """
-      let process = Process()
-      process.executableURL = URL(fileURLWithPath: "/bin/sh")
-      process.arguments = ["-c", helperScript, "snipsnap-tcc-reset", "\(pid)", bundleId, bundlePath]
-      do {
-        try process.run()
-        result(true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-          NSApp.terminate(nil)
+      if #available(macOS 14.0, *) {
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) {
+          [weak self] content, err in
+          guard let self = self else {
+            DispatchQueue.main.async { result(false) }
+            return
+          }
+          let ok = (err == nil && content != nil && !(content!.displays.isEmpty))
+          self.liveScreenCaptureVerified = ok
+          DispatchQueue.main.async {
+            result(ok)
+          }
         }
-      } catch {
-        result(false)
+      } else {
+        result(CGRequestScreenCaptureAccess())
       }
+
+    // Gene - Nov, 25, 2026: Reset stale macOS ScreenCapture TCC entry (e.g. after upgrading from an ad-hoc build to a Developer ID signed release) and relaunch the app cleanly.
+    // Gene - Dec, 01, 2026: Share relaunch helper between resetScreenCapturePermissionAndRelaunch and non-destructive relaunchApp.
+    // Old implementation:
+    // case "resetScreenCapturePermissionAndRelaunch":
+    //   let bundlePath = Bundle.main.bundlePath
+    //   let bundleId = Bundle.main.bundleIdentifier ?? ""
+    //   let pid = ProcessInfo.processInfo.processIdentifier
+    //   guard !bundleId.isEmpty, bundlePath.hasSuffix(".app") else {
+    //     result(false)
+    //     return
+    //   }
+    //   let helperScript = """
+    //   PID="$1"; BUNDLE_ID="$2"; APP="$3"
+    //   TRIES=0
+    //   while /bin/kill -0 "$PID" 2>/dev/null; do
+    //     /bin/sleep 0.1
+    //     TRIES=$((TRIES + 1))
+    //     if [ "$TRIES" -ge 50 ]; then break; fi
+    //   done
+    //   /usr/bin/tccutil reset ScreenCapture "$BUNDLE_ID" >/dev/null 2>&1 || true
+    //   /usr/bin/open "$APP"
+    //   """
+    //   let process = Process()
+    //   process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    //   process.arguments = ["-c", helperScript, "snipsnap-tcc-reset", "\(pid)", bundleId, bundlePath]
+    //   do {
+    //     try process.run()
+    //     result(true)
+    //     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+    //       NSApp.terminate(nil)
+    //     }
+    //   } catch {
+    //     result(false)
+    //   }
+    case "resetScreenCapturePermissionAndRelaunch":
+      relaunchApplication(resetScreenCaptureTcc: true, result: result)
+
+    case "relaunchApp":
+      relaunchApplication(resetScreenCaptureTcc: false, result: result)
 
     // Gene - Nov, 03, 2026: Added accessibility checks and settings deep link for macOS global capture hotkeys.
     case "accessibilityAuthorized":
@@ -220,6 +352,15 @@ class CapturePlugin: NSObject {
 
     case "openAccessibilitySettings":
       if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+        NSWorkspace.shared.open(url)
+        result(true)
+      } else {
+        result(false)
+      }
+
+    // Gene - Dec, 01, 2026: Deep-link directly to Screen Recording privacy settings via channel before Process fallback.
+    case "openScreenRecordingSettings":
+      if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
         NSWorkspace.shared.open(url)
         result(true)
       } else {
@@ -1086,10 +1227,24 @@ class CapturePlugin: NSObject {
       }
       SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
         guard let self = self else { return }
+        // Gene - Dec, 01, 2026: Cache live ScreenCaptureKit authorization and avoid triggering a second legacy CG prompt when the user declined ScreenCaptureKit (-3801).
+        // Old implementation:
+        // guard err == nil, let scContent = content, !scContent.displays.isEmpty else {
+        //   self.captureAllScreensLegacyParallel(screens: screens, completion: completion)
+        //   return
+        // }
         guard err == nil, let scContent = content, !scContent.displays.isEmpty else {
+          if CapturePlugin.isScreenCaptureUserDeclinedError(err) {
+            self.liveScreenCaptureVerified = false
+            DispatchQueue.main.async {
+              completion([:])
+            }
+            return
+          }
           self.captureAllScreensLegacyParallel(screens: screens, completion: completion)
           return
         }
+        self.liveScreenCaptureVerified = true
         let lock = NSLock()
         var results: [NSScreen: CGImage] = [:]
         let group = DispatchGroup()

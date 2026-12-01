@@ -239,6 +239,22 @@ class StylePicker extends StatelessWidget {
         (effectiveTool == CanvasTool.text && isFilled) ||
         (effectiveTool == CanvasTool.blur);
 
+    // Gene - Nov, 27, 2026: Exclude imagePatch from color swatches because image layers have no stroke/fill color.
+    // Old implementation:
+    // final showColor =
+    //     [
+    //       CanvasTool.pen,
+    //       CanvasTool.arrow,
+    //       CanvasTool.line,
+    //       CanvasTool.shape,
+    //       CanvasTool.highlight,
+    //       CanvasTool.text,
+    //       CanvasTool.stepMarker,
+    //       CanvasTool.ruler,
+    //     ].contains(effectiveTool) ||
+    //     (selectedAnnotation != null &&
+    //         effectiveTool != CanvasTool.blur &&
+    //         effectiveTool != CanvasTool.crop);
     final showColor =
         [
           CanvasTool.pen,
@@ -252,7 +268,8 @@ class StylePicker extends StatelessWidget {
         ].contains(effectiveTool) ||
         (selectedAnnotation != null &&
             effectiveTool != CanvasTool.blur &&
-            effectiveTool != CanvasTool.crop);
+            effectiveTool != CanvasTool.crop &&
+            effectiveTool != CanvasTool.imagePatch);
 
     final showOpacity =
         [
