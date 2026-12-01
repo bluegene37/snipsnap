@@ -16,6 +16,8 @@ import '../models/capture_item.dart';
 import '../models/tool_properties.dart';
 import '../services/capture_service.dart';
 import '../services/clipboard_service.dart';
+// Gene - Dec, 01, 2026: Import CrashLogService for lightweight capture breadcrumbs.
+import '../services/crash_log_service.dart';
 import '../services/database_service.dart';
 import '../services/ocr/ocr_engine.dart';
 import '../services/ocr/ocr_service.dart';
@@ -34,6 +36,8 @@ import 'capture/scrolling_capture_hud.dart';
 import '../services/update/update_controller.dart';
 // Gene - Nov, 08, 2026: Added ScreenRecordingController, ImageHeaderParser, and VideoCapturePlayerView imports.
 import '../services/screen_recording_controller.dart';
+// Gene - Nov, 27, 2026: Import CanvasImageInsert helper for pasting/inserting images onto the active canvas.
+import '../utils/canvas_image_insert.dart';
 import '../utils/canvas_projection.dart';
 // Gene - Nov, 25, 2026: Imported date grouping utility and CaptureHistoryDialog for 7-day tray loading and date-grouped archive browser.
 import '../utils/capture_date_group.dart';
@@ -2208,6 +2212,8 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _handleInteractiveCapture() async {
     if (_isCapturing) return;
     if (!await _ensureCapturePermission()) return;
+    // Gene - Dec, 01, 2026: Record capture flow breadcrumbs in memory / native ring buffer for post-capture crash diagnosis.
+    CrashLogService.recordBreadcrumb('interactiveCapture:start');
     setState(() => _isCapturing = true);
     final path = await _captureService.captureInteractive(
       initialFps: _recordingController.fps,
@@ -2220,6 +2226,7 @@ class _MainScreenState extends State<MainScreen> {
     setState(() => _isCapturing = false);
     if (path != null) {
       if (path.startsWith('scrolling:')) {
+        CrashLogService.recordBreadcrumb('interactiveCapture:scrolling');
         final parts = path.substring('scrolling:'.length).split(':');
         if (parts.length == 4) {
           final x = double.tryParse(parts[0]) ?? 0.0;
@@ -2235,6 +2242,7 @@ class _MainScreenState extends State<MainScreen> {
         return;
       }
       if (path.startsWith('record:')) {
+        CrashLogService.recordBreadcrumb('interactiveCapture:record');
         await _captureService.setMainWindowVisible(false);
         await Future<void>.delayed(
           Duration(milliseconds: Platform.isWindows ? 30 : 120),
@@ -2242,10 +2250,15 @@ class _MainScreenState extends State<MainScreen> {
         await _startRecordingFromOverlayString(path);
         return;
       }
+      CrashLogService.recordBreadcrumb('interactiveCapture:addCapture');
       await _addCaptureFromPath(path);
+      CrashLogService.recordBreadcrumb('interactiveCapture:addCapture_done');
       if (Platform.isWindows) {
+        CrashLogService.recordBreadcrumb('interactiveCapture:showWindow');
         unawaited(_captureService.setMainWindowVisible(true));
       }
+    } else {
+      CrashLogService.recordBreadcrumb('interactiveCapture:cancelled');
     }
   }
 
@@ -2499,7 +2512,39 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  // Gene - Nov, 27, 2026: Refactored _handlePasteFromClipboard to overlay onto the active image canvas (or create a new capture when empty) and added _handlePasteImageOntoCanvas, _handleInsertImageFromFile, and _handleInsertCaptureItemOnCanvas.
+  // Old implementation:
+  // Future<void> _handlePasteFromClipboard() async {
+  //   final targetPath = await _captureService.generateNewMediaPath(
+  //     prefix: 'paste',
+  //     extension: 'png',
+  //   );
+  //   final savedPath = await ClipboardService.pasteImageFromClipboard(
+  //     targetPath,
+  //   );
+  //   if (savedPath == null || !File(savedPath).existsSync()) {
+  //     _showToast('No image found on clipboard');
+  //     return;
+  //   }
+  //   await _addCaptureFromPath(savedPath);
+  //   _showToast('Pasted image from clipboard');
+  // }
+  bool get _canInsertImageOnActiveCanvas {
+    final capture = _activeCapture;
+    return capture != null &&
+        !capture.isVideo &&
+        File(capture.filePath).existsSync();
+  }
+
   Future<void> _handlePasteFromClipboard() async {
+    if (_canInsertImageOnActiveCanvas) {
+      await _handlePasteImageOntoCanvas();
+      return;
+    }
+    await _handlePasteAsNewCapture();
+  }
+
+  Future<void> _handlePasteAsNewCapture() async {
     final targetPath = await _captureService.generateNewMediaPath(
       prefix: 'paste',
       extension: 'png',
@@ -2513,6 +2558,148 @@ class _MainScreenState extends State<MainScreen> {
     }
     await _addCaptureFromPath(savedPath);
     _showToast('Pasted image from clipboard');
+  }
+
+  Future<void> _handlePasteImageOntoCanvas() async {
+    if (!_canInsertImageOnActiveCanvas) {
+      await _handlePasteAsNewCapture();
+      return;
+    }
+    final targetCaptureId = _activeCapture!.id;
+    final bytes = await ClipboardService.readClipboardImageBytes();
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      _showToast('No image found on clipboard');
+      return;
+    }
+    await _insertImageBytesOnCanvas(
+      bytes,
+      expectedCaptureId: targetCaptureId,
+      successMessage: 'Pasted image onto canvas',
+    );
+  }
+
+  Future<void> _handleInsertImageFromFile() async {
+    if (!_canInsertImageOnActiveCanvas) {
+      await _handleImportImage();
+      return;
+    }
+    final targetCaptureId = _activeCapture!.id;
+    try {
+      final result = await FilePicker.pickFile(
+        type: FileType.image,
+        dialogTitle: 'Insert Image onto Canvas',
+      );
+      if (result == null || result.path == null) return;
+      final file = File(result.path!);
+      if (!await file.exists()) {
+        if (mounted) _showToast('Selected image file was not found');
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      if (bytes.isEmpty) {
+        _showToast('Selected image file is empty');
+        return;
+      }
+      await _insertImageBytesOnCanvas(
+        bytes,
+        expectedCaptureId: targetCaptureId,
+        successMessage: 'Inserted image onto canvas',
+      );
+    } catch (e) {
+      debugPrint('SnipSnap insert image onto canvas error: $e');
+      if (mounted) {
+        _showToast('Failed to insert image file: ${e.toString()}');
+      }
+    }
+  }
+
+  Future<void> _handleInsertCaptureItemOnCanvas(CaptureItem sourceItem) async {
+    if (sourceItem.isVideo || !_canInsertImageOnActiveCanvas) return;
+    if (!File(sourceItem.filePath).existsSync()) {
+      _showToast('Source image file not found');
+      return;
+    }
+    final targetCaptureId = _activeCapture!.id;
+    Uint8List? bytes;
+    if (sourceItem.annotations.isNotEmpty && !_canvasSize.isEmpty) {
+      try {
+        bytes = await RenderService.renderFlattenedPng(
+          imagePath: sourceItem.filePath,
+          annotations: sourceItem.annotations,
+          canvasSize: _canvasSize,
+        );
+      } catch (e) {
+        debugPrint('SnipSnap source flatten fallback error: $e');
+      }
+    }
+    bytes ??= await File(sourceItem.filePath).readAsBytes();
+    if (!mounted) return;
+    if (bytes.isEmpty) {
+      _showToast('Could not read source image');
+      return;
+    }
+    await _insertImageBytesOnCanvas(
+      bytes,
+      expectedCaptureId: targetCaptureId,
+      successMessage: 'Inserted "${sourceItem.title}" onto canvas',
+    );
+  }
+
+  Future<void> _insertImageBytesOnCanvas(
+    Uint8List rawBytes, {
+    String? expectedCaptureId,
+    required String successMessage,
+  }) async {
+    if (!_canInsertImageOnActiveCanvas) return;
+    if (_blockedByPendingConversion('insert image')) return;
+
+    final capture = _activeCapture!;
+    final targetId = expectedCaptureId ?? capture.id;
+
+    Size? baseSize;
+    final decoded = _decodedImage;
+    if (decoded != null &&
+        decoded.path == capture.filePath &&
+        !decoded.size.isEmpty) {
+      baseSize = decoded.size;
+    } else if (capture.width > 0 && capture.height > 0) {
+      baseSize = Size(capture.width.toDouble(), capture.height.toDouble());
+    } else {
+      final dims = await ImageHeaderParser.readDimensions(capture.filePath);
+      if (dims != null && dims.width > 0 && dims.height > 0) {
+        baseSize = Size(dims.width.toDouble(), dims.height.toDouble());
+      }
+    }
+
+    if (!mounted || _activeCapture?.id != targetId) return;
+    if (baseSize == null || baseSize.isEmpty) {
+      _showToast('Cannot insert image until the canvas finishes loading');
+      return;
+    }
+
+    final prepared = await CanvasImageInsert.prepareImageBytes(rawBytes);
+    if (!mounted || _activeCapture?.id != targetId) return;
+    if (prepared == null) {
+      _showToast('Could not read image');
+      return;
+    }
+
+    final patch = CanvasImageInsert.buildPatchAnnotation(
+      id: const Uuid().v4(),
+      imageBytes: prepared.bytes,
+      baseSize: baseSize,
+      overlaySize: prepared.size,
+      existingAnnotations: _annotations,
+    );
+
+    _onAnnotationAdded(patch);
+    setState(() {
+      _activeTool = CanvasTool.select;
+      _selectedAnnotationId = patch.id;
+    });
+    _showToast(successMessage);
   }
 
   Future<void> _handleGrabVideoFrame(int timestampMs) async {
@@ -2914,14 +3101,21 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _handleFullScreenCapture() async {
     if (_isCapturing) return;
     if (!await _ensureCapturePermission()) return;
+    // Gene - Dec, 01, 2026: Record capture flow breadcrumbs in memory / native ring buffer.
+    CrashLogService.recordBreadcrumb('fullScreenCapture:start');
     setState(() => _isCapturing = true);
     final path = await _captureService.captureFullScreen();
     setState(() => _isCapturing = false);
     if (path != null) {
+      CrashLogService.recordBreadcrumb('fullScreenCapture:addCapture');
       await _addCaptureFromPath(path);
+      CrashLogService.recordBreadcrumb('fullScreenCapture:addCapture_done');
       if (Platform.isWindows) {
+        CrashLogService.recordBreadcrumb('fullScreenCapture:showWindow');
         unawaited(_captureService.setMainWindowVisible(true));
       }
+    } else {
+      CrashLogService.recordBreadcrumb('fullScreenCapture:failed');
     }
   }
 
@@ -3237,6 +3431,8 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _addCaptureFromPath(String path) async {
+    // Gene - Dec, 01, 2026: Record lightweight post-capture milestones for crash diagnostics.
+    CrashLogService.recordBreadcrumb('addCapture:enter');
     _syncCurrentCaptureAnnotations();
 
     int width = 0;
@@ -3257,6 +3453,7 @@ class _MainScreenState extends State<MainScreen> {
         width = dims.width;
         height = dims.height;
       }
+      CrashLogService.recordBreadcrumb('addCapture:dims_${width}x$height');
     } catch (e) {
       debugPrint('SnipSnap dimension read error: $e');
     }
@@ -3272,6 +3469,7 @@ class _MainScreenState extends State<MainScreen> {
       height: height,
     );
 
+    CrashLogService.recordBreadcrumb('addCapture:setState');
     setState(() {
       _resetOcr();
       _captures.insert(0, newItem);
@@ -3290,10 +3488,12 @@ class _MainScreenState extends State<MainScreen> {
     // and blocking on SQLite here would stall the frame that shows it.
     // Gene - Nov, 13, 2026: Persist only the newly added capture item instead of rewriting the entire _captures library.
     // unawaited(StorageService.saveHistory(_captures));
+    CrashLogService.recordBreadcrumb('addCapture:saveDb');
     _lastPersist = StorageService.saveCaptureItem(newItem);
     unawaited(_lastPersist);
     unawaited(DatabaseService.setSetting('active_capture_id', newItem.id));
     if (_autoCopyAfterCapture) {
+      CrashLogService.recordBreadcrumb('addCapture:autoCopy');
       unawaited(ClipboardService.copyImageToClipboard(path));
     }
   }
@@ -4075,7 +4275,9 @@ class _MainScreenState extends State<MainScreen> {
       onQuickRecordArea: _handleRecordArea,
       onQuickRecordFull: _handleRecordFullScreen,
       onQuickOpenFile: _handleImportImage,
-      onQuickPasteClipboard: _handlePasteFromClipboard,
+      // Gene - Nov, 27, 2026: Empty-state Quick Launchpad explicitly opens clipboard image as a new capture.
+      // Old: onQuickPasteClipboard: _handlePasteFromClipboard,
+      onQuickPasteClipboard: _handlePasteAsNewCapture,
     );
   }
 
@@ -4261,7 +4463,15 @@ class _MainScreenState extends State<MainScreen> {
                         onRecordArea: _handleRecordArea,
                         onRecordFullScreen: _handleRecordFullScreen,
                         onImportImage: _handleImportImage,
-                        onPasteFromClipboard: _handlePasteFromClipboard,
+                        // Gene - Nov, 27, 2026: Wire Paste onto Canvas, Insert Image onto Canvas, and Paste as New Capture into HeaderBar.
+                        // Old: onPasteFromClipboard: _handlePasteFromClipboard,
+                        onPasteFromClipboard: _handlePasteAsNewCapture,
+                        onPasteOntoCanvas: _canInsertImageOnActiveCanvas
+                            ? _handlePasteImageOntoCanvas
+                            : null,
+                        onInsertImageOnCanvas: _canInsertImageOnActiveCanvas
+                            ? _handleInsertImageFromFile
+                            : null,
                         isRecording: _recordingController.isRecording,
                         isRecordingPaused: _recordingController.isPaused,
                         recordingElapsedText:
@@ -4342,6 +4552,8 @@ class _MainScreenState extends State<MainScreen> {
                                         shapeKind: kind,
                                       ),
                                   isSidebarOpen: _isSidebarOpen,
+                                  // Gene - Nov, 27, 2026: Wire Insert Image action into ToolSidebar.
+                                  onInsertImage: _handleInsertImageFromFile,
                                   // Gene - Oct, 27, 2026: Removed onToggleSidebar from ToolSidebar so the tool rail
                                   // doesn't show a redundant screen icon button; the gallery is toggled from its own header bar.
                                   // onToggleSidebar: () => setState(
@@ -4778,6 +4990,10 @@ class _MainScreenState extends State<MainScreen> {
                         await StorageService.deleteCaptureItem(item.id);
                       },
                       onRenameItem: _handleRenameCaptureItem,
+                      // Gene - Nov, 27, 2026: Allow inserting another image from the gallery tray onto the active image canvas.
+                      onInsertItemOnCanvas: _canInsertImageOnActiveCanvas
+                          ? _handleInsertCaptureItemOnCanvas
+                          : null,
                       onOpenLibraryLocation: _openLibraryLocation,
                       onRevealItemInFolder: _revealCaptureInFolder,
                       onClose: () => setState(() => _isSidebarOpen = false),
@@ -4805,6 +5021,10 @@ class _MainScreenState extends State<MainScreen> {
         imageRevision: _imageRevision,
         onSelectItem: _selectCaptureItem,
         onDeleteItem: _deleteCaptureItem,
+        // Gene - Nov, 27, 2026: Allow inserting archived screenshots onto the active image canvas.
+        onInsertItemOnCanvas: _canInsertImageOnActiveCanvas
+            ? _handleInsertCaptureItemOnCanvas
+            : null,
         onOpenLibraryLocation: _openLibraryLocation,
         onRevealItemInFolder: _revealCaptureInFolder,
       ),

@@ -63,6 +63,14 @@ jobs:
         shell: bash
         run: bash scripts/ci_retry.sh flutter build windows --release
 
+      # Gene - Dec, 01, 2026: Archive Release PDB symbols separately from the installer bundle for crash minidump symbolication.
+      - name: Upload Windows PDB symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-pdb-symbols
+          path: build/windows/x64/runner/symbols/Release/*.pdb
+          if-no-files-found: warn
+
       # Code signing for application binary (if WINDOWS_CERT_BASE64 is configured)
       - name: Sign application binary
         shell: pwsh
@@ -382,6 +390,14 @@ jobs:
 
       - name: Build Store MSIX
         run: dart run msix:create --store
+
+      # Gene - Dec, 01, 2026: Archive MSIX Release PDB symbols separately for crash minidump symbolication.
+      - name: Upload MSIX PDB symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: msix-pdb-symbols
+          path: build/windows/x64/runner/symbols/Release/*.pdb
+          if-no-files-found: warn
 
       # Gene - Nov, 22, 2026: Verify critical binaries (including snipsnap_core.dll) and manifest are packaged inside the Store MSIX.
       - name: Verify Store MSIX contents

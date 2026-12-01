@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../app_info.dart';
+import '../../services/crash_log_service.dart';
 import '../../utils/snip_theme.dart';
 
 class AboutSnipSnapDialog extends StatelessWidget {
@@ -111,25 +112,70 @@ class AboutSnipSnapDialog extends StatelessWidget {
             ),
 
             const SizedBox(height: 20),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: t.surfaceRaised,
-                foregroundColor: t.emphasis,
-                side: BorderSide(color: t.emphasis, width: 1.2),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 10,
+            // Gene - Dec, 01, 2026: Add an Open Logs Folder button beside Close so Windows users can inspect native/Dart crash logs in one click.
+            // Old implementation:
+            // ElevatedButton(
+            //   style: ElevatedButton.styleFrom(
+            //     backgroundColor: t.surfaceRaised,
+            //     foregroundColor: t.emphasis,
+            //     side: BorderSide(color: t.emphasis, width: 1.2),
+            //     padding: const EdgeInsets.symmetric(
+            //       horizontal: 24,
+            //       vertical: 10,
+            //     ),
+            //     shape: RoundedRectangleBorder(
+            //       borderRadius: BorderRadius.circular(8),
+            //     ),
+            //     elevation: 0,
+            //   ),
+            //   onPressed: () => Navigator.of(context).pop(),
+            //   child: const Text(
+            //     'Close',
+            //     style: TextStyle(fontWeight: FontWeight.bold),
+            //   ),
+            // ),
+            Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: t.inkMuted,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 10,
+                    ),
+                  ),
+                  onPressed: () => CrashLogService.openLogsFolder(),
+                  icon: const Icon(Icons.bug_report_outlined, size: 16),
+                  label: const Text(
+                    'Open Logs Folder',
+                    style: TextStyle(fontSize: 12),
+                  ),
                 ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: t.surfaceRaised,
+                    foregroundColor: t.emphasis,
+                    side: BorderSide(color: t.emphasis, width: 1.2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 10,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    elevation: 0,
+                  ),
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text(
+                    'Close',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
                 ),
-                elevation: 0,
-              ),
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text(
-                'Close',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
+              ],
             ),
           ],
         ),

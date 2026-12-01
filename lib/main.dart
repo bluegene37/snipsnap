@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
+import 'services/crash_log_service.dart';
 import 'services/sandbox_migration.dart';
 import 'views/main_screen.dart';
 
@@ -40,15 +43,37 @@ import 'views/main_screen.dart';
 /// shape *and* the above-the-app-context shape to prove each one breaks them
 /// on its own. `test/snip_theme_wiring_test.dart` additionally guards that
 /// this file constructs no `MaterialApp`.
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  // Before anything touches the database or SharedPreferences: pulls user
-  // data out of the old App Sandbox container on the first unsandboxed run.
-  await SandboxMigration.runIfNeeded();
-  try {
-    await hotKeyManager.unregisterAll();
-  } catch (e) {
-    debugPrint('hotKeyManager init notice: $e');
-  }
-  runApp(const MainScreen());
+// Gene - Dec, 01, 2026: Install Flutter/PlatformDispatcher/zone error logging for crash diagnostics without adding runtime overhead.
+// Old implementation:
+// void main() async {
+//   WidgetsFlutterBinding.ensureInitialized();
+//   // Before anything touches the database or SharedPreferences: pulls user
+//   // data out of the old App Sandbox container on the first unsandboxed run.
+//   await SandboxMigration.runIfNeeded();
+//   try {
+//     await hotKeyManager.unregisterAll();
+//   } catch (e) {
+//     debugPrint('hotKeyManager init notice: $e');
+//   }
+//   runApp(const MainScreen());
+// }
+void main() {
+  runZonedGuarded(
+    () async {
+      WidgetsFlutterBinding.ensureInitialized();
+      CrashLogService.installHandlers();
+      // Before anything touches the database or SharedPreferences: pulls user
+      // data out of the old App Sandbox container on the first unsandboxed run.
+      await SandboxMigration.runIfNeeded();
+      try {
+        await hotKeyManager.unregisterAll();
+      } catch (e) {
+        debugPrint('hotKeyManager init notice: $e');
+      }
+      runApp(const MainScreen());
+    },
+    (error, stack) {
+      unawaited(CrashLogService.recordError(error, stack, source: 'zone'));
+    },
+  );
 }

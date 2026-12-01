@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <shobjidl.h>
 
+// Gene - Dec, 01, 2026: Include crash_reporter.h to install native SEH + minidump + CRT abort handlers at startup.
+#include "crash_reporter.h"
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -23,6 +25,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // reference. Note that being an STA is why ocr_handler.cpp does all of its
   // blocking WinRT work on its own multi-threaded worker instead.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  // Gene - Dec, 01, 2026: Install native SEH + minidump + CRT abort crash reporter right after COM initialization.
+  InstallCrashReporter();
 
   // Gene - Nov, 24, 2026: Enforce single-instance process guard and bring an already-running SnipSnap window to foreground on relaunch.
   HANDLE single_instance_mutex = ::CreateMutexW(
@@ -62,14 +67,31 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
+  // Gene - Dec, 01, 2026: Record startup breadcrumbs around main window creation and message pump.
+  // Old implementation:
+  // FlutterWindow window(project);
+  // Win32Window::Point origin(10, 10);
+  // Win32Window::Size size(1360, 850);
+  // if (!window.Create(L"SnipSnap", origin, size)) {
+  //   return EXIT_FAILURE;
+  // }
+  // window.SetQuitOnClose(true);
+  //
+  // ::MSG msg;
+  // while (::GetMessage(&msg, nullptr, 0, 0)) {
+  //   ::TranslateMessage(&msg);
+  //   ::DispatchMessage(&msg);
+  // }
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1360, 850);
+  RecordCrashBreadcrumb("wWinMain:window_create");
   if (!window.Create(L"SnipSnap", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
 
+  RecordCrashBreadcrumb("wWinMain:message_loop");
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
     ::TranslateMessage(&msg);

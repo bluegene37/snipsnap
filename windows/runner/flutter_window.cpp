@@ -5,6 +5,8 @@
 #include "flutter/generated_plugin_registrant.h"
 // Gene - Nov, 08, 2026: Included capture_handler.h to register native Windows screen capture, clipboard, and video recording handler.
 #include "capture_handler.h"
+// Gene - Dec, 01, 2026: Included crash_reporter.h for startup/teardown breadcrumbs.
+#include "crash_reporter.h"
 #include "ocr_handler.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -38,12 +40,19 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   // Gene - Nov, 08, 2026: Register native Windows capture handler on the FlutterEngine.
+  // Gene - Dec, 01, 2026: Parent child Flutter view before RegisterCaptureHandler so FindMainAppHwnd resolves the top-level window instead of FLUTTERVIEW.
+  // Old implementation:
   // RegisterPlugins(flutter_controller_->engine());
   // RegisterOcrHandler(flutter_controller_->engine());
+  // RegisterPlugins(flutter_controller_->engine());
+  // RegisterCaptureHandler(flutter_controller_->engine());
+  // RegisterOcrHandler(flutter_controller_->engine());
+  // SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  RecordCrashBreadcrumb("FlutterWindow::OnCreate");
   RegisterPlugins(flutter_controller_->engine());
+  SetChildContent(flutter_controller_->view()->GetNativeWindow());
   RegisterCaptureHandler(flutter_controller_->engine());
   RegisterOcrHandler(flutter_controller_->engine());
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -94,9 +103,18 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  // Gene - Dec, 01, 2026: Null-guard flutter_controller_ and engine() on WM_FONTCHANGE.
+  // Old implementation:
+  // switch (message) {
+  //   case WM_FONTCHANGE:
+  //     flutter_controller_->engine()->ReloadSystemFonts();
+  //     break;
+  // }
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

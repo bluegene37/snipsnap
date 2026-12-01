@@ -82,6 +82,8 @@
 #include <vector>
 
 // Gene - Nov, 20, 2026: Native Windows scrolling capture engine backed by Rust snipsnap_core staticlib.
+// Gene - Dec, 01, 2026: Include crash_reporter.h for zero-overhead native breadcrumbs and logs path lookup.
+#include "crash_reporter.h"
 #include "dxgi_capture.h"
 #include "resource.h"
 #include "scrolling_capture_engine.h"
@@ -226,19 +228,49 @@ void PostToPlatformThread(std::function<void()> fn);
 void InvokeDartMethod(const std::string& method, const EncodableValue& args);
 void InvalidateActiveOverlayWindows();
 
+// Gene - Dec, 01, 2026: Ensure FindMainAppHwnd rejects child FLUTTERVIEW HWNDs and always resolves the top-level Win32 window; record breadcrumbs in SetMainWindowVisible.
+// Old implementation:
+// HWND FindMainAppHwnd() {
+//   if (g_main_hwnd && ::IsWindow(g_main_hwnd)) {
+//     return g_main_hwnd;
+//   }
+//   auto gate = Gate();
+//   if (gate) {
+//     std::lock_guard<std::mutex> lock(gate->mutex);
+//     if (gate->registrar && gate->registrar->GetView()) {
+//       HWND view_hwnd = gate->registrar->GetView()->GetNativeWindow();
+//       if (view_hwnd) {
+//         HWND root = ::GetAncestor(view_hwnd, GA_ROOT);
+//         g_main_hwnd = root ? root : view_hwnd;
+//         return g_main_hwnd;
+//       }
+//     }
+//   }
+//   g_main_hwnd = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", nullptr);
+//   return g_main_hwnd;
+// }
 HWND FindMainAppHwnd() {
   if (g_main_hwnd && ::IsWindow(g_main_hwnd)) {
-    return g_main_hwnd;
+    HWND root = ::GetAncestor(g_main_hwnd, GA_ROOT);
+    if (root && ::IsWindow(root) &&
+        (::GetWindowLongPtrW(root, GWL_STYLE) & WS_CHILD) == 0) {
+      g_main_hwnd = root;
+      return g_main_hwnd;
+    }
+    g_main_hwnd = nullptr;
   }
   auto gate = Gate();
   if (gate) {
     std::lock_guard<std::mutex> lock(gate->mutex);
     if (gate->registrar && gate->registrar->GetView()) {
       HWND view_hwnd = gate->registrar->GetView()->GetNativeWindow();
-      if (view_hwnd) {
+      if (view_hwnd && ::IsWindow(view_hwnd)) {
         HWND root = ::GetAncestor(view_hwnd, GA_ROOT);
-        g_main_hwnd = root ? root : view_hwnd;
-        return g_main_hwnd;
+        if (root && root != view_hwnd &&
+            (::GetWindowLongPtrW(root, GWL_STYLE) & WS_CHILD) == 0) {
+          g_main_hwnd = root;
+          return g_main_hwnd;
+        }
       }
     }
   }
@@ -284,6 +316,8 @@ void ForceForegroundWindow(HWND hwnd) {
 //   }
 // }
 void SetMainWindowVisible(bool visible) {
+  RecordCrashBreadcrumb(visible ? "SetMainWindowVisible:show"
+                                : "SetMainWindowVisible:hide");
   HWND hwnd = FindMainAppHwnd();
   if (!hwnd || !::IsWindow(hwnd)) return;
   if (visible) {
@@ -1562,7 +1596,9 @@ void FinishOverlayCancelled() {
   if (res) res->Success(EncodableValue());
 }
 
+// Gene - Dec, 01, 2026: Record native crash breadcrumbs across overlay capture settlement and PNG worker save.
 void SettleOverlayCapture(OverlayMonitorPane* pane, RECT r) {
+  RecordCrashBreadcrumb("SettleOverlayCapture:enter");
   if (!pane || !pane->screen_bits) {
     FinishOverlayCancelled();
     return;
@@ -1595,10 +1631,12 @@ void SettleOverlayCapture(OverlayMonitorPane* pane, RECT r) {
   auto res = std::move(g_overlay.pending_result);
   std::wstring target_w = g_overlay.target_path;
   CloseInteractiveOverlay();
+  RecordCrashBreadcrumb("SettleOverlayCapture:closed_overlay");
 
   std::shared_ptr<CaptureMethodResult> shared_res(res.release());
   std::thread([pixels = std::move(cropped), rw, rh, dst_stride, target_w,
                shared_res]() mutable {
+    RecordCrashBreadcrumb("SettleOverlayCapture:save_start");
     HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool did_init = (co_hr == S_OK || co_hr == S_FALSE);
     bool ok = SaveBgraToPngFile(pixels.data(), rw, rh,
@@ -1606,8 +1644,11 @@ void SettleOverlayCapture(OverlayMonitorPane* pane, RECT r) {
     if (did_init) {
       ::CoUninitialize();
     }
+    RecordCrashBreadcrumb(ok ? "SettleOverlayCapture:save_ok"
+                             : "SettleOverlayCapture:save_fail");
     std::string utf8_path = ok ? WideToUtf8(target_w) : std::string();
     PostToPlatformThread([shared_res, ok, utf8_path]() {
+      RecordCrashBreadcrumb("SettleOverlayCapture:reply");
       if (!shared_res) return;
       if (ok) {
         shared_res->Success(EncodableValue(utf8_path));
@@ -2514,6 +2555,7 @@ void StartWin32InteractiveOverlay(
     const std::string& initial_mic_id, bool initial_sys_audio,
     bool initial_cursor, bool initial_clicks,
     std::unique_ptr<CaptureMethodResult> result) {
+  RecordCrashBreadcrumb("StartWin32InteractiveOverlay:enter");
   if (g_overlay.pending_result && !g_overlay.settled) {
     FinishOverlayCancelled();
   } else {
@@ -2679,6 +2721,7 @@ void StartWin32InteractiveOverlay(
     ::ShowWindow(pane.hwnd, SW_SHOWNOACTIVATE);
   }
   ForceForegroundWindow(primary_hwnd);
+  RecordCrashBreadcrumb("StartWin32InteractiveOverlay:shown");
 }
 
 // ---------------------------------------------------------------------------
@@ -3440,6 +3483,8 @@ void LaunchRecordingHudWindow(int countdown_seconds) {
 void StopWinRecordingSession(bool cancel,
                              std::unique_ptr<CaptureMethodResult> result,
                              bool restore_window) {
+  RecordCrashBreadcrumb(cancel ? "StopWinRecordingSession:cancel"
+                               : "StopWinRecordingSession:stop");
   std::shared_ptr<CaptureMethodResult> shared_result(std::move(result));
   if (!g_recorder.active.load() && !g_recorder.stopping.load()) {
     CloseRecordingHudWindow();
@@ -5272,6 +5317,7 @@ void DestroyAllVideoPlayers() {
 }  // namespace
 
 void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
+  RecordCrashBreadcrumb("RegisterCaptureHandler");
   auto gate = std::make_shared<EngineGate>();
   gate->engine = engine;
   // Gene - Nov, 13, 2026: Obtain PluginRegistrarWindows for TextureRegistrar and native window handle.
@@ -5391,6 +5437,26 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           return;
         }
 
+        // Gene - Dec, 01, 2026: Expose native Windows crash logs path and Dart-to-native crash breadcrumb forwarding.
+        if (method == "getCrashLogsDirectory") {
+          std::string logs_dir = GetCrashLogsDirectoryUtf8();
+          if (!logs_dir.empty()) {
+            result->Success(EncodableValue(logs_dir));
+          } else {
+            result->Success(EncodableValue());
+          }
+          return;
+        }
+
+        if (method == "recordNativeBreadcrumb") {
+          std::string msg = get_str("message");
+          if (!msg.empty()) {
+            RecordCrashBreadcrumb(msg.c_str());
+          }
+          result->Success(EncodableValue(true));
+          return;
+        }
+
         if (method == "setCloseToTray") {
           g_close_to_tray.store(get_bool("enabled", true));
           result->Success(EncodableValue(true));
@@ -5432,6 +5498,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
         }
 
         if (method == "captureFullScreen") {
+          RecordCrashBreadcrumb("captureFullScreen:enter");
           std::string target = get_str("targetPath");
           if (target.empty()) {
             result->Error("bad_args", "targetPath missing");
@@ -5476,6 +5543,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             std::wstring target_w = Utf8ToWide(target);
             std::thread([pixels = std::move(bgra), vw, vh, target, target_w,
                          shared_res]() mutable {
+              RecordCrashBreadcrumb("captureFullScreen:save_start");
               HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
               bool did_init = (co_hr == S_OK || co_hr == S_FALSE);
               bool ok = SaveBgraToPngFile(pixels.data(), vw, vh, vw * 4,
@@ -5483,7 +5551,10 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
               if (did_init) {
                 ::CoUninitialize();
               }
+              RecordCrashBreadcrumb(ok ? "captureFullScreen:save_ok"
+                                       : "captureFullScreen:save_fail");
               PostToPlatformThread([shared_res, ok, target]() {
+                RecordCrashBreadcrumb("captureFullScreen:reply");
                 if (!shared_res) return;
                 if (ok) {
                   shared_res->Success(EncodableValue(target));
@@ -5493,12 +5564,14 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
               });
             }).detach();
           } else {
+            RecordCrashBreadcrumb("captureFullScreen:empty_or_failed");
             result->Success(EncodableValue());
           }
           return;
         }
 
         if (method == "captureInteractive") {
+          RecordCrashBreadcrumb("captureInteractive:enter");
           std::string target = get_str("targetPath");
           std::string initial_mode = get_str("initialMode");
           if (initial_mode.empty()) initial_mode = "capture";
@@ -5574,6 +5647,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
 
         // Gene - Nov, 20, 2026: Native Windows scrolling capture session MethodChannel commands backed by Rust snipsnap_core.
         if (method == "startScrollingCapture") {
+          RecordCrashBreadcrumb("startScrollingCapture:enter");
           std::string target = get_str("targetPath");
           if (target.empty()) {
             result->Error("bad_args", "targetPath missing");
@@ -5898,6 +5972,8 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
         // if (method == "copyImageToClipboard") { ... CopyPngBytesToWin32Clipboard(...); ... }
         // if (method == "pasteImageFromClipboard") { ... PasteWin32ClipboardToPngFile(...); ... }
         if (method == "copyImageToClipboard") {
+          // Gene - Dec, 01, 2026: Record breadcrumb before clipboard write.
+          RecordCrashBreadcrumb("copyImageToClipboard:enter");
           std::vector<uint8_t> png_bytes;
           bool has_bytes = false;
           if (args) {
@@ -5953,6 +6029,8 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
         }
 
         if (method == "pasteImageFromClipboard") {
+          // Gene - Dec, 01, 2026: Record breadcrumb before clipboard read.
+          RecordCrashBreadcrumb("pasteImageFromClipboard:enter");
           std::string target = get_str("targetPath");
           if (target.empty()) {
             result->Success(EncodableValue());
@@ -5984,6 +6062,8 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
         }
 
         if (method == "startScreenRecording") {
+          // Gene - Dec, 01, 2026: Record breadcrumb before starting screen recording.
+          RecordCrashBreadcrumb("startScreenRecording:enter");
           std::string target = get_str("targetPath");
           std::string thumb = get_str("thumbnailPath");
           bool full_screen = get_bool("fullScreen", false);
@@ -6278,6 +6358,8 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
         //   ...
         // }
         if (method == "createVideoPlayer") {
+          // Gene - Dec, 01, 2026: Record breadcrumb before initializing Windows video player.
+          RecordCrashBreadcrumb("createVideoPlayer:enter");
           std::string video_path = get_str("videoPath");
           auto cur_gate = Gate();
           flutter::TextureRegistrar* tex_reg =
@@ -6399,6 +6481,8 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
         //   return;
         // }
         if (method == "disposeVideoPlayer") {
+          // Gene - Dec, 01, 2026: Record breadcrumb before disposing Windows video player.
+          RecordCrashBreadcrumb("disposeVideoPlayer:enter");
           int64_t tid = get_int64("textureId", -1);
           std::shared_ptr<WinVideoTexturePlayer> player;
           {
@@ -6488,10 +6572,14 @@ bool HandleCaptureWindowMessage(HWND hwnd, UINT message, WPARAM wparam,
       }
       if (!action.empty()) {
         if (!g_overlay_active.load() && !g_recorder.active.load()) {
+          // Gene - Dec, 01, 2026: Record hotkey precapture breadcrumb.
+          RecordCrashBreadcrumb("WM_HOTKEY:precapture");
           CapturePrecaptureForAction(action);
         }
         EncodableMap args;
         args[EncodableValue("action")] = EncodableValue(action);
+        // Gene - Dec, 01, 2026: Record hotkey Dart dispatch breadcrumb.
+        RecordCrashBreadcrumb("WM_HOTKEY:dispatch");
         InvokeDartMethod("onGlobalHotKey", EncodableValue(args));
         if (out_result) *out_result = 0;
         return true;
@@ -6536,6 +6624,8 @@ bool HandleCaptureWindowMessage(HWND hwnd, UINT message, WPARAM wparam,
 }
 
 void ShutdownCaptureHandler() {
+  // Gene - Dec, 01, 2026: Record shutdown breadcrumb.
+  RecordCrashBreadcrumb("ShutdownCaptureHandler:enter");
   DestroyAllVideoPlayers();
   CloseInteractiveOverlay();
   // Gene - Nov, 20, 2026: Tear down active Windows scrolling capture engine before engine destruction.

@@ -44,8 +44,24 @@ project(runner LANGUAGES CXX)
 #   "Runner.rc"
 #   "runner.exe.manifest"
 # )
+# Gene - Dec, 01, 2026: Added crash_reporter.cpp for zero-overhead Windows SEH + minidump + CRT abort crash logging.
+# Old implementation:
+# add_executable(${BINARY_NAME} WIN32
+#   "capture_handler.cpp"
+#   "dxgi_capture.cpp"
+#   "scrolling_capture_engine.cpp"
+#   "flutter_window.cpp"
+#   "main.cpp"
+#   "ocr_handler.cpp"
+#   "utils.cpp"
+#   "win32_window.cpp"
+#   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
+#   "Runner.rc"
+#   "runner.exe.manifest"
+# )
 add_executable(${BINARY_NAME} WIN32
   "capture_handler.cpp"
+  "crash_reporter.cpp"
   "dxgi_capture.cpp"
   "scrolling_capture_engine.cpp"
   "flutter_window.cpp"
@@ -172,6 +188,35 @@ add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
     "$<TARGET_FILE_DIR:${BINARY_NAME}>/snipsnap_core.dll"
   COMMENT "Copying snipsnap_core.dll alongside executable"
 )
+
+# Gene - Dec, 01, 2026: Emit Release PDB symbols into an isolated symbols/ folder outside Release/ using CMake PDB_OUTPUT_DIRECTORY_RELEASE so CI can archive symbols without bundling them into the installer or Store MSIX.
+# Old implementation:
+# if(MSVC)
+#   set(SNIPSNAP_PDB_DIR "${CMAKE_CURRENT_BINARY_DIR}/symbols/$<CONFIG>")
+#   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/symbols/Release")
+#   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/symbols/Profile")
+#   target_compile_options(${BINARY_NAME} PRIVATE $<$<CONFIG:Release>:/Zi>)
+#   target_link_options(${BINARY_NAME} PRIVATE
+#     $<$<CONFIG:Release>:/DEBUG>
+#     $<$<CONFIG:Release>:/OPT:REF>
+#     $<$<CONFIG:Release>:/OPT:ICF>
+#     $<$<CONFIG:Release>:/PDB:${SNIPSNAP_PDB_DIR}/${BINARY_NAME}.pdb>
+#   )
+# endif()
+if(MSVC)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/symbols/Release")
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/symbols/Profile")
+  set_target_properties(${BINARY_NAME} PROPERTIES
+    PDB_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/symbols/Release"
+    PDB_NAME_RELEASE "${BINARY_NAME}"
+  )
+  target_compile_options(${BINARY_NAME} PRIVATE $<$<CONFIG:Release>:/Zi>)
+  target_link_options(${BINARY_NAME} PRIVATE
+    $<$<CONFIG:Release>:/DEBUG>
+    $<$<CONFIG:Release>:/OPT:REF>
+    $<$<CONFIG:Release>:/OPT:ICF>
+  )
+endif()
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
