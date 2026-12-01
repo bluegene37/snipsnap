@@ -53,6 +53,8 @@ final class ScrollingCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, 
   private var scStream: SCStream?
   private var borderPanel: ScrollingRegionBorderPanel?
   private var hudPanel: ScrollingLiveHudPanel?
+  // Gene - Dec, 02, 2026: Snapshot overlay window numbers on main thread so startScreenCaptureStream never touches AppKit off-main.
+  private var overlayWindowNumbers: [Int] = []
 
   private var autoScrollTimer: DispatchSourceTimer?
   private var keyGlobalMonitor: Any?
@@ -386,6 +388,13 @@ final class ScrollingCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, 
     )
     self.hudPanel = hud
     hud.orderFrontRegardless()
+    // Gene - Dec, 02, 2026: Capture borderPanel & hudPanel windowNumbers on main thread for ScreenCaptureKit exclusion.
+    var winNums: [Int] = []
+    if guide.windowNumber > 0 { winNums.append(guide.windowNumber) }
+    if hud.windowNumber > 0 { winNums.append(hud.windowNumber) }
+    stateLock.lock()
+    self.overlayWindowNumbers = winNums
+    stateLock.unlock()
     hud.hudView.update(
       width: pixelWidth,
       height: pixelHeight,
@@ -520,18 +529,45 @@ final class ScrollingCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, 
     hudPanel = nil
   }
 
+  // Gene - Dec, 02, 2026: Free Rust stitcher handle directly under stateLock in deinit (avoiding fatal stitchQueue.sync self-deadlock) and read main-thread-snapshotted overlayWindowNumbers off-main.
+  // Old implementation:
+  // private func cleanupSyncResourcesOnAnyThread() {
+  //   stopAutoScrollTimer()
+  //   freeStitcherSafely()
+  // }
+  //
+  // private func freeStitcherSafely() {
+  //   stitchQueue.sync {
+  //     self.stateLock.lock()
+  //     let handle = self.stitcher
+  //     self.stitcher = nil
+  //     self.stateLock.unlock()
+  //     if let handle = handle {
+  //       snipsnap_stitcher_free(handle)
+  //     }
+  //   }
+  // }
   private func cleanupSyncResourcesOnAnyThread() {
     stopAutoScrollTimer()
-    freeStitcherSafely()
+    stateLock.lock()
+    let handle = self.stitcher
+    self.stitcher = nil
+    stateLock.unlock()
+    if let handle = handle {
+      snipsnap_stitcher_free(handle)
+    }
   }
 
   private func freeStitcherSafely() {
-    stitchQueue.sync {
-      self.stateLock.lock()
-      let handle = self.stitcher
-      self.stitcher = nil
-      self.stateLock.unlock()
-      if let handle = handle {
+    stateLock.lock()
+    let handle = self.stitcher
+    self.stitcher = nil
+    stateLock.unlock()
+    if let handle = handle {
+      // Defer free onto stitchQueue asynchronously (capturing only the raw
+      // handle, never self) so any already-queued frame finishes before free
+      // without ever deadlocking when called on stitchQueue.
+      stitchQueue.async {
         snipsnap_stitcher_free(handle)
       }
     }
@@ -540,11 +576,19 @@ final class ScrollingCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, 
   // MARK: - ScreenCaptureKit Stream
 
   private func startScreenCaptureStream(completion: @escaping (Bool) -> Void) {
-    let borderNum = borderPanel?.windowNumber ?? 0
-    let hudNum = hudPanel?.windowNumber ?? 0
+    // Old implementation (read AppKit NSWindow.windowNumber off main thread):
+    // let borderNum = borderPanel?.windowNumber ?? 0
+    // let hudNum = hudPanel?.windowNumber ?? 0
+    // var excludedNums = Set(excludedMainWindowNumbers)
+    // if borderNum > 0 { excludedNums.insert(borderNum) }
+    // if hudNum > 0 { excludedNums.insert(hudNum) }
+    stateLock.lock()
+    let snappedOverlayNums = self.overlayWindowNumbers
+    stateLock.unlock()
     var excludedNums = Set(excludedMainWindowNumbers)
-    if borderNum > 0 { excludedNums.insert(borderNum) }
-    if hudNum > 0 { excludedNums.insert(hudNum) }
+    for num in snappedOverlayNums where num > 0 {
+      excludedNums.insert(num)
+    }
 
     SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
       guard let self = self, err == nil, let scContent = content else {

@@ -257,6 +257,8 @@ class _RustBindings {
         'native/snipsnap_core/target/x86_64-pc-windows-msvc/release/snipsnap_core.dll',
         'native/snipsnap_core/target/release/snipsnap_core.dll',
       ] else if (Platform.isLinux) ...[
+        // Gene - Dec, 02, 2026: Search Flutter Linux bundle lib/ directory first (matching CMAKE_INSTALL_RPATH "$ORIGIN/lib").
+        '$exeDir${sep}lib${sep}libsnipsnap_core.so',
         '$exeDir${sep}libsnipsnap_core.so',
         'libsnipsnap_core.so',
         'native/snipsnap_core/target/release/libsnipsnap_core.so',
@@ -459,9 +461,21 @@ class RustImageCore {
       return false;
     }
 
+    // Gene - Dec, 02, 2026: Allocate srcPtr inside try/finally so dstPtr is always freed if the second native allocation throws.
+    // Old implementation:
+    // final dstPtr = _allocAndCopy(b, dst, dstLen);
+    // final srcPtr = _allocAndCopy(b, src, srcLen);
+    // try {
+    //   final ok = b.compositeRgba(...);
+    //   ...
+    // } finally {
+    //   b.free(dstPtr.cast<ffi.Void>());
+    //   b.free(srcPtr.cast<ffi.Void>());
+    // }
     final dstPtr = _allocAndCopy(b, dst, dstLen);
-    final srcPtr = _allocAndCopy(b, src, srcLen);
+    ffi.Pointer<ffi.Uint8>? srcPtr;
     try {
+      srcPtr = _allocAndCopy(b, src, srcLen);
       final ok = b.compositeRgba(
         dstPtr,
         dstWidth,
@@ -478,7 +492,9 @@ class RustImageCore {
       return ok;
     } finally {
       b.free(dstPtr.cast<ffi.Void>());
-      b.free(srcPtr.cast<ffi.Void>());
+      if (srcPtr != null) {
+        b.free(srcPtr.cast<ffi.Void>());
+      }
     }
   }
 

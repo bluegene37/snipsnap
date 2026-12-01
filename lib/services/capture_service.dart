@@ -641,22 +641,25 @@ while ((Get-Date) -lt \$deadline) {
         // Nothing on the clipboard within the window means the user cancelled.
         return await _acceptIfNonEmpty(targetPath);
       } else if (Platform.isLinux) {
-        var result = await Process.run('gnome-screenshot', [
-          '-a',
-          '-f',
-          targetPath,
-        ]);
-        if (result.exitCode != 0) {
-          result = await Process.run('maim', ['-s', targetPath]);
-        }
-        if (result.exitCode != 0) {
-          result = await Process.run('scrot', ['-s', targetPath]);
-        }
-        final file = File(targetPath);
-        if (await file.exists() && await file.length() > 0) {
-          return targetPath;
-        }
-        return null;
+        // Gene - Dec, 02, 2026: Handle missing Linux screenshot binaries per tool without aborting fallback chain, and support Wayland (slurp+grim, spectacle) alongside X11 (gnome-screenshot, maim, scrot, xfce4-screenshooter).
+        // Old implementation:
+        // var result = await Process.run('gnome-screenshot', [
+        //   '-a',
+        //   '-f',
+        //   targetPath,
+        // ]);
+        // if (result.exitCode != 0) {
+        //   result = await Process.run('maim', ['-s', targetPath]);
+        // }
+        // if (result.exitCode != 0) {
+        //   result = await Process.run('scrot', ['-s', targetPath]);
+        // }
+        // final file = File(targetPath);
+        // if (await file.exists() && await file.length() > 0) {
+        //   return targetPath;
+        // }
+        // return null;
+        return await _captureLinuxInteractive(targetPath);
       }
     } catch (e) {
       debugPrint('SnipSnap capture error: $e');
@@ -733,17 +736,20 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
           return await _acceptIfNonEmpty(targetPath);
         }
       } else if (Platform.isLinux) {
-        var result = await Process.run('gnome-screenshot', ['-f', targetPath]);
-        if (result.exitCode != 0) {
-          result = await Process.run('maim', [targetPath]);
-        }
-        if (result.exitCode != 0) {
-          result = await Process.run('scrot', [targetPath]);
-        }
-        {
-          final accepted = await _acceptIfNonEmpty(targetPath);
-          if (accepted != null) return accepted;
-        }
+        // Gene - Dec, 02, 2026: Handle missing Linux screenshot binaries gracefully per tool and support Wayland (grim, spectacle) alongside X11 (gnome-screenshot, maim, scrot, xfce4-screenshooter).
+        // Old implementation:
+        // var result = await Process.run('gnome-screenshot', ['-f', targetPath]);
+        // if (result.exitCode != 0) {
+        //   result = await Process.run('maim', [targetPath]);
+        // }
+        // if (result.exitCode != 0) {
+        //   result = await Process.run('scrot', [targetPath]);
+        // }
+        // {
+        //   final accepted = await _acceptIfNonEmpty(targetPath);
+        //   if (accepted != null) return accepted;
+        // }
+        return await _captureLinuxFullScreen(targetPath);
       }
     } catch (e) {
       debugPrint('SnipSnap capture error: $e');
@@ -777,7 +783,152 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     return null;
   }
 
+  // Gene - Dec, 02, 2026: Wayland/X11-aware Linux screenshot helpers that fall back cleanly when individual CLI binaries are missing.
+  static bool get _isLinuxWayland {
+    final waylandDisplay = Platform.environment['WAYLAND_DISPLAY'];
+    if (waylandDisplay != null && waylandDisplay.isNotEmpty) return true;
+    final sessionType = Platform.environment['XDG_SESSION_TYPE'];
+    return sessionType != null && sessionType.toLowerCase() == 'wayland';
+  }
+
+  static Future<ProcessResult?> _tryRunLinux(
+    String executable,
+    List<String> args, {
+    bool binaryStdout = false,
+  }) async {
+    try {
+      return await Process.run(
+        executable,
+        args,
+        stdoutEncoding: binaryStdout ? null : systemEncoding,
+      );
+    } on ProcessException {
+      return null;
+    }
+  }
+
+  static bool _looksLikeLinuxUserCancel(ProcessResult result) {
+    final err = (result.stderr?.toString() ?? '').trim().toLowerCase();
+    if (err.isEmpty) return true;
+    return err.contains('cancel') || err.contains('abort');
+  }
+
+  Future<String?> _tryCaptureLinuxSlurpGrim(String targetPath) async {
+    final sel = await _tryRunLinux('slurp', const []);
+    if (sel == null) return null;
+    if (sel.exitCode != 0) {
+      return _looksLikeLinuxUserCancel(sel) ? '' : null;
+    }
+    final geometry = sel.stdout.toString().trim();
+    if (geometry.isEmpty) return '';
+    final shot = await _tryRunLinux('grim', ['-g', geometry, targetPath]);
+    if (shot != null && shot.exitCode == 0) {
+      return await _acceptIfNonEmpty(targetPath);
+    }
+    return null;
+  }
+
+  Future<String?> _captureLinuxInteractive(String targetPath) async {
+    final wayland = _isLinuxWayland;
+    if (wayland) {
+      final wlResult = await _tryCaptureLinuxSlurpGrim(targetPath);
+      if (wlResult == '') return null;
+      if (wlResult != null) return wlResult;
+    }
+
+    final commands = wayland
+        ? <(String, List<String>)>[
+            ('spectacle', ['-b', '-r', '-n', '-o', targetPath]),
+            ('gnome-screenshot', ['-a', '-f', targetPath]),
+            ('xfce4-screenshooter', ['-r', '-s', targetPath]),
+            ('maim', ['-s', targetPath]),
+            ('scrot', ['-s', targetPath]),
+          ]
+        : <(String, List<String>)>[
+            ('gnome-screenshot', ['-a', '-f', targetPath]),
+            ('maim', ['-s', targetPath]),
+            ('scrot', ['-s', targetPath]),
+            ('spectacle', ['-b', '-r', '-n', '-o', targetPath]),
+            ('xfce4-screenshooter', ['-r', '-s', targetPath]),
+          ];
+
+    for (final (cmd, args) in commands) {
+      final result = await _tryRunLinux(cmd, args);
+      if (result == null) continue;
+      if (result.exitCode == 0) {
+        final accepted = await _acceptIfNonEmpty(targetPath);
+        if (accepted != null) return accepted;
+        // Tool succeeded cleanly without writing an image (user canceled).
+        return null;
+      }
+      if (_looksLikeLinuxUserCancel(result)) {
+        return null;
+      }
+    }
+
+    if (!wayland) {
+      final wlResult = await _tryCaptureLinuxSlurpGrim(targetPath);
+      if (wlResult != null && wlResult.isNotEmpty) return wlResult;
+    }
+    return null;
+  }
+
+  Future<String?> _captureLinuxFullScreen(String targetPath) async {
+    final wayland = _isLinuxWayland;
+    final commands = wayland
+        ? <(String, List<String>)>[
+            ('grim', [targetPath]),
+            ('spectacle', ['-b', '-f', '-n', '-o', targetPath]),
+            ('gnome-screenshot', ['-f', targetPath]),
+            ('xfce4-screenshooter', ['-f', '-s', targetPath]),
+            ('maim', [targetPath]),
+            ('scrot', [targetPath]),
+          ]
+        : <(String, List<String>)>[
+            ('gnome-screenshot', ['-f', targetPath]),
+            ('maim', [targetPath]),
+            ('scrot', [targetPath]),
+            ('spectacle', ['-b', '-f', '-n', '-o', targetPath]),
+            ('xfce4-screenshooter', ['-f', '-s', targetPath]),
+            ('grim', [targetPath]),
+          ];
+
+    for (final (cmd, args) in commands) {
+      final result = await _tryRunLinux(cmd, args);
+      if (result == null) continue;
+      if (result.exitCode == 0) {
+        final accepted = await _acceptIfNonEmpty(targetPath);
+        if (accepted != null) return accepted;
+      }
+    }
+    return null;
+  }
+
   // Gene - Oct, 27, 2026: Added captureRectBytes for capturing arbitrary screen rectangles for panoramic scrolling capture.
+  // Gene - Dec, 02, 2026: Added Linux grim/maim fallback for captureRectBytes when the native channel is absent.
+  // Old implementation:
+  // Future<Uint8List?> captureRectBytes(
+  //   Rect rect, {
+  //   double devicePixelRatio = 1.0,
+  // }) async {
+  //   final x = rect.left * devicePixelRatio;
+  //   final y = rect.top * devicePixelRatio;
+  //   final w = rect.width * devicePixelRatio;
+  //   final h = rect.height * devicePixelRatio;
+  //
+  //   try {
+  //     final bytes = await _channel.invokeMethod<Uint8List>('captureRect', {
+  //       'x': x,
+  //       'y': y,
+  //       'width': w,
+  //       'height': h,
+  //     });
+  //     return bytes;
+  //   } catch (e) {
+  //     debugPrint('SnipSnap captureRect error: $e');
+  //     return null;
+  //   }
+  // }
   Future<Uint8List?> captureRectBytes(
     Rect rect, {
     double devicePixelRatio = 1.0,
@@ -786,6 +937,30 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     final y = rect.top * devicePixelRatio;
     final w = rect.width * devicePixelRatio;
     final h = rect.height * devicePixelRatio;
+
+    if (Platform.isLinux) {
+      final rx = x.round();
+      final ry = y.round();
+      final rw = w.round().clamp(1, 32768);
+      final rh = h.round().clamp(1, 32768);
+      final commands = _isLinuxWayland
+          ? <(String, List<String>)>[
+              ('grim', ['-g', '$rx,$ry ${rw}x$rh', '-']),
+              ('maim', ['-g', '${rw}x$rh+$rx+$ry']),
+            ]
+          : <(String, List<String>)>[
+              ('maim', ['-g', '${rw}x$rh+$rx+$ry']),
+              ('grim', ['-g', '$rx,$ry ${rw}x$rh', '-']),
+            ];
+      for (final (cmd, args) in commands) {
+        final res = await _tryRunLinux(cmd, args, binaryStdout: true);
+        if (res != null && res.exitCode == 0 && res.stdout is List<int>) {
+          final bytes = Uint8List.fromList(res.stdout as List<int>);
+          if (bytes.isNotEmpty) return bytes;
+        }
+      }
+      return null;
+    }
 
     try {
       final bytes = await _channel.invokeMethod<Uint8List>('captureRect', {
@@ -803,21 +978,51 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
 
   // Gene - Oct, 27, 2026: Added scrolling capture callbacks and native HUD methods for panoramic scrolling capture.
   // Gene - Nov, 20, 2026: Extended scrolling callbacks with native Rust progress, completion payload, and error events.
-  VoidCallback? _onScrollingDone;
-  VoidCallback? _onScrollingCancel;
-  ValueChanged<Map<String, dynamic>>? _onScrollingProgress;
-  ValueChanged<Map<String, dynamic>>? _onScrollingCompleted;
-  ValueChanged<String>? _onScrollingError;
+  // Gene - Dec, 02, 2026: Made all native MethodChannel callback slots and dispatcher static so multiple CaptureService instances (e.g. MainScreen vs ShortcutService on Windows) share one registry instead of overwriting each other's handler.
+  // Old implementation (instance-scoped fields clobbered the shared static _channel handler):
+  // VoidCallback? _onScrollingDone;
+  // VoidCallback? _onScrollingCancel;
+  // ValueChanged<Map<String, dynamic>>? _onScrollingProgress;
+  // ValueChanged<Map<String, dynamic>>? _onScrollingCompleted;
+  // ValueChanged<String>? _onScrollingError;
+  // ValueChanged<Map<String, dynamic>>? _onRecordingStopped;
+  // VoidCallback? _onRecordingCancelled;
+  // ValueChanged<bool>? _onRecordingStateChanged;
+  // VoidCallback? _onRecordingRestartRequested;
+  // ValueChanged<bool>? _onRecordingMicMutedChanged;
+  // void Function(String action)? _onGlobalHotKey;
+  // final Map<int, VideoPlayerListener> _videoPlayerListeners = {};
+  static VoidCallback? _onScrollingDone;
+  static VoidCallback? _onScrollingCancel;
+  static ValueChanged<Map<String, dynamic>>? _onScrollingProgress;
+  static ValueChanged<Map<String, dynamic>>? _onScrollingCompleted;
+  static ValueChanged<String>? _onScrollingError;
   // Gene - Nov, 08, 2026: Added native screen recording HUD callbacks and screen recording / video processing channel methods.
-  ValueChanged<Map<String, dynamic>>? _onRecordingStopped;
-  VoidCallback? _onRecordingCancelled;
-  ValueChanged<bool>? _onRecordingStateChanged;
+  static ValueChanged<Map<String, dynamic>>? _onRecordingStopped;
+  static VoidCallback? _onRecordingCancelled;
+  static ValueChanged<bool>? _onRecordingStateChanged;
   // Gene - Nov, 13, 2026: Added native restart recording callback, audio mute state sync, and 60fps FlutterTexture video player listener registry.
-  VoidCallback? _onRecordingRestartRequested;
-  ValueChanged<bool>? _onRecordingMicMutedChanged;
+  static VoidCallback? _onRecordingRestartRequested;
+  static ValueChanged<bool>? _onRecordingMicMutedChanged;
   // Gene - Nov, 24, 2026: Native Win32 WM_HOTKEY and tray menu trigger callback.
-  void Function(String action)? _onGlobalHotKey;
-  final Map<int, VideoPlayerListener> _videoPlayerListeners = {};
+  static void Function(String action)? _onGlobalHotKey;
+  static final Map<int, VideoPlayerListener> _videoPlayerListeners = {};
+
+  @visibleForTesting
+  static void resetNativeCallbacksForTesting() {
+    _onScrollingDone = null;
+    _onScrollingCancel = null;
+    _onScrollingProgress = null;
+    _onScrollingCompleted = null;
+    _onScrollingError = null;
+    _onRecordingStopped = null;
+    _onRecordingCancelled = null;
+    _onRecordingStateChanged = null;
+    _onRecordingRestartRequested = null;
+    _onRecordingMicMutedChanged = null;
+    _onGlobalHotKey = null;
+    _videoPlayerListeners.clear();
+  }
 
   void setGlobalHotKeyCallback(void Function(String action)? callback) {
     _onGlobalHotKey = callback;
@@ -886,7 +1091,7 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     _videoPlayerListeners.remove(textureId);
   }
 
-  Future<dynamic> _handleNativeMethodCall(MethodCall call) async {
+  static Future<dynamic> _handleNativeMethodCall(MethodCall call) async {
     switch (call.method) {
       case 'onScrollingDone':
         _onScrollingDone?.call();

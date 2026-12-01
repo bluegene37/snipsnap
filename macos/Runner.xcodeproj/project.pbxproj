@@ -619,7 +619,6 @@
 				CODE_SIGN_ENTITLEMENTS = Runner/DebugProfile.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				DEVELOPMENT_TEAM = T7LB768N2Z;
 				/* Gene - Nov, 20, 2026: Link Rust snipsnap_core staticlib from BUILT_PRODUCTS_DIR and Swift bridging header. */
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -782,7 +781,6 @@
 				CODE_SIGN_ENTITLEMENTS = Runner/DebugProfile.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				DEVELOPMENT_TEAM = T7LB768N2Z;
 				/* Gene - Nov, 20, 2026: Link Rust snipsnap_core staticlib from BUILT_PRODUCTS_DIR and Swift bridging header. */
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -831,7 +829,6 @@
 				CODE_SIGN_ENTITLEMENTS = Runner/Release.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				DEVELOPMENT_TEAM = T7LB768N2Z;
 				ENABLE_HARDENED_RUNTIME = YES;
 				/* Gene - Nov, 20, 2026: Link Rust snipsnap_core staticlib from BUILT_PRODUCTS_DIR and Swift bridging header. */
 				HEADER_SEARCH_PATHS = (

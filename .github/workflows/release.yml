@@ -498,10 +498,59 @@ jobs:
             throw "msstore publish failed with exit code $LASTEXITCODE"
           }
 
+  # Gene - Dec, 02, 2026: Build & package Linux .tar.gz and .deb release artifacts alongside Windows and macOS.
+  linux:
+    name: Build & Package Linux (.tar.gz & .deb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libkeybinder-3.0-dev libsqlite3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/snipsnap_core
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build & test Rust native core
+        run: cargo build --manifest-path native/snipsnap_core/Cargo.toml --release && cargo test --manifest-path native/snipsnap_core/Cargo.toml --release -- --nocapture
+
+      - name: Install dependencies
+        run: bash scripts/ci_retry.sh flutter pub get
+
+      - name: Run test suite
+        run: bash scripts/ci_retry.sh flutter test
+
+      - name: Build & package Linux release bundles
+        run: bash scripts/ci_retry.sh bash scripts/build_linux_packages.sh
+
+      - name: Upload Linux packages artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [windows, macos]
+    # Gene - Dec, 02, 2026: Include Linux packages in GitHub Release alongside Windows and macOS.
+    # needs: [windows, macos]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -560,7 +609,10 @@ jobs:
           name: ${{ steps.meta.outputs.tag }}
           # Gene - Oct, 14, 2026: Only publish the installer + DMG; the
           # Store MSIX is unsigned and is for Partner Center only.
+          # Gene - Dec, 02, 2026: Attach Linux .deb and .tar.gz packages to GitHub Releases.
           files: |
             release-artifacts/*.exe
             release-artifacts/*.dmg
+            release-artifacts/*.deb
+            release-artifacts/*.tar.gz
           generate_release_notes: true

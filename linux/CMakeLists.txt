@@ -106,6 +106,13 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+# Gene - Dec, 02, 2026: Install Rust libsnipsnap_core.so into bundle/lib/ (matching CMAKE_INSTALL_RPATH "$ORIGIN/lib").
+if(SNIPSNAP_CORE_SO)
+  install(FILES "${SNIPSNAP_CORE_SO}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

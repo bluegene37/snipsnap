@@ -87,6 +87,7 @@ void main() {
     ShortcutService.debugIsWindowsOverride = null;
     ShortcutService.debugIsMacOSOverride = null;
     CaptureService.debugIsWindowsOverride = null;
+    CaptureService.resetNativeCallbacksForTesting();
     StorageService.debugSaveFileOverride = null;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -425,6 +426,110 @@ void main() {
         expect(saved, isNotNull);
         expect(p.dirname(saved!), fakeDesktop.path);
         expect(File(saved).existsSync(), isTrue);
+      },
+    );
+
+    // Gene - Dec, 02, 2026: Regression test for case-insensitive capture extension adoption (.PNG / .JPG).
+    test(
+      'adoptOrphanedFilesInDirectory adopts uppercase .PNG and .JPG files',
+      () async {
+        final docsRoot = Directory(p.join(tempDir.path, 'docs'));
+        final snapDir = Directory(
+          p.join(docsRoot.path, 'SnipSnap', 'Captures'),
+        );
+        await snapDir.create(recursive: true);
+
+        final upperPng = File(p.join(snapDir.path, 'SHOT_01.PNG'));
+        final upperJpg = File(p.join(snapDir.path, 'SHOT_02.JPG'));
+        await upperPng.writeAsBytes([137, 80, 78, 71, 13, 10, 26, 10]);
+        await upperJpg.writeAsBytes([0xFF, 0xD8, 0xFF, 0xE0]);
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, (
+              MethodCall call,
+            ) async {
+              if (call.method == 'getApplicationDocumentsDirectory') {
+                return docsRoot.path;
+              }
+              return null;
+            });
+
+        final adopted = await StorageService.adoptOrphanedFilesInDirectory(
+          knownPaths: <String>{},
+          knownThumbnails: <String>{},
+        );
+        final paths = adopted.map((e) => e.filePath).toSet();
+        expect(paths, contains(upperPng.path));
+        expect(paths, contains(upperJpg.path));
+      },
+    );
+  });
+
+  // Gene - Dec, 02, 2026: Regression test ensuring separate CaptureService instances share the native MethodChannel callback registry without clobbering each other (Windows hotkeys + recording HUD + scrolling + video player).
+  group('CaptureService shared MethodChannel callback registry', () {
+    test(
+      'registering global hotkeys on a second CaptureService does not clobber recording, scrolling, or video callbacks',
+      () async {
+        final mainScreenService = CaptureService();
+        final shortcutServiceInstance = CaptureService();
+
+        final events = <String>[];
+        mainScreenService.setRecordingCallbacks(
+          onStopped: (payload) =>
+              events.add('recStopped:${payload['filePath']}'),
+          onCancelled: () => events.add('recCancelled'),
+        );
+        mainScreenService.setScrollingCallbacks(
+          onCompleted: (payload) =>
+              events.add('scrollCompleted:${payload['filePath']}'),
+        );
+        mainScreenService.registerVideoPlayerListener(
+          7,
+          VideoPlayerListener(
+            onProgress: (pos, playing) => events.add('video:$pos:$playing'),
+          ),
+        );
+
+        // Mirrors ShortcutService.registerGlobalHotKeys creating a new CaptureService().
+        shortcutServiceInstance.setGlobalHotKeyCallback(
+          (action) => events.add('hotkey:$action'),
+        );
+
+        const codec = StandardMethodCodec();
+        Future<void> simulateNative(String method, [dynamic args]) async {
+          final encoded = codec.encodeMethodCall(MethodCall(method, args));
+          await TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .handlePlatformMessage(captureChannel.name, encoded, (_) {});
+        }
+
+        await simulateNative('onRecordingStopped', {'filePath': '/tmp/a.mp4'});
+        await simulateNative('onRecordingCancelled');
+        await simulateNative('onGlobalHotKey', {'action': 'interactiveSnip'});
+        await simulateNative('onScrollingCompleted', {
+          'filePath': '/tmp/s.png',
+        });
+        await simulateNative('onVideoPlayerProgress', {
+          'textureId': 7,
+          'positionMs': 250,
+          'isPlaying': true,
+        });
+
+        expect(events, [
+          'recStopped:/tmp/a.mp4',
+          'recCancelled',
+          'hotkey:interactiveSnip',
+          'scrollCompleted:/tmp/s.png',
+          'video:250:true',
+        ]);
+
+        // Clearing hotkey from a third instance clears only the hotkey callback.
+        CaptureService().setGlobalHotKeyCallback(null);
+        events.clear();
+        await simulateNative('onGlobalHotKey', {'action': 'fullScreen'});
+        await simulateNative('onRecordingCancelled');
+        expect(events, ['recCancelled']);
       },
     );
   });

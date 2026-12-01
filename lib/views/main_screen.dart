@@ -2488,6 +2488,15 @@ class _MainScreenState extends State<MainScreen> {
       await _recordingController.stopRecording();
       return;
     }
+    // Gene - Dec, 02, 2026: Inform Linux users cleanly instead of falling through to a still screenshot, and handle Record->Snip->Scroll transitions without stranding the hidden main window.
+    if (Platform.isLinux) {
+      if (mounted) {
+        _showToast(
+          'Screen recording is currently available on macOS and Windows.',
+        );
+      }
+      return;
+    }
     if (_isCapturing) return;
     if (!await _ensureCapturePermission()) return;
     // unawaited(_recordingController.refreshAudioDevices()); replaces blocking await _recordingController.refreshAudioDevices();
@@ -2513,16 +2522,43 @@ class _MainScreenState extends State<MainScreen> {
       await _captureService.setMainWindowVisible(true);
       return;
     }
+    // Old implementation:
+    // if (path.startsWith('record:')) {
+    //   await _startRecordingFromOverlayString(path);
+    // } else if (!path.startsWith('scrolling:')) {
+    //   await _captureService.setMainWindowVisible(true);
+    //   await _addCaptureFromPath(path);
+    // }
     if (path.startsWith('record:')) {
       await _startRecordingFromOverlayString(path);
-    } else if (!path.startsWith('scrolling:')) {
+    } else if (path.startsWith('scrolling:')) {
+      final parts = path.substring('scrolling:'.length).split(':');
+      if (parts.length == 4) {
+        final x = double.tryParse(parts[0]) ?? 0.0;
+        final y = double.tryParse(parts[1]) ?? 0.0;
+        final w = double.tryParse(parts[2]) ?? 800.0;
+        final h = double.tryParse(parts[3]) ?? 600.0;
+        await _handleScrollingCapture(Rect.fromLTWH(x, y, w, h));
+      } else {
+        await _captureService.setMainWindowVisible(true);
+      }
+    } else {
       await _captureService.setMainWindowVisible(true);
       await _addCaptureFromPath(path);
     }
   }
 
   // Gene - Nov, 24, 2026: Guard against overlapping captures in _handleRecordFullScreen.
+  // Gene - Dec, 02, 2026: Show clear platform availability message on Linux.
   Future<void> _handleRecordFullScreen() async {
+    if (Platform.isLinux) {
+      if (mounted) {
+        _showToast(
+          'Screen recording is currently available on macOS and Windows.',
+        );
+      }
+      return;
+    }
     if (_recordingController.isRecording) {
       await _recordingController.stopRecording();
       return;
@@ -3208,8 +3244,32 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  // Gene - Dec, 02, 2026: Guard overlapping timer captures, verify mounted across async gap, and restore main window on Windows after tray-triggered timer captures.
+  // Old implementation:
+  // Future<void> _handleTimerCapture() async {
+  //   if (!await _ensureCapturePermission()) return;
+  //   setState(() => _isCapturing = true);
+  //   final t = _theme;
+  //   _scaffoldMessengerKey.currentState?.showSnackBar(
+  //     SnackBar(
+  //       content: Text(
+  //         'Capturing in 3 seconds... Prepare your screen!',
+  //         style: TextStyle(color: t.onActive, fontWeight: FontWeight.bold),
+  //       ),
+  //       duration: const Duration(seconds: 3),
+  //       backgroundColor: t.activeFill,
+  //     ),
+  //   );
+  //   final path = await _captureService.captureTimer(3);
+  //   setState(() => _isCapturing = false);
+  //   if (path != null) {
+  //     await _addCaptureFromPath(path);
+  //   }
+  // }
   Future<void> _handleTimerCapture() async {
+    if (_isCapturing) return;
     if (!await _ensureCapturePermission()) return;
+    if (!mounted) return;
     setState(() => _isCapturing = true);
     final t = _theme;
     _scaffoldMessengerKey.currentState?.showSnackBar(
@@ -3223,9 +3283,12 @@ class _MainScreenState extends State<MainScreen> {
       ),
     );
     final path = await _captureService.captureTimer(3);
-    setState(() => _isCapturing = false);
+    if (mounted) setState(() => _isCapturing = false);
     if (path != null) {
       await _addCaptureFromPath(path);
+      if (Platform.isWindows) {
+        unawaited(_captureService.setMainWindowVisible(true));
+      }
     }
   }
 

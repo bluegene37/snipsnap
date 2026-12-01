@@ -228,6 +228,72 @@ void PostToPlatformThread(std::function<void()> fn);
 void InvokeDartMethod(const std::string& method, const EncodableValue& args);
 void InvalidateActiveOverlayWindows();
 
+// Gene - Dec, 02, 2026: Platform-owned pending MethodResult registry (drained on the platform thread in ShutdownCaptureHandler) so detached worker threads never destroy Flutter MethodResult objects off-thread or after engine teardown, plus EngineGate-guarded MarkTextureFrameAvailable.
+std::mutex g_pending_results_mutex;
+std::map<uint64_t, std::unique_ptr<CaptureMethodResult>> g_pending_results;
+std::atomic<uint64_t> g_next_pending_result_id{1};
+
+uint64_t TrackPendingResult(std::unique_ptr<CaptureMethodResult> res) {
+  if (!res) return 0;
+  uint64_t id = g_next_pending_result_id.fetch_add(1, std::memory_order_relaxed);
+  std::lock_guard<std::mutex> lock(g_pending_results_mutex);
+  g_pending_results.emplace(id, std::move(res));
+  return id;
+}
+
+std::unique_ptr<CaptureMethodResult> TakePendingResult(uint64_t id) {
+  if (id == 0) return nullptr;
+  std::lock_guard<std::mutex> lock(g_pending_results_mutex);
+  auto it = g_pending_results.find(id);
+  if (it == g_pending_results.end()) return nullptr;
+  auto res = std::move(it->second);
+  g_pending_results.erase(it);
+  return res;
+}
+
+void DrainAllPendingResults() {
+  std::map<uint64_t, std::unique_ptr<CaptureMethodResult>> pending;
+  {
+    std::lock_guard<std::mutex> lock(g_pending_results_mutex);
+    pending.swap(g_pending_results);
+  }
+  pending.clear();
+}
+
+struct PlatformSafeResult {
+  uint64_t id = 0;
+
+  PlatformSafeResult() = default;
+  PlatformSafeResult(std::nullptr_t) : id(0) {}
+  explicit PlatformSafeResult(std::unique_ptr<CaptureMethodResult> res)
+      : id(TrackPendingResult(std::move(res))) {}
+
+  explicit operator bool() const { return id != 0; }
+  const PlatformSafeResult* operator->() const { return this; }
+
+  void Success(const EncodableValue& value = EncodableValue()) const {
+    if (auto r = TakePendingResult(id)) {
+      r->Success(value);
+    }
+  }
+
+  void Error(const std::string& code, const std::string& message) const {
+    if (auto r = TakePendingResult(id)) {
+      r->Error(code, message);
+    }
+  }
+};
+
+void NotifyTextureFrameAvailable(int64_t tid) {
+  if (tid < 0) return;
+  auto gate = Gate();
+  if (!gate) return;
+  std::lock_guard<std::mutex> lock(gate->mutex);
+  if (gate->texture_registrar) {
+    gate->texture_registrar->MarkTextureFrameAvailable(tid);
+  }
+}
+
 // Gene - Dec, 01, 2026: Ensure FindMainAppHwnd rejects child FLUTTERVIEW HWNDs and always resolves the top-level Win32 window; record breadcrumbs in SetMainWindowVisible.
 // Old implementation:
 // HWND FindMainAppHwnd() {
@@ -599,8 +665,10 @@ EncodableList BuildAudioDeviceListFromCache() {
   return list;
 }
 
+// Gene - Dec, 02, 2026: Use PlatformSafeResult so MethodResult is never destroyed off-platform-thread during shutdown.
+// Old signature: void EnumerateWindowsAudioDevicesWorker(std::shared_ptr<CaptureMethodResult> opt_result, bool invalidate_overlay)
 void EnumerateWindowsAudioDevicesWorker(
-    std::shared_ptr<CaptureMethodResult> opt_result, bool invalidate_overlay) {
+    PlatformSafeResult opt_result, bool invalidate_overlay) {
   std::thread([opt_result, invalidate_overlay]() {
     HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool did_init = (com_hr == S_OK || com_hr == S_FALSE);
@@ -1633,7 +1701,9 @@ void SettleOverlayCapture(OverlayMonitorPane* pane, RECT r) {
   CloseInteractiveOverlay();
   RecordCrashBreadcrumb("SettleOverlayCapture:closed_overlay");
 
-  std::shared_ptr<CaptureMethodResult> shared_res(res.release());
+  // Gene - Dec, 02, 2026: Track pending MethodResult on platform side.
+  // std::shared_ptr<CaptureMethodResult> shared_res(res.release());
+  PlatformSafeResult shared_res(std::move(res));
   std::thread([pixels = std::move(cropped), rw, rh, dst_stride, target_w,
                shared_res]() mutable {
     RecordCrashBreadcrumb("SettleOverlayCapture:save_start");
@@ -2956,6 +3026,8 @@ struct WinScreenRecorder {
   std::atomic<bool> paused{false};
   std::atomic<bool> cancelled{false};
   std::atomic<bool> wrote_valid_video{false};
+  // Gene - Dec, 02, 2026: Track Media Foundation encoder initialization failure so worker triggers UI teardown and error notification.
+  std::atomic<bool> init_failed{false};
   std::atomic<bool> mic_muted{false};
   std::atomic<int> countdown_remaining{0};
   std::atomic<int64_t> elapsed_ms{0};
@@ -2964,6 +3036,8 @@ struct WinScreenRecorder {
   std::thread worker;
   std::thread hud_thread;
   std::mutex hud_mutex;
+  // Gene - Dec, 02, 2026: Guard against CloseRecordingHudWindow racing LaunchRecordingHudWindow before hwnd is published.
+  bool hud_close_requested = false;
   HWND hud_hwnd = nullptr;
   HWND guide_hwnd = nullptr;
   HHOOK countdown_hook = nullptr;
@@ -3032,12 +3106,34 @@ void RefreshRecordingHudWindow() {
   }
 }
 
+// Gene - Dec, 02, 2026: Set hud_close_requested under hud_mutex before joining hud_thread so fast cancel/shutdown never deadlocks against CreateWindowExW.
+// Old implementation:
+// void CloseRecordingHudWindow() {
+//   g_recorder_countdown_hook_active.store(false, std::memory_order_release);
+//   HWND hwnd_to_close = nullptr;
+//   HWND guide_to_close = nullptr;
+//   {
+//     std::lock_guard<std::mutex> lock(g_recorder.hud_mutex);
+//     hwnd_to_close = g_recorder.hud_hwnd;
+//     guide_to_close = g_recorder.guide_hwnd;
+//   }
+//   if (guide_to_close && ::IsWindow(guide_to_close)) {
+//     ::PostMessageW(guide_to_close, WM_CLOSE, 0, 0);
+//   }
+//   if (hwnd_to_close && ::IsWindow(hwnd_to_close)) {
+//     ::PostMessageW(hwnd_to_close, WM_CLOSE, 0, 0);
+//   }
+//   if (g_recorder.hud_thread.joinable()) {
+//     g_recorder.hud_thread.join();
+//   }
+// }
 void CloseRecordingHudWindow() {
   g_recorder_countdown_hook_active.store(false, std::memory_order_release);
   HWND hwnd_to_close = nullptr;
   HWND guide_to_close = nullptr;
   {
     std::lock_guard<std::mutex> lock(g_recorder.hud_mutex);
+    g_recorder.hud_close_requested = true;
     hwnd_to_close = g_recorder.hud_hwnd;
     guide_to_close = g_recorder.guide_hwnd;
   }
@@ -3386,6 +3482,11 @@ LRESULT CALLBACK RecordingHudWndProc(HWND hwnd, UINT msg, WPARAM wparam,
 
 void LaunchRecordingHudWindow(int countdown_seconds) {
   CloseRecordingHudWindow();
+  // Gene - Dec, 02, 2026: Reset hud_close_requested before spawning hud_thread.
+  {
+    std::lock_guard<std::mutex> lock(g_recorder.hud_mutex);
+    g_recorder.hud_close_requested = false;
+  }
   g_recorder.hud_in_countdown_mode = countdown_seconds > 0;
   g_recorder.hud_thread = std::thread([countdown_seconds]() {
     static const wchar_t* kHudClass = L"SnipSnapRecordingHudClass";
@@ -3455,27 +3556,59 @@ void LaunchRecordingHudWindow(int countdown_seconds) {
     int win_y = countdown_seconds > 0 ? (my + (mh - win_h) / 2)
                                       : (my + OverlayScalePx(24, s));
 
+    // Gene - Dec, 02, 2026: Check hud_close_requested before publishing hud_hwnd/entering GetMessageW and destroy guide_hwnd if HUD creation fails or close was requested early.
+    // Old implementation:
+    // HWND hwnd = ::CreateWindowExW(...);
+    // if (hwnd) {
+    //   ::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+    //   { std::lock_guard<std::mutex> lock(g_recorder.hud_mutex); g_recorder.hud_hwnd = hwnd; }
+    //   ...
+    //   MSG msg = {};
+    //   while (::GetMessageW(&msg, nullptr, 0, 0) > 0) { ... }
+    // }
     HWND hwnd = ::CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kHudClass,
         L"SnipSnap Recording HUD", WS_POPUP | WS_VISIBLE, win_x, win_y, win_w,
         win_h, nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
-    if (hwnd) {
-      ::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-      {
-        std::lock_guard<std::mutex> lock(g_recorder.hud_mutex);
+    bool abort_hud = false;
+    {
+      std::lock_guard<std::mutex> lock(g_recorder.hud_mutex);
+      if (g_recorder.hud_close_requested || !hwnd) {
+        abort_hud = true;
+        g_recorder.hud_hwnd = nullptr;
+        g_recorder.guide_hwnd = nullptr;
+      } else {
         g_recorder.hud_hwnd = hwnd;
       }
-      if (countdown_seconds > 0) {
-        g_recorder_countdown_hook_active.store(true, std::memory_order_release);
-        g_recorder.countdown_hook = ::SetWindowsHookExW(
-            WH_KEYBOARD_LL, CountdownLowLevelKeyboardProc,
-            ::GetModuleHandleW(nullptr), 0);
+    }
+    if (abort_hud) {
+      if (hwnd && ::IsWindow(hwnd)) ::DestroyWindow(hwnd);
+      if (guide_hwnd && ::IsWindow(guide_hwnd)) ::DestroyWindow(guide_hwnd);
+      if (g_recorder.hud_font) {
+        ::DeleteObject(g_recorder.hud_font);
+        g_recorder.hud_font = nullptr;
       }
-      MSG msg = {};
-      while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        ::TranslateMessage(&msg);
-        ::DispatchMessageW(&msg);
+      if (g_recorder.hud_big_font) {
+        ::DeleteObject(g_recorder.hud_big_font);
+        g_recorder.hud_big_font = nullptr;
       }
+      if (g_recorder.hud_hint_font) {
+        ::DeleteObject(g_recorder.hud_hint_font);
+        g_recorder.hud_hint_font = nullptr;
+      }
+      return;
+    }
+    ::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+    if (countdown_seconds > 0) {
+      g_recorder_countdown_hook_active.store(true, std::memory_order_release);
+      g_recorder.countdown_hook = ::SetWindowsHookExW(
+          WH_KEYBOARD_LL, CountdownLowLevelKeyboardProc,
+          ::GetModuleHandleW(nullptr), 0);
+    }
+    MSG msg = {};
+    while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+      ::TranslateMessage(&msg);
+      ::DispatchMessageW(&msg);
     }
   });
 }
@@ -3485,7 +3618,9 @@ void StopWinRecordingSession(bool cancel,
                              bool restore_window) {
   RecordCrashBreadcrumb(cancel ? "StopWinRecordingSession:cancel"
                                : "StopWinRecordingSession:stop");
-  std::shared_ptr<CaptureMethodResult> shared_result(std::move(result));
+  // Gene - Dec, 02, 2026: Track MethodResult on platform side.
+  // std::shared_ptr<CaptureMethodResult> shared_result(std::move(result));
+  PlatformSafeResult shared_result(std::move(result));
   if (!g_recorder.active.load() && !g_recorder.stopping.load()) {
     CloseRecordingHudWindow();
     if (restore_window) SetMainWindowVisible(true);
@@ -3519,8 +3654,22 @@ void StopWinRecordingSession(bool cancel,
       if (!valid) {
         ::DeleteFileW(g_recorder.target_path.c_str());
         ::DeleteFileW(g_recorder.thumbnail_path.c_str());
+        // Gene - Dec, 02, 2026: Report encoder initialization failure via onRecordingStopped error map so Dart resets UI and shows an actionable error.
+        // Old implementation:
+        // if (shared_result) {
+        //   shared_result->Success(EncodableValue());
+        // } else {
+        //   InvokeDartMethod("onRecordingCancelled", EncodableValue());
+        // }
         if (shared_result) {
           shared_result->Success(EncodableValue());
+        } else if (!cancel && !g_recorder.cancelled.load() &&
+                   g_recorder.init_failed.load()) {
+          EncodableMap err_map;
+          err_map[EncodableValue("error")] = EncodableValue(
+              "Could not initialize Windows video encoder for this capture "
+              "region or output path.");
+          InvokeDartMethod("onRecordingStopped", EncodableValue(err_map));
         } else {
           InvokeDartMethod("onRecordingCancelled", EncodableValue());
         }
@@ -3581,6 +3730,8 @@ bool StartWinRecordingSession(
   g_recorder.paused.store(false);
   g_recorder.cancelled.store(false);
   g_recorder.wrote_valid_video.store(false);
+  // Gene - Dec, 02, 2026: Reset encoder init_failed flag on new recording session.
+  g_recorder.init_failed.store(false);
   g_recorder.mic_muted.store(false);
   g_recorder.countdown_remaining.store(clamped_countdown);
   g_recorder.elapsed_ms.store(0);
@@ -3893,6 +4044,14 @@ bool StartWinRecordingSession(
     writer.Reset();
     ::MFShutdown();
     ::CoUninitialize();
+
+    // Gene - Dec, 02, 2026: If Media Foundation initialization failed before entering the capture loop, trigger platform-thread teardown so HUD/border close and main window restores instead of freezing at 00:00.
+    if (FAILED(hr) && g_recorder.active.load() && !g_recorder.stopping.load() &&
+        !g_recorder.cancelled.load()) {
+      g_recorder.init_failed.store(true);
+      PostToPlatformThread(
+          []() { StopWinRecordingSession(false, nullptr, true); });
+    }
   });
 
   return true;
@@ -3925,10 +4084,12 @@ bool ExtractVideoFrameAtMs(const std::wstring& video_path, int64_t timestamp_ms,
     return false;
   }
 
+  // Gene - Dec, 02, 2026: Advance decoded samples after keyframe seek until sample timestamp reaches target_100ns (matching frame-exact seek in WinVideoTexturePlayer and macOS AVAssetImageGenerator).
+  const int64_t target_100ns = std::max<int64_t>(0, timestamp_ms) * 10000LL;
   PROPVARIANT var;
   PropVariantInit(&var);
   var.vt = VT_I8;
-  var.hVal.QuadPart = std::max<int64_t>(0, timestamp_ms) * 10000LL;
+  var.hVal.QuadPart = target_100ns;
   reader->SetCurrentPosition(GUID_NULL, var);
   PropVariantClear(&var);
 
@@ -3947,18 +4108,28 @@ bool ExtractVideoFrameAtMs(const std::wstring& video_path, int64_t timestamp_ms,
     }
   }
 
-  bool ok = false;
-  for (int attempt = 0; attempt < 15 && !ok; ++attempt) {
+  // Old implementation stopped at the first keyframe sample without checking ts:
+  // for (int attempt = 0; attempt < 15 && !ok; ++attempt) { ... }
+  ComPtr<IMFSample> best_sample;
+  for (int attempt = 0; attempt < 600; ++attempt) {
     DWORD flags = 0;
+    LONGLONG ts = 0;
     ComPtr<IMFSample> sample;
     hr = reader->ReadSample(
         static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr,
-        &flags, nullptr, &sample);
+        &flags, &ts, &sample);
     if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
     if (!sample) continue;
+    best_sample = sample;
+    if (ts >= target_100ns - 200000LL) {
+      break;
+    }
+  }
 
+  bool ok = false;
+  if (best_sample) {
     ComPtr<IMFMediaBuffer> buf;
-    if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf))) {
+    if (SUCCEEDED(best_sample->ConvertToContiguousBuffer(&buf))) {
       BYTE* data = nullptr;
       DWORD len = 0;
       if (SUCCEEDED(buf->Lock(&data, nullptr, &len))) {
@@ -4611,7 +4782,10 @@ class WinVideoTexturePlayer
     FlutterDesktopPixelBuffer descriptor = {};
   };
 
-  int64_t texture_id = -1;
+  // Gene - Dec, 02, 2026: Make texture_id atomic and guard worker.join() with join_mutex so DisposeAsync and DestroyAllVideoPlayers never race or UAF.
+  // Old implementation: int64_t texture_id = -1;
+  std::atomic<int64_t> texture_id{-1};
+  std::mutex join_mutex;
   int64_t duration_ms = 0;
   int width = 0;
   int height = 0;
@@ -4780,8 +4954,10 @@ class WinVideoTexturePlayer
                   return &lease->descriptor;
                 }));
 
-        player->texture_id = reg->RegisterTexture(player->texture_variant.get());
-        reg->MarkTextureFrameAvailable(player->texture_id);
+        int64_t registered_tid =
+            reg->RegisterTexture(player->texture_variant.get());
+        player->texture_id.store(registered_tid, std::memory_order_release);
+        NotifyTextureFrameAvailable(registered_tid);
         player->worker = std::thread([player]() { player->RunLoop(); });
         if (on_ready) on_ready(player);
       });
@@ -4906,6 +5082,8 @@ class WinVideoTexturePlayer
     UINT32 render_rate = 48000;
     UINT32 render_channels = 2;
     bool render_float = true;
+    // Gene - Dec, 02, 2026: Track WASAPI mix format bit depth for non-float 16/24/32-bit PCM devices.
+    UINT16 render_bits_per_sample = 16;
     bool audio_ready = false;
     bool audio_started = false;
 
@@ -4924,6 +5102,7 @@ class WinVideoTexturePlayer
       if (SUCCEEDED(render_client->GetMixFormat(&rfmt)) && rfmt) {
         render_rate = std::max<UINT32>(1, rfmt->nSamplesPerSec);
         render_channels = std::max<UINT32>(1, rfmt->nChannels);
+        render_bits_per_sample = rfmt->wBitsPerSample;
         render_float = (rfmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT);
         if (rfmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && rfmt->cbSize >= 22) {
           const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(rfmt);
@@ -5005,6 +5184,8 @@ class WinVideoTexturePlayer
           float sl = (l0 + (l1 - l0) * frac) * gain;
           float sr = (r0 + (r1 - r0) * frac) * gain;
 
+          // Gene - Dec, 02, 2026: Handle 16-bit, 24-bit, and 32-bit integer WASAPI mix formats instead of assuming int16_t for all non-float devices.
+          // Old implementation wrote int16_t* unconditionally when !render_float.
           if (render_float) {
             float* out_f = reinterpret_cast<float*>(rdata) +
                            static_cast<size_t>(f) * render_channels;
@@ -5013,7 +5194,36 @@ class WinVideoTexturePlayer
             for (UINT32 ch = 2; ch < render_channels; ++ch) {
               out_f[ch] = 0.0f;
             }
-          } else {
+          } else if (render_bits_per_sample == 32) {
+            int32_t* out_i32 = reinterpret_cast<int32_t*>(rdata) +
+                               static_cast<size_t>(f) * render_channels;
+            out_i32[0] = static_cast<int32_t>(
+                std::clamp(sl, -1.0f, 1.0f) * 2147483647.0f);
+            if (render_channels >= 2) {
+              out_i32[1] = static_cast<int32_t>(
+                  std::clamp(sr, -1.0f, 1.0f) * 2147483647.0f);
+            }
+            for (UINT32 ch = 2; ch < render_channels; ++ch) {
+              out_i32[ch] = 0;
+            }
+          } else if (render_bits_per_sample == 24) {
+            uint8_t* out_b =
+                rdata + static_cast<size_t>(f) * render_channels * 3;
+            auto write_s24 = [](uint8_t* dst, float s) {
+              int32_t v = static_cast<int32_t>(
+                  std::clamp(s, -1.0f, 1.0f) * 8388607.0f);
+              dst[0] = static_cast<uint8_t>(v & 0xFF);
+              dst[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+              dst[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+            };
+            write_s24(out_b, sl);
+            if (render_channels >= 2) write_s24(out_b + 3, sr);
+            for (UINT32 ch = 2; ch < render_channels; ++ch) {
+              out_b[ch * 3 + 0] = 0;
+              out_b[ch * 3 + 1] = 0;
+              out_b[ch * 3 + 2] = 0;
+            }
+          } else if (render_bits_per_sample == 16) {
             int16_t* out_i = reinterpret_cast<int16_t*>(rdata) +
                              static_cast<size_t>(f) * render_channels;
             out_i[0] =
@@ -5082,19 +5292,20 @@ class WinVideoTexturePlayer
             break;
           }
         }
+        int64_t cur_tid = texture_id.load(std::memory_order_acquire);
         if (best_sample &&
             DecodeSampleIntoFrontBuffer(best_sample.Get(), v_stride)) {
-          if (registrar && texture_id >= 0) {
-            registrar->MarkTextureFrameAvailable(texture_id);
-          }
+          NotifyTextureFrameAvailable(cur_tid);
           position_ms.store(std::max<int64_t>(clamped, best_ts / 10000LL));
         }
 
-        EncodableMap prog;
-        prog[EncodableValue("textureId")] = EncodableValue(texture_id);
-        prog[EncodableValue("positionMs")] = EncodableValue(position_ms.load());
-        prog[EncodableValue("isPlaying")] = EncodableValue(playing.load());
-        InvokeDartMethod("onVideoPlayerProgress", EncodableValue(prog));
+        if (cur_tid >= 0) {
+          EncodableMap prog;
+          prog[EncodableValue("textureId")] = EncodableValue(cur_tid);
+          prog[EncodableValue("positionMs")] = EncodableValue(position_ms.load());
+          prog[EncodableValue("isPlaying")] = EncodableValue(playing.load());
+          InvokeDartMethod("onVideoPlayerProgress", EncodableValue(prog));
+        }
       }
 
       if (!playing.load()) {
@@ -5122,15 +5333,18 @@ class WinVideoTexturePlayer
         stop_and_flush_audio();
         playing.store(false);
         position_ms.store(duration_ms);
-        EncodableMap prog;
-        prog[EncodableValue("textureId")] = EncodableValue(texture_id);
-        prog[EncodableValue("positionMs")] = EncodableValue(duration_ms);
-        prog[EncodableValue("isPlaying")] = EncodableValue(false);
-        InvokeDartMethod("onVideoPlayerProgress", EncodableValue(prog));
+        int64_t cur_tid = texture_id.load(std::memory_order_acquire);
+        if (cur_tid >= 0) {
+          EncodableMap prog;
+          prog[EncodableValue("textureId")] = EncodableValue(cur_tid);
+          prog[EncodableValue("positionMs")] = EncodableValue(duration_ms);
+          prog[EncodableValue("isPlaying")] = EncodableValue(false);
+          InvokeDartMethod("onVideoPlayerProgress", EncodableValue(prog));
 
-        EncodableMap done_args;
-        done_args[EncodableValue("textureId")] = EncodableValue(texture_id);
-        InvokeDartMethod("onVideoPlayerCompleted", EncodableValue(done_args));
+          EncodableMap done_args;
+          done_args[EncodableValue("textureId")] = EncodableValue(cur_tid);
+          InvokeDartMethod("onVideoPlayerCompleted", EncodableValue(done_args));
+        }
         continue;
       }
       if (!sample) continue;
@@ -5185,20 +5399,20 @@ class WinVideoTexturePlayer
         }
         if (disposed.load() || seek_request_ms.load() >= 0) continue;
 
+        int64_t cur_tid = texture_id.load(std::memory_order_acquire);
         if (DecodeSampleIntoFrontBuffer(sample.Get(), v_stride)) {
-          if (registrar && texture_id >= 0) {
-            registrar->MarkTextureFrameAvailable(texture_id);
-          }
+          NotifyTextureFrameAvailable(cur_tid);
         }
         position_ms.store(frame_ms);
 
         auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(
+        if (cur_tid >= 0 &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(
                 now - last_progress_emit)
                 .count() >= 33) {
           last_progress_emit = now;
           EncodableMap prog;
-          prog[EncodableValue("textureId")] = EncodableValue(texture_id);
+          prog[EncodableValue("textureId")] = EncodableValue(cur_tid);
           prog[EncodableValue("positionMs")] = EncodableValue(frame_ms);
           prog[EncodableValue("isPlaying")] = EncodableValue(true);
           InvokeDartMethod("onVideoPlayerProgress", EncodableValue(prog));
@@ -5229,48 +5443,65 @@ class WinVideoTexturePlayer
     reanchor_clock.store(true);
   }
 
-  void DisposeAsync(std::function<void()> on_done) {
-    if (disposed.exchange(true)) {
-      if (on_done) on_done();
-      return;
-    }
-    playing.store(false);
-    if (registrar && texture_id >= 0) {
+  // Gene - Dec, 02, 2026: Use atomic texture_id exchange, EngineGate-safe UnregisterTexture, join_mutex-synchronized WaitForWorkerExit, and g_disposing_video_players tracking so DestroyAllVideoPlayers joins async-disposing workers before engine teardown.
+  // Old implementation had non-atomic texture_id data race and detached DisposeAsync worker join invisible to DestroyAllVideoPlayers.
+  void UnregisterTextureIfNeeded() {
+    int64_t tid = texture_id.exchange(-1, std::memory_order_acq_rel);
+    if (tid < 0) return;
+    auto gate = Gate();
+    if (!gate) return;
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    if (gate->texture_registrar) {
       auto keep_alive = shared_from_this();
-      int64_t tid = texture_id;
-      registrar->UnregisterTexture(tid, [keep_alive]() {});
-      texture_id = -1;
-    }
-    if (worker.joinable()) {
-      auto self = shared_from_this();
-      std::thread([self, on_done]() {
-        if (self->worker.joinable()) {
-          self->worker.join();
-        }
-        if (on_done) on_done();
-      }).detach();
-    } else {
-      if (on_done) on_done();
+      gate->texture_registrar->UnregisterTexture(tid, [keep_alive]() {});
     }
   }
 
-  void Dispose() {
-    if (disposed.exchange(true)) return;
-    playing.store(false);
+  void WaitForWorkerExit() {
+    std::lock_guard<std::mutex> lock(join_mutex);
     if (worker.joinable()) {
       worker.join();
     }
-    if (registrar && texture_id >= 0) {
-      auto keep_alive = shared_from_this();
-      int64_t tid = texture_id;
-      registrar->UnregisterTexture(tid, [keep_alive]() {});
-      texture_id = -1;
-    }
+  }
+
+  void DisposeAsync(std::function<void()> on_done);
+
+  void Dispose() {
+    disposed.store(true, std::memory_order_release);
+    playing.store(false);
+    WaitForWorkerExit();
+    UnregisterTextureIfNeeded();
   }
 };
 
 std::mutex g_players_mutex;
 std::map<int64_t, std::shared_ptr<WinVideoTexturePlayer>> g_video_players;
+std::vector<std::shared_ptr<WinVideoTexturePlayer>> g_disposing_video_players;
+
+void WinVideoTexturePlayer::DisposeAsync(std::function<void()> on_done) {
+  if (disposed.exchange(true, std::memory_order_acq_rel)) {
+    if (on_done) on_done();
+    return;
+  }
+  playing.store(false);
+  UnregisterTextureIfNeeded();
+  auto self = shared_from_this();
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    g_disposing_video_players.push_back(self);
+  }
+  std::thread([self, on_done]() {
+    self->WaitForWorkerExit();
+    {
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      g_disposing_video_players.erase(
+          std::remove(g_disposing_video_players.begin(),
+                      g_disposing_video_players.end(), self),
+          g_disposing_video_players.end());
+    }
+    if (on_done) on_done();
+  }).detach();
+}
 
 void ReleaseVideoPlayersForPath(const std::wstring& path,
                                 std::function<void()> on_done) {
@@ -5300,17 +5531,24 @@ void ReleaseVideoPlayersForPath(const std::wstring& path,
   }
 }
 
+// Gene - Dec, 02, 2026: Join both active and in-flight DisposeAsync video players before Flutter engine teardown.
+// Old implementation only disposed g_video_players, missing players already erased by DisposeAsync.
 void DestroyAllVideoPlayers() {
   std::vector<std::shared_ptr<WinVideoTexturePlayer>> players;
+  std::vector<std::shared_ptr<WinVideoTexturePlayer>> disposing;
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     for (auto& kv : g_video_players) {
       if (kv.second) players.push_back(kv.second);
     }
     g_video_players.clear();
+    disposing = g_disposing_video_players;
   }
   for (auto& p : players) {
     p->Dispose();
+  }
+  for (auto& p : disposing) {
+    if (p) p->WaitForWorkerExit();
   }
 }
 
@@ -5483,7 +5721,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue(cached));
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           g_audio_refresh_in_flight.store(true);
           EnumerateWindowsAudioDevicesWorker(shared_res, false);
           return;
@@ -5539,7 +5777,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
                 (vw > 0 && vh > 0 && CaptureSingleMonitorFast(hmon, mon, &bgra));
           }
           if (captured && vw > 0 && vh > 0 && !bgra.empty()) {
-            std::shared_ptr<CaptureMethodResult> shared_res(result.release());
+            PlatformSafeResult shared_res(std::move(result));
             std::wstring target_w = Utf8ToWide(target);
             std::thread([pixels = std::move(bgra), vw, vh, target, target_w,
                          shared_res]() mutable {
@@ -5618,7 +5856,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           std::vector<uint8_t> bgra;
           if (rw > 0 && rh > 0 &&
               CaptureRectFast(rx, ry, rw, rh, false, false, nullptr, &bgra)) {
-            std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+            PlatformSafeResult shared_res(std::move(result));
             std::thread(
                 [pixels = std::move(bgra), rw, rh, shared_res]() mutable {
                   HRESULT co_hr =
@@ -5786,7 +6024,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue(false));
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(result.release());
+          PlatformSafeResult shared_res(std::move(result));
           std::wstring target_w = Utf8ToWide(target);
           std::thread([pixels = std::move(rgba), w, h, target_w,
                        shared_res]() mutable {
@@ -5823,7 +6061,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue());
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(result.release());
+          PlatformSafeResult shared_res(std::move(result));
           std::thread([pixels = std::move(rgba), w, h, quality,
                        shared_res]() mutable {
             HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -5991,7 +6229,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue(false));
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           std::thread([has_bytes, png_bytes = std::move(png_bytes), file_path,
                        shared_res]() mutable {
             HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -6036,7 +6274,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue());
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           std::thread([target, shared_res]() {
             HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             bool did_init = (co_hr == S_OK || co_hr == S_FALSE);
@@ -6170,7 +6408,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue());
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           std::thread([video_path, target_path, ts_ms, shared_res]() {
             HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             bool did_init = (co_hr == S_OK || co_hr == S_FALSE);
@@ -6217,7 +6455,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue());
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           std::thread([shared_res, video_path, target_path, start_ms,
                        end_ms]() {
             HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -6283,7 +6521,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue());
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           std::thread([shared_res, video_path, target_path, cut_start,
                        cut_end]() {
             HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -6333,7 +6571,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue());
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           std::thread([shared_res, video_path, target_path, start_ms, end_ms,
                        fps, max_width]() {
             bool ok = ExportVideoAsGifWic(
@@ -6364,22 +6602,24 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           auto cur_gate = Gate();
           flutter::TextureRegistrar* tex_reg =
               cur_gate ? cur_gate->texture_registrar : nullptr;
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           WinVideoTexturePlayer::CreateAsync(
               Utf8ToWide(video_path), tex_reg,
               [shared_res](std::shared_ptr<WinVideoTexturePlayer> player) {
                 if (!shared_res) return;
-                if (!player || player->texture_id < 0) {
+                const int64_t tid =
+                    player ? player->texture_id.load(std::memory_order_acquire)
+                           : -1;
+                if (!player || tid < 0) {
                   shared_res->Success(EncodableValue());
                   return;
                 }
                 {
                   std::lock_guard<std::mutex> lock(g_players_mutex);
-                  g_video_players[player->texture_id] = player;
+                  g_video_players[tid] = player;
                 }
                 EncodableMap info;
-                info[EncodableValue("textureId")] =
-                    EncodableValue(player->texture_id);
+                info[EncodableValue("textureId")] = EncodableValue(tid);
                 info[EncodableValue("durationMs")] =
                     EncodableValue(player->duration_ms);
                 info[EncodableValue("width")] = EncodableValue(player->width);
@@ -6497,7 +6737,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue());
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           player->DisposeAsync([shared_res]() {
             PostToPlatformThread([shared_res]() {
               if (shared_res) shared_res->Success(EncodableValue());
@@ -6512,7 +6752,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             result->Success(EncodableValue(false));
             return;
           }
-          std::shared_ptr<CaptureMethodResult> shared_res(std::move(result));
+          PlatformSafeResult shared_res(std::move(result));
           ReleaseVideoPlayersForPath(Utf8ToWide(file_path), [shared_res]() {
             if (shared_res) shared_res->Success(EncodableValue(true));
           });
@@ -6603,6 +6843,15 @@ bool HandleCaptureWindowMessage(HWND hwnd, UINT message, WPARAM wparam,
       break;
 
     case WM_CLOSE:
+      // Gene - Dec, 02, 2026: Honor close-to-tray on taskbar WM_CLOSE just like titlebar SC_CLOSE unless force-quit (tray Quit / OS shutdown) was requested.
+      // Old implementation:
+      // RemoveTrayIcon();
+      // break;
+      if (g_close_to_tray.load() && !g_force_quit.load() && g_tray_registered) {
+        ::ShowWindow(hwnd, SW_HIDE);
+        if (out_result) *out_result = 0;
+        return true;
+      }
       RemoveTrayIcon();
       break;
 
@@ -6649,6 +6898,9 @@ void ShutdownCaptureHandler() {
   RemoveTrayIcon();
   ResetDxgiCapture();
   g_main_hwnd = nullptr;
+
+  // Gene - Dec, 02, 2026: Drain all tracked pending MethodResult objects on the platform thread before tearing down EngineGate.
+  DrainAllPendingResults();
 
   auto gate = Gate();
   if (!gate) return;

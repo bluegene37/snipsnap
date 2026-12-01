@@ -99,7 +99,10 @@ function Find-SignTool {
 if ($CreateSelfSigned) {
     Write-Host "Creating self-signed code signing certificate for '$Publisher'..." -ForegroundColor Cyan
 
-    $secPassword = ConvertTo-SecureString -String ($CertPassword ? $CertPassword : "Password123!") -AsPlainText -Force
+    # Gene - Dec, 02, 2026: Avoid PowerShell 7+ ternary operator so script runs on stock Windows PowerShell 5.1.
+    # $secPassword = ConvertTo-SecureString -String ($CertPassword ? $CertPassword : "Password123!") -AsPlainText -Force
+    $effectivePassword = if ([string]::IsNullOrEmpty($CertPassword)) { "Password123!" } else { $CertPassword }
+    $secPassword = ConvertTo-SecureString -String $effectivePassword -AsPlainText -Force
     $outCertPath = Join-Path $rootDir "dev_codesign.pfx"
 
     $cert = New-SelfSignedCertificate `
@@ -118,7 +121,9 @@ if ($CreateSelfSigned) {
 
     if (-not $CertPath) {
         $CertPath = $outCertPath
-        $CertPassword = ($CertPassword ? $CertPassword : "Password123!")
+        # Gene - Dec, 02, 2026: Avoid PowerShell 7+ ternary operator for PowerShell 5.1 compatibility.
+        # $CertPassword = ($CertPassword ? $CertPassword : "Password123!")
+        $CertPassword = $effectivePassword
     }
 }
 

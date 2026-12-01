@@ -6,4 +6,6 @@ Exec=snipsnap
 Icon=dev.genexis.snipsnap
 Terminal=false
 Categories=Utility;Graphics;
-StartupWMClass=snipsnap
+# Gene - Dec, 02, 2026: Match StartupWMClass to APPLICATION_ID set via g_set_prgname in my_application.cc so GNOME/KDE docks group windows with the launcher icon.
+# StartupWMClass=snipsnap
+StartupWMClass=dev.genexis.snipsnap

@@ -990,6 +990,15 @@ struct ScrollingCaptureEngine::Impl {
       case kMsgUpdateHud:
         ::InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+      // Gene - Dec, 02, 2026: Cancel scrolling capture if the HUD window receives WM_CLOSE externally (e.g. Alt+F4) so the worker thread is never orphaned.
+      case WM_CLOSE:
+        if (self && self->active.load() && !self->finish_requested.load() &&
+            !self->cancel_requested.load()) {
+          self->RequestCancel();
+          return 0;
+        }
+        ::DestroyWindow(hwnd);
+        return 0;
       case kMsgCloseWindows:
         ::KillTimer(hwnd, kAutoScrollTimerId);
         if (self && self->guide_hwnd && ::IsWindow(self->guide_hwnd)) {
@@ -1095,9 +1104,16 @@ struct ScrollingCaptureEngine::Impl {
     const int edge_pad = ScalePx(8, dpi_scale);
     const int gap_y = ScalePx(12, dpi_scale);
     const int fallback_pad = ScalePx(14, dpi_scale);
-    int hud_x = std::clamp(config.x + (config.width - hud_w) / 2,
-                           static_cast<int>(work.left + edge_pad),
-                           static_cast<int>(work.right - hud_w - edge_pad));
+    // Gene - Dec, 02, 2026: Guard std::clamp upper bound >= lower bound on narrow portrait or high-DPI monitors.
+    // Old implementation:
+    // int hud_x = std::clamp(config.x + (config.width - hud_w) / 2,
+    //                        static_cast<int>(work.left + edge_pad),
+    //                        static_cast<int>(work.right - hud_w - edge_pad));
+    const int min_hud_x = static_cast<int>(work.left + edge_pad);
+    const int max_hud_x =
+        std::max(min_hud_x, static_cast<int>(work.right - hud_w - edge_pad));
+    int hud_x =
+        std::clamp(config.x + (config.width - hud_w) / 2, min_hud_x, max_hud_x);
     int hud_y = config.y + config.height + gap_y;
     if (hud_y + hud_h > work.bottom - edge_pad) {
       int above = config.y - hud_h - gap_y;

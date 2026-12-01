@@ -210,10 +210,27 @@ class StorageService {
       debugPrint('SnipSnap FilePicker.saveFile primary error: $e');
 
       // 2. Secondary fallback: Prompt user to choose target folder when saveFile fails with an error
+      // Gene - Dec, 02, 2026: Migrated from deprecated FilePicker.getDirectoryPath to FilePicker.pickDirectory (file_picker ^13.4.0).
+      // Old implementation:
+      // try {
+      //   final dirPath = await FilePicker.getDirectoryPath(
+      //     dialogTitle: 'Select Folder to Save Screenshot',
+      //   );
+      //   if (dirPath != null && dirPath.trim().isNotEmpty) {
+      //     final targetPath = p.join(dirPath, targetFileName);
+      //     final file = File(targetPath);
+      //     await file.writeAsBytes(bytesToSave);
+      //     return targetPath;
+      //   }
+      //   return null;
+      // } catch (e2) {
+      //   debugPrint('SnipSnap getDirectoryPath fallback error: $e2');
+      // }
       try {
-        final dirPath = await FilePicker.getDirectoryPath(
+        final dirUri = await FilePicker.pickDirectory(
           dialogTitle: 'Select Folder to Save Screenshot',
         );
+        final dirPath = dirUri?.toFilePath();
         if (dirPath != null && dirPath.trim().isNotEmpty) {
           final targetPath = p.join(dirPath, targetFileName);
           final file = File(targetPath);
@@ -222,7 +239,7 @@ class StorageService {
         }
         return null;
       } catch (e2) {
-        debugPrint('SnipSnap getDirectoryPath fallback error: $e2');
+        debugPrint('SnipSnap pickDirectory fallback error: $e2');
       }
 
       // 3. Ultimate Fallback: Save directly to user's Downloads directory only if native file pickers throw
@@ -446,11 +463,19 @@ class StorageService {
 
       final files = await snapDir.list().toList();
       for (final f in files) {
+        // Gene - Dec, 02, 2026: Match media extensions case-insensitively so uppercase .PNG/.JPG/.MP4 files are adopted on Windows/macOS/Linux.
+        // Old implementation:
+        // if (f is File &&
+        //     (f.path.endsWith('.png') ||
+        //         f.path.endsWith('.jpg') ||
+        //         f.path.endsWith('.jpeg') ||
+        //         f.path.endsWith('.mp4'))) {
+        final lowerPath = f.path.toLowerCase();
         if (f is File &&
-            (f.path.endsWith('.png') ||
-                f.path.endsWith('.jpg') ||
-                f.path.endsWith('.jpeg') ||
-                f.path.endsWith('.mp4'))) {
+            (lowerPath.endsWith('.png') ||
+                lowerPath.endsWith('.jpg') ||
+                lowerPath.endsWith('.jpeg') ||
+                lowerPath.endsWith('.mp4'))) {
           final baseName = p.basename(f.path);
           if (baseName.startsWith('.') ||
               baseName.startsWith('rec_thumb_') ||
@@ -458,7 +483,8 @@ class StorageService {
             continue;
           }
           if (!knownPaths.contains(f.path)) {
-            final isVideo = f.path.endsWith('.mp4');
+            // final isVideo = f.path.endsWith('.mp4');
+            final isVideo = lowerPath.endsWith('.mp4');
             if (isVideo && !await _isFinalizedMp4File(f)) {
               continue;
             }

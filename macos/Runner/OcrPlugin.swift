@@ -1,5 +1,7 @@
 import AppKit
 import FlutterMacOS
+// Gene - Dec, 02, 2026: Import ImageIO for thread-safe, pixel-exact off-main-thread PNG decoding.
+import ImageIO
 import Vision
 
 /// Bridges `snipsnap/ocr` to Vision's text recogniser.
@@ -105,9 +107,15 @@ class OcrPlugin: NSObject {
     let sink = ResultSink(result)
 
     DispatchQueue.global(qos: .userInitiated).async {
+      // Gene - Dec, 02, 2026: Use thread-safe CGImageSourceCreateWithData instead of AppKit NSImage on background GCD queue.
+      // Old implementation:
+      // guard
+      //   let image = NSImage(data: data),
+      //   let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+      // else {
       guard
-        let image = NSImage(data: data),
-        let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let source = CGImageSourceCreateWithData(data as CFData, nil),
+        let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
       else {
         sink.send(FlutterError(code: "decode_failed", message: "Could not decode PNG", details: nil))
         return

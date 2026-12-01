@@ -24,3 +24,30 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+# Gene - Dec, 02, 2026: Build Rust snipsnap_core cdylib (libsnipsnap_core.so) for Linux so dart:ffi native pixel acceleration works seamlessly in Linux bundles.
+find_program(CARGO_EXECUTABLE NAMES cargo PATHS "$ENV{HOME}/.cargo/bin")
+if(CARGO_EXECUTABLE)
+  set(SNIPSNAP_CORE_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../../native/snipsnap_core/Cargo.toml")
+  set(SNIPSNAP_CORE_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/rust_target")
+  set(SNIPSNAP_CORE_SO "${SNIPSNAP_CORE_TARGET_DIR}/release/libsnipsnap_core.so")
+  add_custom_command(
+    OUTPUT "${SNIPSNAP_CORE_SO}"
+    COMMAND "${CARGO_EXECUTABLE}" build --manifest-path "${SNIPSNAP_CORE_MANIFEST}" --release --target-dir "${SNIPSNAP_CORE_TARGET_DIR}"
+    DEPENDS
+      "${SNIPSNAP_CORE_MANIFEST}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../native/snipsnap_core/include/snipsnap_core.h"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../native/snipsnap_core/src/lib.rs"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../native/snipsnap_core/src/capture_ops.rs"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../native/snipsnap_core/src/stitcher.rs"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../native/snipsnap_core/src/image_ops.rs"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../native/snipsnap_core/src/ffi.rs"
+    COMMENT "Building Rust snipsnap_core shared library for Linux"
+    VERBATIM
+  )
+  add_custom_target(snipsnap_core_rust ALL DEPENDS "${SNIPSNAP_CORE_SO}")
+  add_dependencies(${BINARY_NAME} snipsnap_core_rust)
+  set(SNIPSNAP_CORE_SO "${SNIPSNAP_CORE_SO}" PARENT_SCOPE)
+else()
+  message(WARNING "cargo not found; Linux bundle will run with Dart fallback instead of Rust libsnipsnap_core.so")
+endif()

@@ -273,6 +273,24 @@ void main() {
       final relaunchIdx = script.indexOf('snipsnap.exe');
       expect(relaunchIdx, greaterThan(installIdx));
     });
+
+    // Gene - Dec, 02, 2026: Verify PID wait loop, percent escaping, and installer cleanup in Windows update script.
+    test('waits for appPid, escapes %, and deletes downloaded installer', () {
+      final script = UpdateService.buildWindowsInstallScript(
+        installerPath: r'C:\Users\100%Test\Temp\inst.exe',
+        appExePath: r'C:\Program Files\SnipSnap\snipsnap.exe',
+        appPid: 4242,
+      );
+      expect(script, contains('tasklist /FI "PID eq 4242"'));
+      expect(script, contains('if %RETRIES% GEQ 30 goto run_installer'));
+      expect(script, contains(r'"C:\Users\100%%Test\Temp\inst.exe"'));
+      expect(script, contains(r'del /f /q "C:\Users\100%%Test\Temp\inst.exe"'));
+      expect(
+        script.indexOf('tasklist /FI "PID eq 4242"'),
+        lessThan(script.indexOf('/SILENT')),
+      );
+      expect(script.split('\r\n').where((l) => l.contains('\n')), isEmpty);
+    });
   });
 
   group('macos install script', () {
@@ -430,6 +448,14 @@ void main() {
       expect(
         UpdateService.openUrlCommand(UpdatePlatform.windows, 'https://x'),
         ['cmd.exe', '/c', 'start', '', 'https://x'],
+      );
+      // Gene - Dec, 02, 2026: Verify cmd.exe shell metacharacters are escaped in Windows release URLs.
+      expect(
+        UpdateService.openUrlCommand(
+          UpdatePlatform.windows,
+          'https://x/r?a=1&b=2',
+        ),
+        ['cmd.exe', '/c', 'start', '', 'https://x/r?a=1^&b=2'],
       );
     });
   });

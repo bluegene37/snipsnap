@@ -93,3 +93,8 @@ SECURITY.md
 # Gene - Nov, 20, 2026: Ignore Rust Cargo build artifacts in native/snipsnap_core/target/.
 # Rust build artifacts
 native/snipsnap_core/target/
+
+# Gene - Dec, 02, 2026: Keep local macOS signing team override and local AI tool caches strictly untracked.
+macos/Runner/Configs/LocalSigning.xcconfig
+graphify-out/
+.omg/

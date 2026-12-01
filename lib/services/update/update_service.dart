@@ -223,14 +223,50 @@ class UpdateService {
   /// finish, relaunches the app, and deletes itself. Executed detached so it
   /// survives this process exiting (a running exe cannot be overwritten on
   /// Windows — the app must be gone before the installer copies files).
+  // Gene - Dec, 02, 2026: Add bounded PID exit wait, cmd.exe percent escaping, and installer temp cleanup to Windows self-update script.
+  // Old implementation:
+  // static String buildWindowsInstallScript({
+  //   required String installerPath,
+  //   required String appExePath,
+  // }) {
+  //   return '@echo off\r\n'
+  //       'start "" /wait "$installerPath" /SILENT /CLOSEAPPLICATIONS /NORESTART\r\n'
+  //       'start "" "$appExePath"\r\n'
+  //       'del "%~f0"\r\n';
+  // }
+  static String _escapeBatchPercent(String value) =>
+      value.replaceAll('%', '%%');
+
   static String buildWindowsInstallScript({
     required String installerPath,
     required String appExePath,
+    int? appPid,
   }) {
-    return '@echo off\r\n'
-        'start "" /wait "$installerPath" /SILENT /CLOSEAPPLICATIONS /NORESTART\r\n'
-        'start "" "$appExePath"\r\n'
-        'del "%~f0"\r\n';
+    final safeInstaller = _escapeBatchPercent(installerPath);
+    final safeAppExe = _escapeBatchPercent(appExePath);
+    final buf = StringBuffer()..write('@echo off\r\n');
+    if (appPid != null && appPid > 0) {
+      buf
+        ..write('set "RETRIES=0"\r\n')
+        ..write(':wait_exit\r\n')
+        ..write(
+          'tasklist /FI "PID eq $appPid" 2>nul | find /I "$appPid" >nul\r\n',
+        )
+        ..write('if errorlevel 1 goto run_installer\r\n')
+        ..write('set /a RETRIES+=1\r\n')
+        ..write('if %RETRIES% GEQ 30 goto run_installer\r\n')
+        ..write('timeout /t 1 /nobreak >nul\r\n')
+        ..write('goto wait_exit\r\n')
+        ..write(':run_installer\r\n');
+    }
+    buf
+      ..write(
+        'start "" /wait "$safeInstaller" /SILENT /CLOSEAPPLICATIONS /NORESTART\r\n',
+      )
+      ..write('del /f /q "$safeInstaller" >nul 2>&1\r\n')
+      ..write('start "" "$safeAppExe"\r\n')
+      ..write('del "%~f0"\r\n');
+    return buf.toString();
   }
 
   /// Windows only: downloads the installer, spawns the detached install
@@ -256,10 +292,19 @@ class UpdateService {
     final script = File(
       '${installer.parent.path}${Platform.pathSeparator}install_update.bat',
     );
+    // Gene - Dec, 02, 2026: Pass current PID so the updater script waits for file locks to release before launching the installer.
+    // Old implementation:
+    // await script.writeAsString(
+    //   buildWindowsInstallScript(
+    //     installerPath: installer.path,
+    //     appExePath: Platform.resolvedExecutable,
+    //   ),
+    // );
     await script.writeAsString(
       buildWindowsInstallScript(
         installerPath: installer.path,
         appExePath: Platform.resolvedExecutable,
+        appPid: pid,
       ),
     );
     await Process.start('cmd.exe', [
@@ -472,7 +517,16 @@ class UpdateService {
       case UpdatePlatform.linux:
         return ['xdg-open', url];
       case UpdatePlatform.windows:
-        return ['cmd.exe', '/c', 'start', '', url];
+        // Gene - Dec, 02, 2026: Escape cmd.exe shell metacharacters (&, |, <, >, ^) so URLs with query strings are not truncated or executed.
+        // Old implementation:
+        // return ['cmd.exe', '/c', 'start', '', url];
+        final escapedUrl = url
+            .replaceAll('^', '^^')
+            .replaceAll('&', '^&')
+            .replaceAll('|', '^|')
+            .replaceAll('<', '^<')
+            .replaceAll('>', '^>');
+        return ['cmd.exe', '/c', 'start', '', escapedUrl];
     }
   }
 

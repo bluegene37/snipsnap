@@ -388,7 +388,23 @@ class CapturePlugin: NSObject {
       //   result(nil)
       //   return
       // }
-      let scale = NSScreen.screens.first?.backingScaleFactor ?? 1.0
+      // Gene - Dec, 02, 2026: Resolve backingScaleFactor from the screen containing the target rect rather than always using NSScreen.screens.first (fixes mixed-DPI multi-monitor cropping).
+      // Old implementation:
+      // let scale = NSScreen.screens.first?.backingScaleFactor ?? 1.0
+      // let pointRect = CGRect(
+      //   x: CGFloat(xVal) / scale,
+      //   y: CGFloat(yVal) / scale,
+      //   width: CGFloat(wVal) / scale,
+      //   height: CGFloat(hVal) / scale
+      // )
+      let primaryScale = NSScreen.screens.first?.backingScaleFactor ?? 1.0
+      let primaryHeight = NSScreen.screens.first?.frame.height ?? 0.0
+      let approxMidX = CGFloat(xVal + wVal * 0.5) / primaryScale
+      let approxMidY = primaryHeight - (CGFloat(yVal + hVal * 0.5) / primaryScale)
+      let matchedScreen = NSScreen.screens.first(where: {
+        $0.frame.contains(NSPoint(x: approxMidX, y: approxMidY))
+      }) ?? NSScreen.screens.first
+      let scale = max(1.0, matchedScreen?.backingScaleFactor ?? 1.0)
       let pointRect = CGRect(
         x: CGFloat(xVal) / scale,
         y: CGFloat(yVal) / scale,
@@ -1005,8 +1021,15 @@ class CapturePlugin: NSObject {
         return
       }
 
-      self.captureAllScreensForOverlay(screens: [screen]) { [weak self] images in
+      // Gene - Dec, 02, 2026: Match updated captureAllScreensForOverlay signature and surface permission_denied cleanly on -3801.
+      // Old implementation:
+      // self.captureAllScreensForOverlay(screens: [screen]) { [weak self] images in
+      self.captureAllScreensForOverlay(screens: [screen]) { [weak self] images, userDeclined in
         guard let self = self else { return }
+        if userDeclined {
+          result(FlutterError(code: "permission_denied", message: "Screen Recording permission denied", details: nil))
+          return
+        }
         guard let image = images[screen] else {
           result(FlutterError(code: "capture_failed", message: "Failed to capture screen image", details: nil))
           return
@@ -1055,6 +1078,19 @@ class CapturePlugin: NSObject {
   ) {
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
+      // Gene - Dec, 02, 2026: Complete any stale activeResult before replacing on re-entry, and abort cleanly without opening blank overlays when macOS ScreenCaptureKit reports userDeclined (-3801).
+      // Old implementation:
+      // self.cleanup()
+      // self.activeResult = result
+      // ...
+      // self.captureAllScreensForOverlay(screens: screens) { [weak self] screenImages in
+      //   guard let self = self, gen == self.interactiveCaptureGeneration else { return }
+      //   self.presentInteractiveOverlayWindows(...)
+      // }
+      if let priorResult = self.activeResult {
+        self.activeResult = nil
+        priorResult(nil)
+      }
       self.cleanup()
       self.activeResult = result
       self.interactiveCaptureGeneration += 1
@@ -1066,17 +1102,12 @@ class CapturePlugin: NSObject {
         return
       }
 
-      // Gene - Nov, 20, 2026: Pre-capture all displays in parallel via ScreenCaptureKit (macOS 14+) or background CGDisplayCreateImage, and dismiss overlay immediately on capture before encoding PNG off the main thread.
-      // Old implementation:
-      // var screenImages: [NSScreen: CGImage] = [:]
-      // for screenItem in screens {
-      //   if let img = self.captureScreenImage(for: screenItem) {
-      //     screenImages[screenItem] = img
-      //   }
-      // }
-      // self.presentInteractiveOverlayWindows(...)
-      self.captureAllScreensForOverlay(screens: screens) { [weak self] screenImages in
+      self.captureAllScreensForOverlay(screens: screens) { [weak self] screenImages, userDeclined in
         guard let self = self, gen == self.interactiveCaptureGeneration else { return }
+        if userDeclined {
+          self.finishWithResult(nil)
+          return
+        }
         self.presentInteractiveOverlayWindows(
           screens: screens,
           screenImages: screenImages,
@@ -1210,9 +1241,10 @@ class CapturePlugin: NSObject {
     }
   }
 
+  // Gene - Dec, 02, 2026: Pass explicit userDeclined flag from captureAllScreensForOverlay so interactive capture aborts cleanly on ScreenCaptureKit -3801 instead of presenting blank overlays.
   private func captureAllScreensForOverlay(
     screens: [NSScreen],
-    completion: @escaping ([NSScreen: CGImage]) -> Void
+    completion: @escaping ([NSScreen: CGImage], Bool) -> Void
   ) {
     if #available(macOS 14.0, *) {
       let screenInfos: [(screen: NSScreen, displayID: CGDirectDisplayID, pixelW: Int, pixelH: Int)] = screens.map { s in
@@ -1228,20 +1260,17 @@ class CapturePlugin: NSObject {
       SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
         guard let self = self else { return }
         // Gene - Dec, 01, 2026: Cache live ScreenCaptureKit authorization and avoid triggering a second legacy CG prompt when the user declined ScreenCaptureKit (-3801).
-        // Old implementation:
-        // guard err == nil, let scContent = content, !scContent.displays.isEmpty else {
-        //   self.captureAllScreensLegacyParallel(screens: screens, completion: completion)
-        //   return
-        // }
         guard err == nil, let scContent = content, !scContent.displays.isEmpty else {
           if CapturePlugin.isScreenCaptureUserDeclinedError(err) {
             self.liveScreenCaptureVerified = false
             DispatchQueue.main.async {
-              completion([:])
+              completion([:], true)
             }
             return
           }
-          self.captureAllScreensLegacyParallel(screens: screens, completion: completion)
+          self.captureAllScreensLegacyParallel(screens: screens) { imgs in
+            completion(imgs, false)
+          }
           return
         }
         self.liveScreenCaptureVerified = true
@@ -1276,12 +1305,14 @@ class CapturePlugin: NSObject {
               }
             }
           }
-          completion(results)
+          completion(results, false)
         }
       }
       return
     }
-    captureAllScreensLegacyParallel(screens: screens, completion: completion)
+    captureAllScreensLegacyParallel(screens: screens) { imgs in
+      completion(imgs, false)
+    }
   }
 
   private func captureAllScreensLegacyParallel(
@@ -1901,7 +1932,7 @@ class CapturePlugin: NSObject {
       guard let strongSelf = self else { return }
       remaining -= 1
       if remaining <= 0 {
-        strongSelf.cancelCountdownInternal()
+        strongSelf.cancelCountdownInternal(closeGuideWindow: false)
         onFinished()
       } else {
         strongSelf.countdownWindow?.updateValue(remaining)
@@ -1911,7 +1942,16 @@ class CapturePlugin: NSObject {
     t.resume()
   }
 
-  private func cancelCountdownInternal() {
+  // Gene - Dec, 02, 2026: Close recordingGuideWindow when canceling a recording countdown (e.g. Esc key) so the red area frame is never stranded on screen.
+  // Old implementation:
+  // private func cancelCountdownInternal() {
+  //   countdownTimer?.cancel()
+  //   countdownTimer = nil
+  //   ...
+  //   countdownWindow?.orderOut(nil)
+  //   countdownWindow = nil
+  // }
+  private func cancelCountdownInternal(closeGuideWindow: Bool = true) {
     countdownTimer?.cancel()
     countdownTimer = nil
     if let m = countdownEscapeLocalMonitor {
@@ -1924,6 +1964,10 @@ class CapturePlugin: NSObject {
     }
     countdownWindow?.orderOut(nil)
     countdownWindow = nil
+    if closeGuideWindow {
+      recordingGuideWindow?.orderOut(nil)
+      recordingGuideWindow = nil
+    }
   }
 
   private func restoreMainWindowIfHidden() {
@@ -6090,7 +6134,23 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
   private var audioMixer: MacAudioMixer?
   private var tickTimer: DispatchSourceTimer?
 
-  private(set) var isPaused: Bool = false
+  // Gene - Dec, 02, 2026: Synchronize isPaused across writerQueue, audioSampleQueue, and main via stateLock.
+  // Old implementation:
+  // private(set) var isPaused: Bool = false
+  private var _isPaused: Bool = false
+  var isPaused: Bool {
+    get {
+      stateLock.lock()
+      let val = _isPaused
+      stateLock.unlock()
+      return val
+    }
+    set {
+      stateLock.lock()
+      _isPaused = newValue
+      stateLock.unlock()
+    }
+  }
   private(set) var isMicrophoneMuted: Bool = false
   private var isStopped: Bool = false
   private var startTimestampNs: UInt64 = 0

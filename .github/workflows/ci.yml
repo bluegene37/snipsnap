@@ -16,14 +16,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # Gene - Dec, 02, 2026: Added ubuntu-latest to validate Linux build, Rust libsnipsnap_core.so, and tests alongside Windows and macOS.
+        # os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v5
 
+      # Gene - Dec, 02, 2026: Install Linux GTK3/keybinder/SQLite build dependencies on ubuntu-latest.
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libkeybinder-3.0-dev libsqlite3-dev
+
       # Gene - Nov, 20, 2026: Provision Rust toolchain for native snipsnap_core staticlib and run Rust unit/benchmark tests.
+      # Gene - Dec, 02, 2026: Added x86_64-unknown-linux-gnu target for Linux CI validation.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+          # targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || (runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu') }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -62,3 +73,9 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: bash scripts/ci_retry.sh flutter build macos --release
+
+      # Gene - Dec, 02, 2026: Validate Linux release bundle build including Rust libsnipsnap_core.so.
+      - name: Validate Linux release build
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/ci_retry.sh flutter build linux --release

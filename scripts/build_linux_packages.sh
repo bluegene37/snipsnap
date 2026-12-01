@@ -28,23 +28,53 @@ if [ "${1:-}" != "--skip-build" ]; then
   flutter build linux --release
 fi
 
-BUNDLE="build/linux/x64/release/bundle"
+# Gene - Dec, 02, 2026: Detect host Linux arch (x64/arm64), verify/stage Rust libsnipsnap_core.so, add X11+Wayland runtime Recommends, and remove personal email from .deb metadata.
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+  x86_64|amd64)
+    FLUTTER_ARCH="x64"
+    DEB_ARCH="amd64"
+    ;;
+  aarch64|arm64)
+    FLUTTER_ARCH="arm64"
+    DEB_ARCH="arm64"
+    ;;
+  *)
+    FLUTTER_ARCH="x64"
+    DEB_ARCH="amd64"
+    ;;
+esac
+
+# Old implementation:
+# BUNDLE="build/linux/x64/release/bundle"
+BUNDLE="build/linux/$FLUTTER_ARCH/release/bundle"
 if [ ! -d "$BUNDLE" ]; then
   echo "Error: $BUNDLE not found!" >&2
   exit 1
+fi
+
+if [ ! -f "$BUNDLE/lib/libsnipsnap_core.so" ] && command -v cargo >/dev/null 2>&1; then
+  echo "==> Building Rust libsnipsnap_core.so for Linux bundle..."
+  cargo build --manifest-path native/snipsnap_core/Cargo.toml --release
+  if [ -f "native/snipsnap_core/target/release/libsnipsnap_core.so" ]; then
+    install -d "$BUNDLE/lib"
+    cp -f "native/snipsnap_core/target/release/libsnipsnap_core.so" "$BUNDLE/lib/"
+  fi
 fi
 
 DIST_DIR="dist"
 mkdir -p "$DIST_DIR"
 
 # --- tar.gz -------------------------------------------------------------------
-TARBALL="$DIST_DIR/$APP_NAME-$VERSION-linux-x64.tar.gz"
+# TARBALL="$DIST_DIR/$APP_NAME-$VERSION-linux-x64.tar.gz"
+TARBALL="$DIST_DIR/$APP_NAME-$VERSION-linux-$FLUTTER_ARCH.tar.gz"
 echo "==> Creating $TARBALL..."
 rm -f "$TARBALL"
 tar -czf "$TARBALL" -C "$BUNDLE" .
 
 # --- .deb ---------------------------------------------------------------------
-DEB_NAME="${APP_NAME}_${VERSION}_amd64"
+# DEB_NAME="${APP_NAME}_${VERSION}_amd64"
+DEB_NAME="${APP_NAME}_${VERSION}_${DEB_ARCH}"
 DEB_ROOT="$(mktemp -d)/$DEB_NAME"
 echo "==> Staging $DEB_NAME.deb..."
 
@@ -62,17 +92,18 @@ for size in 128 256 512; do
     "$DEB_ROOT/usr/share/icons/hicolor/${size}x${size}/apps/$APP_ID.png"
 done
 
+DEB_MAINTAINER="${DEB_MAINTAINER:-genexis.dev <noreply@users.noreply.github.com>}"
 INSTALLED_SIZE="$(du -sk "$DEB_ROOT/usr" | cut -f1)"
 cat > "$DEB_ROOT/DEBIAN/control" <<EOF
 Package: $APP_NAME
 Version: $VERSION
 Section: utils
 Priority: optional
-Architecture: amd64
+Architecture: $DEB_ARCH
 Installed-Size: $INSTALLED_SIZE
 Depends: libgtk-3-0 (>= 3.24), libkeybinder-3.0-0
-Recommends: zenity
-Maintainer: genexis.dev <bluegene37@gmail.com>
+Recommends: zenity, xdg-utils, gnome-screenshot | grim | maim | scrot, xclip | wl-clipboard, slurp
+Maintainer: $DEB_MAINTAINER
 Homepage: https://github.com/bluegene37/snipsnap
 Description: Screen capture, annotation, and OCR desktop app
  snipsnap is a screen capture and markup tool. Capture a region of the
