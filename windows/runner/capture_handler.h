@@ -15,6 +15,8 @@
 // void ShutdownCaptureHandler();
 #include <windows.h>
 
+// Gene - Dec, 2, 2026: expose PostToPlatformThread via a Win32 message window to avoid Flutter 3.47.1's PostPlatformThreadTask crash
+#include <functional>
 #include <flutter/flutter_engine.h>
 
 // Registers the `snipsnap/capture` MethodChannel on the Windows FlutterEngine.
@@ -29,5 +31,8 @@ bool HandleCaptureWindowMessage(HWND hwnd, UINT message, WPARAM wparam,
 // Tears down active capture overlays, recording threads, and releases the
 // engine pointer before `FlutterWindow::OnDestroy` destroys the engine.
 void ShutdownCaptureHandler();
+
+// Posts a callback to run on the Windows platform thread through a message-only HWND.
+bool PostToPlatformThread(std::function<void()> fn);
 
 #endif  // RUNNER_CAPTURE_HANDLER_H_

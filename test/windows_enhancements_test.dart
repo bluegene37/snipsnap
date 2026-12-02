@@ -543,4 +543,243 @@ void main() {
       },
     );
   });
+
+  // Gene - Dec, 2, 2026: guard Win32 platform task queue, shutdown order, MSIX log path, and COM/MF cleanup invariants
+  group('Windows native platform task queue and crash-safety invariants', () {
+    Directory findRepoRoot() {
+      var dir = Directory.current.absolute;
+      while (true) {
+        if (File(p.join(dir.path, 'pubspec.yaml')).existsSync() &&
+            Directory(p.join(dir.path, 'windows', 'runner')).existsSync()) {
+          return dir;
+        }
+        final parent = dir.parent;
+        if (parent.path == dir.path) {
+          return Directory.current;
+        }
+        dir = parent;
+      }
+    }
+
+    String stripCppComments(String source) {
+      final out = StringBuffer();
+      var inString = false;
+      var inChar = false;
+      var escaped = false;
+      var i = 0;
+      while (i < source.length) {
+        final c = source[i];
+        final next = i + 1 < source.length ? source[i + 1] : '';
+        if (inString || inChar) {
+          out.write(c);
+          if (escaped) {
+            escaped = false;
+          } else if (c == r'\') {
+            escaped = true;
+          } else if ((inString && c == '"') || (inChar && c == "'")) {
+            inString = false;
+            inChar = false;
+          }
+          i++;
+          continue;
+        }
+        if (c == '/' && next == '/') {
+          while (i < source.length && source[i] != '\n') {
+            i++;
+          }
+          continue;
+        }
+        if (c == '/' && next == '*') {
+          i += 2;
+          while (i + 1 < source.length &&
+              !(source[i] == '*' && source[i + 1] == '/')) {
+            if (source[i] == '\n') out.write('\n');
+            i++;
+          }
+          i += 2;
+          continue;
+        }
+        if (c == '"') {
+          inString = true;
+        } else if (c == "'") {
+          inChar = true;
+        }
+        out.write(c);
+        i++;
+      }
+      return out.toString();
+    }
+
+    String readActiveRunnerSource(String fileName) {
+      final root = findRepoRoot();
+      final file = File(p.join(root.path, 'windows', 'runner', fileName));
+      expect(file.existsSync(), isTrue, reason: 'Missing ${file.path}');
+      return stripCppComments(file.readAsStringSync());
+    }
+
+    String sliceBetween(String text, String startMarker, String endMarker) {
+      final start = text.indexOf(startMarker);
+      expect(start, greaterThanOrEqualTo(0), reason: 'Missing $startMarker');
+      final end = text.indexOf(endMarker, start + startMarker.length);
+      expect(end, greaterThan(start), reason: 'Missing $endMarker');
+      return text.substring(start, end);
+    }
+
+    test(
+      'never calls Flutter PostPlatformThreadTask in active runner code',
+      () {
+        final captureHeader = readActiveRunnerSource('capture_handler.h');
+        final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+        final ocrCpp = readActiveRunnerSource('ocr_handler.cpp');
+
+        expect(
+          captureCpp.contains('PostPlatformThreadTask('),
+          isFalse,
+          reason: 'Flutter 3.47.1 PostPlatformThreadTask triggers #193411 UAF',
+        );
+        expect(
+          ocrCpp.contains('PostPlatformThreadTask('),
+          isFalse,
+          reason: 'OCR replies must not use Flutter PostPlatformThreadTask',
+        );
+        expect(captureHeader.contains('bool PostToPlatformThread('), isTrue);
+        expect(ocrCpp.contains('#include "capture_handler.h"'), isTrue);
+        expect(ocrCpp.contains('PostToPlatformThread('), isTrue);
+      },
+    );
+
+    test('dispatches platform tasks through HWND_MESSAGE window lifecycle', () {
+      final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+
+      expect(captureCpp.contains('HWND_MESSAGE'), isTrue);
+      expect(captureCpp.contains('kMsgRunPlatformTasks'), isTrue);
+      expect(captureCpp.contains('::PostMessageW('), isTrue);
+      expect(captureCpp.contains('DrainPlatformTaskQueue()'), isTrue);
+
+      final registerBody = sliceBetween(
+        captureCpp,
+        'void RegisterCaptureHandler(',
+        'bool HandleCaptureWindowMessage(',
+      );
+      expect(registerBody.contains('InitPlatformTaskQueue();'), isTrue);
+
+      final shutdownBody = captureCpp.substring(
+        captureCpp.indexOf('void ShutdownCaptureHandler()'),
+      );
+      final stopQueueIdx = shutdownBody.indexOf('ShutdownPlatformTaskQueue();');
+      final drainResultsIdx = shutdownBody.indexOf('DrainAllPendingResults();');
+      expect(stopQueueIdx, greaterThanOrEqualTo(0));
+      expect(drainResultsIdx, greaterThan(stopQueueIdx));
+    });
+
+    test('tears down OCR handler before capture handler in LIFO order', () {
+      final windowCpp = readActiveRunnerSource('flutter_window.cpp');
+
+      final dtorBody = sliceBetween(
+        windowCpp,
+        'FlutterWindow::~FlutterWindow()',
+        'bool FlutterWindow::OnCreate()',
+      );
+      final dtorOcrIdx = dtorBody.indexOf('ShutdownOcrHandler();');
+      final dtorCaptureIdx = dtorBody.indexOf('ShutdownCaptureHandler();');
+      expect(dtorOcrIdx, greaterThanOrEqualTo(0));
+      expect(dtorCaptureIdx, greaterThan(dtorOcrIdx));
+
+      final destroyBody = sliceBetween(
+        windowCpp,
+        'void FlutterWindow::OnDestroy()',
+        'FlutterWindow::MessageHandler(',
+      );
+      final destroyOcrIdx = destroyBody.indexOf('ShutdownOcrHandler();');
+      final destroyCaptureIdx = destroyBody.indexOf(
+        'ShutdownCaptureHandler();',
+      );
+      expect(destroyOcrIdx, greaterThanOrEqualTo(0));
+      expect(destroyCaptureIdx, greaterThan(destroyOcrIdx));
+    });
+
+    test('resolves MSIX LocalCache crash logs directory when packaged', () {
+      final crashCpp = readActiveRunnerSource('crash_reporter.cpp');
+      final fnBody = sliceBetween(
+        crashCpp,
+        'void ResolveAndCreateLogsDirectory()',
+        'void WriteRawBytes(',
+      );
+
+      expect(fnBody.contains('GetCurrentPackageFamilyName'), isTrue);
+      expect(fnBody.contains(r'LocalCache\\Local\\SnipSnap\\logs'), isTrue);
+      expect(fnBody.contains('::SHCreateDirectoryExW('), isTrue);
+    });
+
+    test(
+      'releases COM and MF objects before shutdown and guards CreateAsync',
+      () {
+        final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+
+        final audioWorker = sliceBetween(
+          captureCpp,
+          'void EnumerateWindowsAudioDevicesWorker(',
+          'void InvokeDartMethod(',
+        );
+        expect(
+          audioWorker.indexOf('enumerator.Reset();'),
+          greaterThanOrEqualTo(0),
+        );
+        expect(
+          audioWorker.indexOf('enumerator.Reset();'),
+          lessThan(audioWorker.indexOf('::CoUninitialize();')),
+        );
+
+        final recWorker = sliceBetween(
+          captureCpp,
+          'bool StartWinRecordingSession(',
+          'bool ExtractVideoFrameAtMs(',
+        );
+        final hwAttrsReset = recWorker.indexOf('hw_attrs.Reset();');
+        final recMfShutdown = recWorker.lastIndexOf('::MFShutdown();');
+        expect(hwAttrsReset, greaterThanOrEqualTo(0));
+        expect(hwAttrsReset, lessThan(recMfShutdown));
+
+        final extractBody = sliceBetween(
+          captureCpp,
+          'bool ExtractVideoFrameAtMs(',
+          'bool ExportVideoAsGifWic(',
+        );
+        final doIdx = extractBody.indexOf('do {');
+        final whileIdx = extractBody.indexOf('} while (false);');
+        final mfShutdownIdx = extractBody.indexOf('::MFShutdown();');
+        expect(doIdx, greaterThanOrEqualTo(0));
+        expect(whileIdx, greaterThan(doIdx));
+        expect(mfShutdownIdx, greaterThan(whileIdx));
+        expect(
+          extractBody.indexOf('::MFShutdown();', mfShutdownIdx + 1),
+          equals(-1),
+        );
+
+        final createAsyncBody = sliceBetween(
+          captureCpp,
+          'static void CreateAsync(',
+          'AcquireDecodeBuffer(',
+        );
+        expect(createAsyncBody.contains('cur_gate->texture_registrar'), isTrue);
+        final acceptedIdx = createAsyncBody.indexOf('bool accepted =');
+        final workerIdx = createAsyncBody.indexOf(
+          'player->worker = std::thread(',
+        );
+        expect(acceptedIdx, greaterThanOrEqualTo(0));
+        expect(workerIdx, greaterThan(acceptedIdx));
+
+        final runLoopBody = sliceBetween(
+          captureCpp,
+          'void RunLoop()',
+          'void Play()',
+        );
+        final runMfIdx = runLoopBody.indexOf('::MFShutdown();');
+        expect(runMfIdx, greaterThan(0));
+        expect(runLoopBody.indexOf('render_dev.Reset();'), lessThan(runMfIdx));
+        expect(runLoopBody.indexOf('enumerator.Reset();'), lessThan(runMfIdx));
+        expect(runLoopBody.indexOf('attrs.Reset();'), lessThan(runMfIdx));
+      },
+    );
+  });
 }

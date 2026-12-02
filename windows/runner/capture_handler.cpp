@@ -224,7 +224,107 @@ std::vector<std::pair<std::string, std::string>> g_cached_audio_devices;
 std::string g_cached_default_audio_id;
 std::atomic<bool> g_audio_refresh_in_flight{false};
 
-void PostToPlatformThread(std::function<void()> fn);
+// Gene - Dec, 2, 2026: route platform tasks via a Win32 message-only HWND instead of Flutter 3.47.1 PostPlatformThreadTask
+// void PostToPlatformThread(std::function<void()> fn);
+constexpr UINT kMsgRunPlatformTasks = WM_APP + 215;
+constexpr wchar_t kPlatformTaskWndClass[] = L"SnipSnapPlatformTaskWindow";
+
+struct PlatformTaskQueue {
+  std::mutex mutex;
+  std::deque<std::function<void()>> tasks;
+  HWND hwnd = nullptr;
+  bool wakeup_posted = false;
+  bool active = false;
+};
+
+// Keep the queue heap-allocated so detached worker threads cannot use a torn-down mutex at exit.
+PlatformTaskQueue& TaskQueue() {
+  static auto* const kQueue = new PlatformTaskQueue();
+  return *kQueue;
+}
+
+void DrainPlatformTaskQueue() {
+  auto& q = TaskQueue();
+  std::deque<std::function<void()>> batch;
+  {
+    std::lock_guard<std::mutex> lock(q.mutex);
+    if (!q.active) {
+      q.tasks.clear();
+      q.wakeup_posted = false;
+      return;
+    }
+    q.wakeup_posted = false;
+    if (q.tasks.empty()) return;
+    batch.swap(q.tasks);
+  }
+  for (auto& task : batch) {
+    {
+      std::lock_guard<std::mutex> lock(q.mutex);
+      if (!q.active) break;
+    }
+    if (task) {
+      task();
+    }
+  }
+}
+
+LRESULT CALLBACK PlatformTaskWndProc(HWND hwnd, UINT msg, WPARAM wparam,
+                                       LPARAM lparam) {
+  if (msg == kMsgRunPlatformTasks) {
+    DrainPlatformTaskQueue();
+    return 0;
+  }
+  return ::DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void InitPlatformTaskQueue() {
+  HINSTANCE hinst = ::GetModuleHandleW(nullptr);
+  WNDCLASSEXW wc = {};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = PlatformTaskWndProc;
+  wc.hInstance = hinst;
+  wc.lpszClassName = kPlatformTaskWndClass;
+  if (!::RegisterClassExW(&wc) &&
+      ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    RecordCrashBreadcrumb("InitPlatformTaskQueue:reg_failed");
+  }
+  HWND hwnd = ::CreateWindowExW(0, kPlatformTaskWndClass, L"", 0, 0, 0, 0, 0,
+                                HWND_MESSAGE, nullptr, hinst, nullptr);
+  if (!hwnd) {
+    RecordCrashBreadcrumb("InitPlatformTaskQueue:failed");
+  }
+  HWND old_hwnd = nullptr;
+  {
+    auto& q = TaskQueue();
+    std::lock_guard<std::mutex> lock(q.mutex);
+    old_hwnd = q.hwnd;
+    q.hwnd = hwnd;
+    q.wakeup_posted = false;
+    q.active = (hwnd != nullptr);
+  }
+  if (old_hwnd) {
+    ::DestroyWindow(old_hwnd);
+  }
+}
+
+void ShutdownPlatformTaskQueue() {
+  HWND old_hwnd = nullptr;
+  std::deque<std::function<void()>> pending;
+  {
+    auto& q = TaskQueue();
+    std::lock_guard<std::mutex> lock(q.mutex);
+    q.active = false;
+    q.wakeup_posted = false;
+    old_hwnd = q.hwnd;
+    q.hwnd = nullptr;
+    pending.swap(q.tasks);
+  }
+  if (old_hwnd) {
+    ::DestroyWindow(old_hwnd);
+  }
+  pending.clear();
+}
+
 void InvokeDartMethod(const std::string& method, const EncodableValue& args);
 void InvalidateActiveOverlayWindows();
 
@@ -738,6 +838,11 @@ void EnumerateWindowsAudioDevicesWorker(
       }
     }
 
+    // Gene - Dec, 2, 2026: release COM pointers before CoUninitialize
+    // if (did_init) {
+    //   ::CoUninitialize();
+    // }
+    enumerator.Reset();
     if (did_init) {
       ::CoUninitialize();
     }
@@ -838,13 +943,14 @@ void EnumerateWindowsAudioDevicesWorker(
 //   return list;
 // }
 
-void PostToPlatformThread(std::function<void()> fn) {
-  auto gate = Gate();
-  if (!gate) return;
-  std::lock_guard<std::mutex> lock(gate->mutex);
-  if (!gate->engine) return;
-  gate->engine->PostPlatformThreadTask(std::move(fn));
-}
+// Gene - Dec, 2, 2026: replaced FlutterEngine::PostPlatformThreadTask (Flutter 3.47.1 bug #193411) with Win32 message-only queue
+// void PostToPlatformThread(std::function<void()> fn) {
+//   auto gate = Gate();
+//   if (!gate) return;
+//   std::lock_guard<std::mutex> lock(gate->mutex);
+//   if (!gate->engine) return;
+//   gate->engine->PostPlatformThreadTask(std::move(fn));
+// }
 
 void InvokeDartMethod(const std::string& method, const EncodableValue& args) {
   PostToPlatformThread([method, args]() {
@@ -4041,7 +4147,10 @@ bool StartWinRecordingSession(
         g_recorder.wrote_valid_video.store(true);
       }
     }
+    // Gene - Dec, 2, 2026: release hardware attributes before MFShutdown and CoUninitialize
+    // writer.Reset();
     writer.Reset();
+    hw_attrs.Reset();
     ::MFShutdown();
     ::CoUninitialize();
 
@@ -4057,106 +4166,208 @@ bool StartWinRecordingSession(
   return true;
 }
 
+// Gene - Dec, 2, 2026: scope all Media Foundation ComPtrs before MFShutdown on every return path
+// Old implementation:
+// bool ExtractVideoFrameAtMs(const std::wstring& video_path, int64_t timestamp_ms,
+//                            const std::wstring& target_png_path) {
+//   ::MFStartup(MF_VERSION);
+//   ComPtr<IMFSourceReader> reader;
+//   auto hw_attrs = CreateHardwareMfAttributes(true);
+//   HRESULT hr = ::MFCreateSourceReaderFromURL(video_path.c_str(),
+//                                              hw_attrs.Get(), &reader);
+//   if (FAILED(hr) || !reader) {
+//     hr = ::MFCreateSourceReaderFromURL(video_path.c_str(), nullptr, &reader);
+//   }
+//   if (FAILED(hr)) {
+//     ::MFShutdown();
+//     return false;
+//   }
+//
+//   ComPtr<IMFMediaType> rgb_type;
+//   ::MFCreateMediaType(&rgb_type);
+//   rgb_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+//   rgb_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+//   hr = reader->SetCurrentMediaType(
+//       static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr,
+//       rgb_type.Get());
+//   if (FAILED(hr)) {
+//     ::MFShutdown();
+//     return false;
+//   }
+//
+//   const int64_t target_100ns = std::max<int64_t>(0, timestamp_ms) * 10000LL;
+//   PROPVARIANT var;
+//   PropVariantInit(&var);
+//   var.vt = VT_I8;
+//   var.hVal.QuadPart = target_100ns;
+//   reader->SetCurrentPosition(GUID_NULL, var);
+//   PropVariantClear(&var);
+//
+//   ComPtr<IMFMediaType> actual_type;
+//   reader->GetCurrentMediaType(
+//       static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &actual_type);
+//   UINT32 w = 0, h = 0;
+//   INT32 src_stride = 0;
+//   if (actual_type) {
+//     ::MFGetAttributeSize(actual_type.Get(), MF_MT_FRAME_SIZE, &w, &h);
+//     src_stride = static_cast<INT32>(w * 4);
+//     UINT32 stride_u = 0;
+//     if (SUCCEEDED(actual_type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride_u)) &&
+//         stride_u != 0) {
+//       src_stride = static_cast<INT32>(stride_u);
+//     }
+//   }
+//
+//   ComPtr<IMFSample> best_sample;
+//   for (int attempt = 0; attempt < 600; ++attempt) {
+//     DWORD flags = 0;
+//     LONGLONG ts = 0;
+//     ComPtr<IMFSample> sample;
+//     hr = reader->ReadSample(
+//         static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr,
+//         &flags, &ts, &sample);
+//     if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+//     if (!sample) continue;
+//     best_sample = sample;
+//     if (ts >= target_100ns - 200000LL) {
+//       break;
+//     }
+//   }
+//
+//   bool ok = false;
+//   if (best_sample) {
+//     ComPtr<IMFMediaBuffer> buf;
+//     if (SUCCEEDED(best_sample->ConvertToContiguousBuffer(&buf))) {
+//       BYTE* data = nullptr;
+//       DWORD len = 0;
+//       if (SUCCEEDED(buf->Lock(&data, nullptr, &len))) {
+//         UINT32 abs_stride =
+//             static_cast<UINT32>(src_stride >= 0 ? src_stride : -src_stride);
+//         if (w > 0 && h > 0 && len >= abs_stride * h) {
+//           size_t row_bytes = static_cast<size_t>(w) * 4;
+//           std::vector<uint8_t> top_down(row_bytes * h);
+//           for (UINT32 y = 0; y < h; ++y) {
+//             UINT32 sy = (src_stride >= 0) ? y : (h - 1 - y);
+//             const uint8_t* src_row =
+//                 data + static_cast<size_t>(sy) * abs_stride;
+//             uint8_t* dst_row =
+//                 top_down.data() + static_cast<size_t>(y) * row_bytes;
+//             std::memcpy(dst_row, src_row, row_bytes);
+//             for (UINT32 x = 0; x < w; ++x) {
+//               dst_row[x * 4 + 3] = 0xFF;
+//             }
+//           }
+//           ok = SaveBgraToPngFile(top_down.data(), static_cast<int>(w),
+//                                  static_cast<int>(h),
+//                                  static_cast<int>(row_bytes), target_png_path);
+//         }
+//         buf->Unlock();
+//       }
+//     }
+//   }
+//
+//   ::MFShutdown();
+//   return ok;
+// }
 bool ExtractVideoFrameAtMs(const std::wstring& video_path, int64_t timestamp_ms,
                            const std::wstring& target_png_path) {
   ::MFStartup(MF_VERSION);
-  ComPtr<IMFSourceReader> reader;
-  auto hw_attrs = CreateHardwareMfAttributes(true);
-  HRESULT hr = ::MFCreateSourceReaderFromURL(video_path.c_str(),
-                                             hw_attrs.Get(), &reader);
-  if (FAILED(hr) || !reader) {
-    hr = ::MFCreateSourceReaderFromURL(video_path.c_str(), nullptr, &reader);
-  }
-  if (FAILED(hr)) {
-    ::MFShutdown();
-    return false;
-  }
-
-  ComPtr<IMFMediaType> rgb_type;
-  ::MFCreateMediaType(&rgb_type);
-  rgb_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-  rgb_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-  hr = reader->SetCurrentMediaType(
-      static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr,
-      rgb_type.Get());
-  if (FAILED(hr)) {
-    ::MFShutdown();
-    return false;
-  }
-
-  // Gene - Dec, 02, 2026: Advance decoded samples after keyframe seek until sample timestamp reaches target_100ns (matching frame-exact seek in WinVideoTexturePlayer and macOS AVAssetImageGenerator).
-  const int64_t target_100ns = std::max<int64_t>(0, timestamp_ms) * 10000LL;
-  PROPVARIANT var;
-  PropVariantInit(&var);
-  var.vt = VT_I8;
-  var.hVal.QuadPart = target_100ns;
-  reader->SetCurrentPosition(GUID_NULL, var);
-  PropVariantClear(&var);
-
-  ComPtr<IMFMediaType> actual_type;
-  reader->GetCurrentMediaType(
-      static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &actual_type);
-  UINT32 w = 0, h = 0;
-  INT32 src_stride = 0;
-  if (actual_type) {
-    ::MFGetAttributeSize(actual_type.Get(), MF_MT_FRAME_SIZE, &w, &h);
-    src_stride = static_cast<INT32>(w * 4);
-    UINT32 stride_u = 0;
-    if (SUCCEEDED(actual_type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride_u)) &&
-        stride_u != 0) {
-      src_stride = static_cast<INT32>(stride_u);
+  bool ok = false;
+  do {
+    ComPtr<IMFSourceReader> reader;
+    auto hw_attrs = CreateHardwareMfAttributes(true);
+    HRESULT hr = ::MFCreateSourceReaderFromURL(video_path.c_str(),
+                                               hw_attrs.Get(), &reader);
+    if (FAILED(hr) || !reader) {
+      hr = ::MFCreateSourceReaderFromURL(video_path.c_str(), nullptr, &reader);
     }
-  }
-
-  // Old implementation stopped at the first keyframe sample without checking ts:
-  // for (int attempt = 0; attempt < 15 && !ok; ++attempt) { ... }
-  ComPtr<IMFSample> best_sample;
-  for (int attempt = 0; attempt < 600; ++attempt) {
-    DWORD flags = 0;
-    LONGLONG ts = 0;
-    ComPtr<IMFSample> sample;
-    hr = reader->ReadSample(
-        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr,
-        &flags, &ts, &sample);
-    if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
-    if (!sample) continue;
-    best_sample = sample;
-    if (ts >= target_100ns - 200000LL) {
+    if (FAILED(hr) || !reader) {
       break;
     }
-  }
 
-  bool ok = false;
-  if (best_sample) {
-    ComPtr<IMFMediaBuffer> buf;
-    if (SUCCEEDED(best_sample->ConvertToContiguousBuffer(&buf))) {
-      BYTE* data = nullptr;
-      DWORD len = 0;
-      if (SUCCEEDED(buf->Lock(&data, nullptr, &len))) {
-        UINT32 abs_stride =
-            static_cast<UINT32>(src_stride >= 0 ? src_stride : -src_stride);
-        if (w > 0 && h > 0 && len >= abs_stride * h) {
-          size_t row_bytes = static_cast<size_t>(w) * 4;
-          std::vector<uint8_t> top_down(row_bytes * h);
-          for (UINT32 y = 0; y < h; ++y) {
-            UINT32 sy = (src_stride >= 0) ? y : (h - 1 - y);
-            const uint8_t* src_row =
-                data + static_cast<size_t>(sy) * abs_stride;
-            uint8_t* dst_row =
-                top_down.data() + static_cast<size_t>(y) * row_bytes;
-            std::memcpy(dst_row, src_row, row_bytes);
-            for (UINT32 x = 0; x < w; ++x) {
-              dst_row[x * 4 + 3] = 0xFF;
-            }
-          }
-          ok = SaveBgraToPngFile(top_down.data(), static_cast<int>(w),
-                                 static_cast<int>(h),
-                                 static_cast<int>(row_bytes), target_png_path);
-        }
-        buf->Unlock();
+    ComPtr<IMFMediaType> rgb_type;
+    ::MFCreateMediaType(&rgb_type);
+    rgb_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    rgb_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    hr = reader->SetCurrentMediaType(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr,
+        rgb_type.Get());
+    if (FAILED(hr)) {
+      break;
+    }
+
+    // Gene - Dec, 02, 2026: Advance decoded samples after keyframe seek until sample timestamp reaches target_100ns (matching frame-exact seek in WinVideoTexturePlayer and macOS AVAssetImageGenerator).
+    const int64_t target_100ns = std::max<int64_t>(0, timestamp_ms) * 10000LL;
+    PROPVARIANT var;
+    PropVariantInit(&var);
+    var.vt = VT_I8;
+    var.hVal.QuadPart = target_100ns;
+    reader->SetCurrentPosition(GUID_NULL, var);
+    PropVariantClear(&var);
+
+    ComPtr<IMFMediaType> actual_type;
+    reader->GetCurrentMediaType(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &actual_type);
+    UINT32 w = 0, h = 0;
+    INT32 src_stride = 0;
+    if (actual_type) {
+      ::MFGetAttributeSize(actual_type.Get(), MF_MT_FRAME_SIZE, &w, &h);
+      src_stride = static_cast<INT32>(w * 4);
+      UINT32 stride_u = 0;
+      if (SUCCEEDED(actual_type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride_u)) &&
+          stride_u != 0) {
+        src_stride = static_cast<INT32>(stride_u);
       }
     }
-  }
+
+    ComPtr<IMFSample> best_sample;
+    for (int attempt = 0; attempt < 600; ++attempt) {
+      DWORD flags = 0;
+      LONGLONG ts = 0;
+      ComPtr<IMFSample> sample;
+      hr = reader->ReadSample(
+          static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr,
+          &flags, &ts, &sample);
+      if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+      if (!sample) continue;
+      best_sample = sample;
+      if (ts >= target_100ns - 200000LL) {
+        break;
+      }
+    }
+
+    if (best_sample) {
+      ComPtr<IMFMediaBuffer> buf;
+      if (SUCCEEDED(best_sample->ConvertToContiguousBuffer(&buf))) {
+        BYTE* data = nullptr;
+        DWORD len = 0;
+        if (SUCCEEDED(buf->Lock(&data, nullptr, &len))) {
+          UINT32 abs_stride =
+              static_cast<UINT32>(src_stride >= 0 ? src_stride : -src_stride);
+          if (w > 0 && h > 0 && len >= abs_stride * h) {
+            size_t row_bytes = static_cast<size_t>(w) * 4;
+            std::vector<uint8_t> top_down(row_bytes * h);
+            for (UINT32 y = 0; y < h; ++y) {
+              UINT32 sy = (src_stride >= 0) ? y : (h - 1 - y);
+              const uint8_t* src_row =
+                  data + static_cast<size_t>(sy) * abs_stride;
+              uint8_t* dst_row =
+                  top_down.data() + static_cast<size_t>(y) * row_bytes;
+              std::memcpy(dst_row, src_row, row_bytes);
+              for (UINT32 x = 0; x < w; ++x) {
+                dst_row[x * 4 + 3] = 0xFF;
+              }
+            }
+            ok = SaveBgraToPngFile(top_down.data(), static_cast<int>(w),
+                                   static_cast<int>(h),
+                                   static_cast<int>(row_bytes),
+                                   target_png_path);
+          }
+          buf->Unlock();
+        }
+      }
+    }
+  } while (false);
 
   ::MFShutdown();
   return ok;
@@ -4809,9 +5020,14 @@ class WinVideoTexturePlayer
   flutter::TextureRegistrar* registrar = nullptr;
   std::thread worker;
 
+  // Gene - Dec, 2, 2026: re-check Gate texture_registrar on the platform thread and abort before starting worker if on_ready rejects
+  // Old signature:
+  // static void CreateAsync(
+  //     const std::wstring& path, flutter::TextureRegistrar* reg,
+  //     std::function<void(std::shared_ptr<WinVideoTexturePlayer>)> on_ready) {
   static void CreateAsync(
       const std::wstring& path, flutter::TextureRegistrar* reg,
-      std::function<void(std::shared_ptr<WinVideoTexturePlayer>)> on_ready) {
+      std::function<bool(std::shared_ptr<WinVideoTexturePlayer>)> on_ready) {
     if (!reg || path.empty()) {
       PostToPlatformThread([on_ready]() {
         if (on_ready) on_ready(nullptr);
@@ -4823,7 +5039,7 @@ class WinVideoTexturePlayer
     player->video_path = path;
     player->registrar = reg;
 
-    std::thread([player, path, reg, on_ready]() {
+    std::thread([player, path, on_ready]() {
       HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
       bool did_com = (com_hr == S_OK || com_hr == S_FALSE);
       ::MFStartup(MF_VERSION);
@@ -4917,11 +5133,33 @@ class WinVideoTexturePlayer
       ::MFShutdown();
       if (did_com) ::CoUninitialize();
 
-      PostToPlatformThread([player, reg, probed_ok, on_ready]() {
-        if (!probed_ok || player->disposed.load()) {
+      // Gene - Dec, 2, 2026: re-check Gate texture_registrar on the platform thread and start worker only if on_ready accepts the player
+      // Old implementation:
+      // PostToPlatformThread([player, reg, probed_ok, on_ready]() {
+      //   if (!probed_ok || player->disposed.load()) {
+      //     if (on_ready) on_ready(nullptr);
+      //     return;
+      //   }
+      //   ...
+      //   int64_t registered_tid =
+      //       reg->RegisterTexture(player->texture_variant.get());
+      //   player->texture_id.store(registered_tid, std::memory_order_release);
+      //   NotifyTextureFrameAvailable(registered_tid);
+      //   player->worker = std::thread([player]() { player->RunLoop(); });
+      //   if (on_ready) on_ready(player);
+      // });
+      PostToPlatformThread([player, probed_ok, on_ready]() {
+        auto cur_gate = Gate();
+        flutter::TextureRegistrar* active_reg = nullptr;
+        if (cur_gate) {
+          std::lock_guard<std::mutex> lock(cur_gate->mutex);
+          active_reg = cur_gate->texture_registrar;
+        }
+        if (!probed_ok || player->disposed.load() || !active_reg) {
           if (on_ready) on_ready(nullptr);
           return;
         }
+        player->registrar = active_reg;
 
         std::weak_ptr<WinVideoTexturePlayer> weak_self = player;
         player->texture_variant = std::make_unique<flutter::TextureVariant>(
@@ -4955,11 +5193,20 @@ class WinVideoTexturePlayer
                 }));
 
         int64_t registered_tid =
-            reg->RegisterTexture(player->texture_variant.get());
+            active_reg->RegisterTexture(player->texture_variant.get());
         player->texture_id.store(registered_tid, std::memory_order_release);
+        bool accepted = on_ready ? on_ready(player) : false;
+        if (!accepted) {
+          player->disposed.store(true, std::memory_order_release);
+          if (registered_tid >= 0) {
+            player->texture_id.store(-1, std::memory_order_release);
+            auto keep_alive = player;
+            active_reg->UnregisterTexture(registered_tid, [keep_alive]() {});
+          }
+          return;
+        }
         NotifyTextureFrameAvailable(registered_tid);
         player->worker = std::thread([player]() { player->RunLoop(); });
-        if (on_ready) on_ready(player);
       });
     }).detach();
   }
@@ -5421,9 +5668,16 @@ class WinVideoTexturePlayer
     }
 
     stop_and_flush_audio();
+    // Gene - Dec, 2, 2026: release all COM/MF objects before MFShutdown and CoUninitialize
+    // audio_render.Reset();
+    // render_client.Reset();
+    // reader.Reset();
     audio_render.Reset();
     render_client.Reset();
+    render_dev.Reset();
+    enumerator.Reset();
     reader.Reset();
+    attrs.Reset();
     ::MFShutdown();
     if (did_com) ::CoUninitialize();
   }
@@ -5554,8 +5808,37 @@ void DestroyAllVideoPlayers() {
 
 }  // namespace
 
+// Gene - Dec, 2, 2026: dispatch platform tasks via HWND_MESSAGE instead of Flutter 3.47.1's broken PostPlatformThreadTask
+bool PostToPlatformThread(std::function<void()> fn) {
+  if (!fn) return false;
+  HWND target = nullptr;
+  bool should_post = false;
+  {
+    auto& q = TaskQueue();
+    std::lock_guard<std::mutex> lock(q.mutex);
+    if (!q.active || !q.hwnd) {
+      return false;
+    }
+    q.tasks.push_back(std::move(fn));
+    if (!q.wakeup_posted) {
+      q.wakeup_posted = true;
+      target = q.hwnd;
+      should_post = true;
+    }
+  }
+  if (should_post) {
+    if (!::PostMessageW(target, kMsgRunPlatformTasks, 0, 0)) {
+      auto& q = TaskQueue();
+      std::lock_guard<std::mutex> lock(q.mutex);
+      q.wakeup_posted = false;
+    }
+  }
+  return true;
+}
+
 void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
   RecordCrashBreadcrumb("RegisterCaptureHandler");
+  InitPlatformTaskQueue();
   auto gate = std::make_shared<EngineGate>();
   gate->engine = engine;
   // Gene - Nov, 13, 2026: Obtain PluginRegistrarWindows for TextureRegistrar and native window handle.
@@ -6600,19 +6883,26 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           RecordCrashBreadcrumb("createVideoPlayer:enter");
           std::string video_path = get_str("videoPath");
           auto cur_gate = Gate();
-          flutter::TextureRegistrar* tex_reg =
-              cur_gate ? cur_gate->texture_registrar : nullptr;
+          // Gene - Dec, 2, 2026: lock EngineGate when reading texture_registrar and return bool acceptance from CreateAsync
+          // flutter::TextureRegistrar* tex_reg =
+          //     cur_gate ? cur_gate->texture_registrar : nullptr;
+          flutter::TextureRegistrar* tex_reg = nullptr;
+          if (cur_gate) {
+            std::lock_guard<std::mutex> lock(cur_gate->mutex);
+            tex_reg = cur_gate->texture_registrar;
+          }
           PlatformSafeResult shared_res(std::move(result));
           WinVideoTexturePlayer::CreateAsync(
               Utf8ToWide(video_path), tex_reg,
-              [shared_res](std::shared_ptr<WinVideoTexturePlayer> player) {
-                if (!shared_res) return;
+              [shared_res](std::shared_ptr<WinVideoTexturePlayer> player)
+                  -> bool {
+                if (!shared_res) return false;
                 const int64_t tid =
                     player ? player->texture_id.load(std::memory_order_acquire)
                            : -1;
                 if (!player || tid < 0) {
                   shared_res->Success(EncodableValue());
-                  return;
+                  return false;
                 }
                 {
                   std::lock_guard<std::mutex> lock(g_players_mutex);
@@ -6627,6 +6917,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
                 info[EncodableValue("hasAudio")] =
                     EncodableValue(player->has_audio);
                 shared_res->Success(EncodableValue(info));
+                return true;
               });
           return;
         }
@@ -6898,6 +7189,9 @@ void ShutdownCaptureHandler() {
   RemoveTrayIcon();
   ResetDxgiCapture();
   g_main_hwnd = nullptr;
+
+  // Gene - Dec, 2, 2026: stop the Win32 platform task queue before draining pending results and clearing EngineGate
+  ShutdownPlatformTaskQueue();
 
   // Gene - Dec, 02, 2026: Drain all tracked pending MethodResult objects on the platform thread before tearing down EngineGate.
   DrainAllPendingResults();

@@ -158,6 +158,46 @@ void ResolveAndCreateLogsDirectory() {
   //     WideToUtf8Buffer(g_logs_dir, g_logs_dir_utf8, sizeof(g_logs_dir_utf8));
   //   }
   // }
+  // Gene - Dec, 2, 2026: resolve the real LocalCache logs path on Store MSIX builds so explorer opens the actual crash folder
+  // Old implementation:
+  // wchar_t app_dir[kLogsPathCap] = {};
+  // if (::_snwprintf_s(app_dir, kLogsPathCap, _TRUNCATE, L"%ls\\SnipSnap",
+  //                    base_dir) > 0) {
+  //   ::CreateDirectoryW(app_dir, nullptr);
+  //   wchar_t logs_dir[kLogsPathCap] = {};
+  //   if (::_snwprintf_s(logs_dir, kLogsPathCap, _TRUNCATE, L"%ls\\logs",
+  //                      app_dir) > 0) {
+  //     ::CreateDirectoryW(logs_dir, nullptr);
+  //     CopyWideBounded(g_logs_dir, kLogsPathCap, logs_dir);
+  //     WideToUtf8Buffer(g_logs_dir, g_logs_dir_utf8, sizeof(g_logs_dir_utf8));
+  //   }
+  // }
+  HMODULE kernel32 = ::GetModuleHandleW(L"kernel32.dll");
+  if (kernel32) {
+    using GetCurrentPackageFamilyNameFn = LONG(WINAPI*)(UINT32*, PWSTR);
+    auto get_family_name = reinterpret_cast<GetCurrentPackageFamilyNameFn>(
+        ::GetProcAddress(kernel32, "GetCurrentPackageFamilyName"));
+    if (get_family_name) {
+      wchar_t family_name[128] = {};
+      UINT32 family_len = static_cast<UINT32>(_countof(family_name));
+      if (get_family_name(&family_len, family_name) == ERROR_SUCCESS &&
+          family_name[0] != L'\0') {
+        wchar_t pkg_logs_dir[kLogsPathCap] = {};
+        if (::_snwprintf_s(pkg_logs_dir, kLogsPathCap, _TRUNCATE,
+                           L"%ls\\Packages\\%ls\\LocalCache\\Local\\SnipSnap\\logs",
+                           base_dir, family_name) > 0) {
+          int dir_res = ::SHCreateDirectoryExW(nullptr, pkg_logs_dir, nullptr);
+          if (dir_res == ERROR_SUCCESS || dir_res == ERROR_ALREADY_EXISTS) {
+            CopyWideBounded(g_logs_dir, kLogsPathCap, pkg_logs_dir);
+            WideToUtf8Buffer(g_logs_dir, g_logs_dir_utf8,
+                             sizeof(g_logs_dir_utf8));
+            return;
+          }
+        }
+      }
+    }
+  }
+
   wchar_t app_dir[kLogsPathCap] = {};
   if (::_snwprintf_s(app_dir, kLogsPathCap, _TRUNCATE, L"%ls\\SnipSnap",
                      base_dir) > 0) {

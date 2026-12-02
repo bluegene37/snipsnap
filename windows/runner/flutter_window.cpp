@@ -20,8 +20,11 @@ FlutterWindow::~FlutterWindow() {
   // ShutdownOcrHandler is idempotent.
   // Gene - Nov, 08, 2026: Tear down capture handler alongside OCR handler before engine destruction.
   // ShutdownOcrHandler();
-  ShutdownCaptureHandler();
+  // Gene - Dec, 2, 2026: shut down OCR before the capture platform task queue so queued OCR replies drain in LIFO order
+  // ShutdownCaptureHandler();
+  // ShutdownOcrHandler();
   ShutdownOcrHandler();
+  ShutdownCaptureHandler();
 }
 
 bool FlutterWindow::OnCreate() {
@@ -73,8 +76,11 @@ void FlutterWindow::OnDestroy() {
   // touching freed memory.
   // Gene - Nov, 08, 2026: Shutdown capture handler before releasing flutter_controller_.
   // ShutdownOcrHandler();
-  ShutdownCaptureHandler();
+  // Gene - Dec, 2, 2026: shut down OCR before the capture platform task queue in LIFO order
+  // ShutdownCaptureHandler();
+  // ShutdownOcrHandler();
   ShutdownOcrHandler();
+  ShutdownCaptureHandler();
 
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

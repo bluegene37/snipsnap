@@ -1,4 +1,6 @@
 #include "ocr_handler.h"
+// Gene - Dec, 2, 2026: use Win32 PostToPlatformThread instead of Flutter 3.47.1 PostPlatformThreadTask
+#include "capture_handler.h"
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -164,17 +166,30 @@ class ResultSink {
     result_.reset();
     if (!result) return;
 
-    std::lock_guard<std::mutex> lock(gate_->mutex);
-    // Null once the engine has been torn down. Dropping the reply is the only
-    // safe move then — the Dart isolate is going away with it.
-    if (!gate_->engine) return;
-
-    // `PostPlatformThreadTask` takes a `std::function`, which must be
-    // copy-constructible. That is why `result` is a `shared_ptr` rather than
-    // the `unique_ptr` the channel handed us: a move-only capture would not
-    // fit in a `std::function`.
-    gate_->engine->PostPlatformThreadTask(
-        [result, send]() { send(*result); });
+    // Gene - Dec, 2, 2026: avoid Flutter 3.47.1 PostPlatformThreadTask UAF by using the Win32 message queue
+    // std::lock_guard<std::mutex> lock(gate_->mutex);
+    // // Null once the engine has been torn down. Dropping the reply is the only
+    // // safe move then — the Dart isolate is going away with it.
+    // if (!gate_->engine) return;
+    //
+    // // `PostPlatformThreadTask` takes a `std::function`, which must be
+    // // copy-constructible. That is why `result` is a `shared_ptr` rather than
+    // // the `unique_ptr` the channel handed us: a move-only capture would not
+    // // fit in a `std::function`.
+    // gate_->engine->PostPlatformThreadTask(
+    //     [result, send]() { send(*result); });
+    auto gate = gate_;
+    {
+      std::lock_guard<std::mutex> lock(gate->mutex);
+      if (!gate->engine) return;
+    }
+    PostToPlatformThread([gate, result, send]() {
+      {
+        std::lock_guard<std::mutex> lock(gate->mutex);
+        if (!gate->engine) return;
+      }
+      send(*result);
+    });
   }
 
   std::shared_ptr<EngineGate> gate_;
