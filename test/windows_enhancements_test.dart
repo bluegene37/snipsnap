@@ -1,11 +1,14 @@
 // Gene - Nov, 24, 2026: Tests covering Windows hotkey registration, reserved chord checks, storage dir cache, desktop known folder resolution, save-dialog cancel behavior, and recording restart/cancel restoreWindow flags.
 import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:snipsnap/database/app_database.dart';
 import 'package:snipsnap/models/app_shortcut.dart';
 import 'package:snipsnap/services/capture_service.dart';
+import 'package:snipsnap/services/database_service.dart';
 import 'package:snipsnap/services/screen_recording_controller.dart';
 import 'package:snipsnap/services/shortcut_service.dart';
 import 'package:snipsnap/services/storage_service.dart';
@@ -433,6 +436,13 @@ void main() {
     test(
       'adoptOrphanedFilesInDirectory adopts uppercase .PNG and .JPG files',
       () async {
+        // Gene - Dec, 2, 2026: use an in-memory DB so SQLite doesn't lock a file inside tempDir on Windows tearDown
+        final testDb = AppDatabase(NativeDatabase.memory());
+        DatabaseService.db = testDb;
+        addTearDown(() async {
+          await testDb.close();
+        });
+
         final docsRoot = Directory(p.join(tempDir.path, 'docs'));
         final snapDir = Directory(
           p.join(docsRoot.path, 'SnipSnap', 'Captures'),

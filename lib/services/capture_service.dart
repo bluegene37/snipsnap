@@ -929,6 +929,53 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   //     return null;
   //   }
   // }
+  // Gene - Dec, 2, 2026: try the MethodChannel first so tests and future Linux handlers work, and only fall back to grim/maim on Linux when the plugin isn't registered
+  // Future<Uint8List?> captureRectBytes(
+  //   Rect rect, {
+  //   double devicePixelRatio = 1.0,
+  // }) async {
+  //   final x = rect.left * devicePixelRatio;
+  //   final y = rect.top * devicePixelRatio;
+  //   final w = rect.width * devicePixelRatio;
+  //   final h = rect.height * devicePixelRatio;
+  //
+  //   if (Platform.isLinux) {
+  //     final rx = x.round();
+  //     final ry = y.round();
+  //     final rw = w.round().clamp(1, 32768);
+  //     final rh = h.round().clamp(1, 32768);
+  //     final commands = _isLinuxWayland
+  //         ? <(String, List<String>)>[
+  //             ('grim', ['-g', '$rx,$ry ${rw}x$rh', '-']),
+  //             ('maim', ['-g', '${rw}x$rh+$rx+$ry']),
+  //           ]
+  //         : <(String, List<String>)>[
+  //             ('maim', ['-g', '${rw}x$rh+$rx+$ry']),
+  //             ('grim', ['-g', '$rx,$ry ${rw}x$rh', '-']),
+  //           ];
+  //     for (final (cmd, args) in commands) {
+  //       final res = await _tryRunLinux(cmd, args, binaryStdout: true);
+  //       if (res != null && res.exitCode == 0 && res.stdout is List<int>) {
+  //         final bytes = Uint8List.fromList(res.stdout as List<int>);
+  //         if (bytes.isNotEmpty) return bytes;
+  //       }
+  //     }
+  //     return null;
+  //   }
+  //
+  //   try {
+  //     final bytes = await _channel.invokeMethod<Uint8List>('captureRect', {
+  //       'x': x,
+  //       'y': y,
+  //       'width': w,
+  //       'height': h,
+  //     });
+  //     return bytes;
+  //   } catch (e) {
+  //     debugPrint('SnipSnap captureRect error: $e');
+  //     return null;
+  //   }
+  // }
   Future<Uint8List?> captureRectBytes(
     Rect rect, {
     double devicePixelRatio = 1.0,
@@ -938,7 +985,16 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     final w = rect.width * devicePixelRatio;
     final h = rect.height * devicePixelRatio;
 
-    if (Platform.isLinux) {
+    try {
+      final bytes = await _channel.invokeMethod<Uint8List>('captureRect', {
+        'x': x,
+        'y': y,
+        'width': w,
+        'height': h,
+      });
+      return bytes;
+    } on MissingPluginException {
+      if (!Platform.isLinux) return null;
       final rx = x.round();
       final ry = y.round();
       final rw = w.round().clamp(1, 32768);
@@ -960,16 +1016,6 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
         }
       }
       return null;
-    }
-
-    try {
-      final bytes = await _channel.invokeMethod<Uint8List>('captureRect', {
-        'x': x,
-        'y': y,
-        'width': w,
-        'height': h,
-      });
-      return bytes;
     } catch (e) {
       debugPrint('SnipSnap captureRect error: $e');
       return null;

@@ -25,112 +25,113 @@ env:
   FLUTTER_VERSION: '3.47.1'
 
 jobs:
-  windows:
-    name: Build & Package Windows Installer
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
+  # Gene - Dec, 2, 2026: disabled Windows Inno Setup installer job; Windows ships via Microsoft Store MSIX below.
+  # windows:
+  #   name: Build & Package Windows Installer
+  #   runs-on: windows-latest
+  #   steps:
+  #     - uses: actions/checkout@v5
 
-      # Gene - Nov, 20, 2026: Provision Rust toolchain for snipsnap_core Windows staticlib.
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
+  #     # Gene - Nov, 20, 2026: Provision Rust toolchain for snipsnap_core Windows staticlib.
+  #     - uses: dtolnay/rust-toolchain@stable
+  #       with:
+  #         targets: x86_64-pc-windows-msvc
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/snipsnap_core
+  #     - uses: Swatinem/rust-cache@v2
+  #       with:
+  #         workspaces: native/snipsnap_core
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+  #     - uses: subosito/flutter-action@v2
+  #       with:
+  #         flutter-version: ${{ env.FLUTTER_VERSION }}
+  #         channel: stable
+  #         cache: true
 
-      # Gene - Nov, 24, 2026: Build and test native Rust snipsnap_core before flutter test so FFI tests find snipsnap_core.dll.
-      - name: Build & test Rust native core
-        shell: bash
-        run: cargo build --manifest-path native/snipsnap_core/Cargo.toml --release && cargo test --manifest-path native/snipsnap_core/Cargo.toml --release -- --nocapture
+  #     # Gene - Nov, 24, 2026: Build and test native Rust snipsnap_core before flutter test so FFI tests find snipsnap_core.dll.
+  #     - name: Build & test Rust native core
+  #       shell: bash
+  #       run: cargo build --manifest-path native/snipsnap_core/Cargo.toml --release && cargo test --manifest-path native/snipsnap_core/Cargo.toml --release -- --nocapture
 
-      - name: Install dependencies
-        shell: bash
-        run: bash scripts/ci_retry.sh flutter pub get
+  #     - name: Install dependencies
+  #       shell: bash
+  #       run: bash scripts/ci_retry.sh flutter pub get
 
-      - name: Run test suite
-        shell: bash
-        run: bash scripts/ci_retry.sh flutter test
+  #     - name: Run test suite
+  #       shell: bash
+  #       run: bash scripts/ci_retry.sh flutter test
 
-      - name: Build Windows release
-        shell: bash
-        run: bash scripts/ci_retry.sh flutter build windows --release
+  #     - name: Build Windows release
+  #       shell: bash
+  #       run: bash scripts/ci_retry.sh flutter build windows --release
 
-      # Gene - Dec, 01, 2026: Archive Release PDB symbols separately from the installer bundle for crash minidump symbolication.
-      - name: Upload Windows PDB symbols
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-pdb-symbols
-          path: build/windows/x64/runner/symbols/Release/*.pdb
-          if-no-files-found: warn
+  #     # Gene - Dec, 01, 2026: Archive Release PDB symbols separately from the installer bundle for crash minidump symbolication.
+  #     - name: Upload Windows PDB symbols
+  #       uses: actions/upload-artifact@v4
+  #       with:
+  #         name: windows-pdb-symbols
+  #         path: build/windows/x64/runner/symbols/Release/*.pdb
+  #         if-no-files-found: warn
 
-      # Code signing for application binary (if WINDOWS_CERT_BASE64 is configured)
-      - name: Sign application binary
-        shell: pwsh
-        env:
-          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 || secrets.WINDOWS_CERTIFICATE_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD || secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64)) {
-            Write-Host "WINDOWS_CERT_BASE64 secret is not configured. Skipping application binary signing." -ForegroundColor Yellow
-            exit 0
-          }
-          $certPath = Join-Path $env:RUNNER_TEMP "windows_cert.pfx"
-          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
-          try {
-            # Gene - Nov, 22, 2026: Sign bundled snipsnap_core.dll alongside snipsnap.exe.
-            # Old implementation:
-            # $runnerExe = "build/windows/x64/runner/Release/snipsnap.exe"
-            # if (Test-Path $runnerExe) {
-            #   .\scripts\sign_windows.ps1 -CertPath $certPath -CertPassword "$env:WINDOWS_CERT_PASSWORD" -TargetPath $runnerExe
-            # }
-            foreach ($bin in @("build/windows/x64/runner/Release/snipsnap.exe", "build/windows/x64/runner/Release/snipsnap_core.dll")) {
-              if (Test-Path $bin) {
-                .\scripts\sign_windows.ps1 -CertPath $certPath -CertPassword "$env:WINDOWS_CERT_PASSWORD" -TargetPath $bin
-              }
-            }
-          } finally {
-            if (Test-Path $certPath) { Remove-Item -Force $certPath }
-          }
+  #     # Code signing for application binary (if WINDOWS_CERT_BASE64 is configured)
+  #     - name: Sign application binary
+  #       shell: pwsh
+  #       env:
+  #         WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 || secrets.WINDOWS_CERTIFICATE_BASE64 }}
+  #         WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD || secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+  #       run: |
+  #         if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64)) {
+  #           Write-Host "WINDOWS_CERT_BASE64 secret is not configured. Skipping application binary signing." -ForegroundColor Yellow
+  #           exit 0
+  #         }
+  #         $certPath = Join-Path $env:RUNNER_TEMP "windows_cert.pfx"
+  #         [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+  #         try {
+  #           # Gene - Nov, 22, 2026: Sign bundled snipsnap_core.dll alongside snipsnap.exe.
+  #           # Old implementation:
+  #           # $runnerExe = "build/windows/x64/runner/Release/snipsnap.exe"
+  #           # if (Test-Path $runnerExe) {
+  #           #   .\scripts\sign_windows.ps1 -CertPath $certPath -CertPassword "$env:WINDOWS_CERT_PASSWORD" -TargetPath $runnerExe
+  #           # }
+  #           foreach ($bin in @("build/windows/x64/runner/Release/snipsnap.exe", "build/windows/x64/runner/Release/snipsnap_core.dll")) {
+  #             if (Test-Path $bin) {
+  #               .\scripts\sign_windows.ps1 -CertPath $certPath -CertPassword "$env:WINDOWS_CERT_PASSWORD" -TargetPath $bin
+  #             }
+  #           }
+  #         } finally {
+  #           if (Test-Path $certPath) { Remove-Item -Force $certPath }
+  #         }
 
-      - name: Package Inno Setup installer
-        run: dart run inno_bundle:build --release --no-app
+  #     - name: Package Inno Setup installer
+  #       run: dart run inno_bundle:build --release --no-app
 
-      # Code signing for installer executable (if WINDOWS_CERT_BASE64 is configured)
-      - name: Sign installer executable
-        shell: pwsh
-        env:
-          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 || secrets.WINDOWS_CERTIFICATE_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD || secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64)) {
-            Write-Host "WINDOWS_CERT_BASE64 secret is not configured. Skipping installer signing." -ForegroundColor Yellow
-            exit 0
-          }
-          $certPath = Join-Path $env:RUNNER_TEMP "windows_cert.pfx"
-          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
-          try {
-            $installerExes = Get-ChildItem -Path "build/windows/x64/installer/Release/*.exe", "build/windows/x64/installer/*.exe" -ErrorAction SilentlyContinue
-            foreach ($exe in $installerExes) {
-              .\scripts\sign_windows.ps1 -CertPath $certPath -CertPassword "$env:WINDOWS_CERT_PASSWORD" -TargetPath $exe.FullName
-            }
-          } finally {
-            if (Test-Path $certPath) { Remove-Item -Force $certPath }
-          }
+  #     # Code signing for installer executable (if WINDOWS_CERT_BASE64 is configured)
+  #     - name: Sign installer executable
+  #       shell: pwsh
+  #       env:
+  #         WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 || secrets.WINDOWS_CERTIFICATE_BASE64 }}
+  #         WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD || secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+  #       run: |
+  #         if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64)) {
+  #           Write-Host "WINDOWS_CERT_BASE64 secret is not configured. Skipping installer signing." -ForegroundColor Yellow
+  #           exit 0
+  #         }
+  #         $certPath = Join-Path $env:RUNNER_TEMP "windows_cert.pfx"
+  #         [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+  #         try {
+  #           $installerExes = Get-ChildItem -Path "build/windows/x64/installer/Release/*.exe", "build/windows/x64/installer/*.exe" -ErrorAction SilentlyContinue
+  #           foreach ($exe in $installerExes) {
+  #             .\scripts\sign_windows.ps1 -CertPath $certPath -CertPassword "$env:WINDOWS_CERT_PASSWORD" -TargetPath $exe.FullName
+  #           }
+  #         } finally {
+  #           if (Test-Path $certPath) { Remove-Item -Force $certPath }
+  #         }
 
-      - name: Upload Windows installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-installer
-          path: build/windows/x64/installer/Release/*.exe
-          if-no-files-found: error
+  #     - name: Upload Windows installer artifact
+  #       uses: actions/upload-artifact@v4
+  #       with:
+  #         name: windows-installer
+  #         path: build/windows/x64/installer/Release/*.exe
+  #         if-no-files-found: error
 
   macos:
     name: Build & Package macOS DMG
@@ -388,6 +389,11 @@ jobs:
         shell: bash
         run: bash scripts/ci_retry.sh flutter pub get
 
+      # Gene - Dec, 2, 2026: run flutter test here now that the standalone Windows installer job is disabled
+      - name: Run test suite
+        shell: bash
+        run: bash scripts/ci_retry.sh flutter test
+
       - name: Build Store MSIX
         run: dart run msix:create --store
 
@@ -499,9 +505,13 @@ jobs:
           }
 
   # Gene - Dec, 02, 2026: Build & package Linux .tar.gz and .deb release artifacts alongside Windows and macOS.
+  # Gene - Dec, 2, 2026: make Linux optional for now so a Linux failure never blocks macOS or Microsoft Store releases
   linux:
-    name: Build & Package Linux (.tar.gz & .deb)
+    name: Build & Package Linux (.tar.gz & .deb) (Optional)
     runs-on: ubuntu-latest
+    continue-on-error: true
+    outputs:
+      published: ${{ steps.linux_artifact.outputs.published }}
     steps:
       - uses: actions/checkout@v5
 
@@ -545,12 +555,22 @@ jobs:
             dist/*.deb
           if-no-files-found: error
 
+      # Gene - Dec, 2, 2026: signal the release job that Linux packages were uploaded
+      - name: Mark Linux packages ready
+        id: linux_artifact
+        run: echo "published=true" >> "$GITHUB_OUTPUT"
+
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    # Gene - Dec, 02, 2026: Include Linux packages in GitHub Release alongside Windows and macOS.
+    # Gene - Dec, 2, 2026: drop windows installer from GitHub Release and allow publishing macOS even if optional linux fails
+    # if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     # needs: [windows, macos]
-    needs: [windows, macos, linux]
+    # needs: [windows, macos, linux]
+    needs: [macos, linux]
+    if: >-
+      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') &&
+      always() &&
+      needs.macos.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -596,11 +616,25 @@ jobs:
           echo "Resolved release tag: $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Download release artifacts
+      # Gene - Dec, 2, 2026: download macOS DMG always and Linux packages only when the optional linux job uploaded them
+      # Old implementation:
+      # - name: Download release artifacts
+      #   uses: actions/download-artifact@v4
+      #   with:
+      #     path: release-artifacts
+      #     merge-multiple: true
+      - name: Download macOS DMG artifact
         uses: actions/download-artifact@v4
         with:
+          name: macos-dmg
           path: release-artifacts
-          merge-multiple: true
+
+      - name: Download Linux packages artifact (optional)
+        if: needs.linux.outputs.published == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: release-artifacts
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -610,9 +644,15 @@ jobs:
           # Gene - Oct, 14, 2026: Only publish the installer + DMG; the
           # Store MSIX is unsigned and is for Partner Center only.
           # Gene - Dec, 02, 2026: Attach Linux .deb and .tar.gz packages to GitHub Releases.
+          # Gene - Dec, 2, 2026: drop Windows .exe installer (Windows ships via Store MSIX) and keep Linux globs optional
+          # files: |
+          #   release-artifacts/*.exe
+          #   release-artifacts/*.dmg
+          #   release-artifacts/*.deb
+          #   release-artifacts/*.tar.gz
           files: |
-            release-artifacts/*.exe
             release-artifacts/*.dmg
             release-artifacts/*.deb
             release-artifacts/*.tar.gz
+          fail_on_unmatched_files: false
           generate_release_notes: true
