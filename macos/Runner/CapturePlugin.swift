@@ -4180,9 +4180,13 @@ private class CaptureOverlayView: NSView {
     cx += 30
 
     // 4. System Audio toggle
-    tbSysAudioRect = NSRect(x: cx, y: cy, width: 92, height: chipH)
-    drawPillChip(rect: tbSysAudioRect, label: "Sys Audio", active: recordOptions.recordSystemAudio, hot: hotChipKey == "tbSys", activeColor: accent)
-    cx += 98
+    // tbSysAudioRect = NSRect(x: cx, y: cy, width: 92, height: chipH)
+    // drawPillChip(rect: tbSysAudioRect, label: "Sys Audio", active: recordOptions.recordSystemAudio, hot: hotChipKey == "tbSys", activeColor: accent)
+    // cx += 98
+    // Gene - Dec, 3, 2026: spell out System Audio to match Windows and widen the pill to fit
+    tbSysAudioRect = NSRect(x: cx, y: cy, width: 106, height: chipH)
+    drawPillChip(rect: tbSysAudioRect, label: "System Audio", active: recordOptions.recordSystemAudio, hot: hotChipKey == "tbSys", activeColor: accent)
+    cx += 112
 
     // 5. Cursor + Click highlights toggle
     tbCursorRect = NSRect(x: cx, y: cy, width: 104, height: chipH)

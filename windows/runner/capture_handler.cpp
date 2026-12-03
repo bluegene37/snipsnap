@@ -2515,8 +2515,24 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
               int w_fps = OverlayScalePx(58, s);
               int w_mic = OverlayScalePx(68, s);
               int w_mic_cyc = has_multi_mic ? OverlayScalePx(24, s) : 0;
-              int w_sys = OverlayScalePx(76, s);
-              int w_cur = OverlayScalePx(82, s);
+              // int w_sys = OverlayScalePx(76, s);
+              // int w_cur = OverlayScalePx(82, s);
+              // Gene - Dec, 3, 2026: size System Audio and Cursor+Click pills to fit the clearer labels
+              const std::wstring sys_label = L"System Audio";
+              const std::wstring cur_label = L"Cursor+Click";
+              SIZE sys_sz = {};
+              SIZE cur_sz = {};
+              ::GetTextExtentPoint32W(mem_dc, sys_label.c_str(),
+                                      static_cast<int>(sys_label.size()),
+                                      &sys_sz);
+              ::GetTextExtentPoint32W(mem_dc, cur_label.c_str(),
+                                      static_cast<int>(cur_label.size()),
+                                      &cur_sz);
+              int pill_pad = OverlayScalePx(18, s);
+              int w_sys = std::max(OverlayScalePx(106, s),
+                                   static_cast<int>(sys_sz.cx) + pill_pad);
+              int w_cur = std::max(OverlayScalePx(102, s),
+                                   static_cast<int>(cur_sz.cx) + pill_pad);
               int w_snip = OverlayScalePx(48, s);
               int w_rec = OverlayScalePx(64, s);
               int w_can = OverlayScalePx(30, s);
@@ -2594,19 +2610,39 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
                                 RGB(48, 40, 35), RGB(120, 100, 86), L"v",
                                 RGB(255, 255, 255), corner);
               }
+              // DrawRoundedPill(
+              //     mem_dc, g_overlay.sys_audio_btn,
+              //     g_overlay.record_sys_audio ? RGB(46, 105, 62)
+              //                                : RGB(38, 32, 28),
+              //     RGB(120, 100, 86),
+              //     g_overlay.record_sys_audio ? L"Sys On" : L"Sys Off",
+              //     RGB(255, 255, 255), corner);
+              // DrawRoundedPill(
+              //     mem_dc, g_overlay.cursor_btn,
+              //     g_overlay.record_cursor ? RGB(46, 105, 62) : RGB(38, 32, 28),
+              //     RGB(120, 100, 86),
+              //     g_overlay.record_cursor ? L"Cur On" : L"Cur Off",
+              //     RGB(255, 255, 255), corner);
+              // Gene - Dec, 3, 2026: use System Audio and Cursor+Click labels to match macOS and dim text when off
               DrawRoundedPill(
                   mem_dc, g_overlay.sys_audio_btn,
                   g_overlay.record_sys_audio ? RGB(46, 105, 62)
                                              : RGB(38, 32, 28),
-                  RGB(120, 100, 86),
-                  g_overlay.record_sys_audio ? L"Sys On" : L"Sys Off",
-                  RGB(255, 255, 255), corner);
+                  g_overlay.record_sys_audio ? RGB(96, 175, 114)
+                                             : RGB(120, 100, 86),
+                  sys_label,
+                  g_overlay.record_sys_audio ? RGB(255, 255, 255)
+                                             : RGB(170, 160, 152),
+                  corner);
               DrawRoundedPill(
                   mem_dc, g_overlay.cursor_btn,
                   g_overlay.record_cursor ? RGB(46, 105, 62) : RGB(38, 32, 28),
-                  RGB(120, 100, 86),
-                  g_overlay.record_cursor ? L"Cur On" : L"Cur Off",
-                  RGB(255, 255, 255), corner);
+                  g_overlay.record_cursor ? RGB(96, 175, 114)
+                                          : RGB(120, 100, 86),
+                  cur_label,
+                  g_overlay.record_cursor ? RGB(255, 255, 255)
+                                          : RGB(170, 160, 152),
+                  corner);
               DrawRoundedPill(mem_dc, g_overlay.mode_snip_btn, RGB(58, 46, 38),
                               RGB(130, 105, 88), L"Snip", RGB(240, 232, 224),
                               corner);
