@@ -43,8 +43,14 @@ class OcrToolHandler extends ToolHandler {
     if (start == null || end == null) return;
 
     final rect = Rect.fromPoints(start, end);
+    // Gene - Dec, 7, 2026: scale drag threshold by zoom so narrow zoomed-in drags still extract a region
+    // delegate.onExtractText(
+    //   rect.width < minDragSide || rect.height < minDragSide ? null : rect,
+    // );
+    final s = delegate.viewScale > 0 ? delegate.viewScale : 1.0;
+    final minSide = minDragSide / s;
     delegate.onExtractText(
-      rect.width < minDragSide || rect.height < minDragSide ? null : rect,
+      rect.width < minSide || rect.height < minSide ? null : rect,
     );
   }
 

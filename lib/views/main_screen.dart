@@ -1732,6 +1732,11 @@ class _MainScreenState extends State<MainScreen> {
       _isOcrRunning = false;
       _ocrResult = result;
     });
+    // Gene - Dec, 7, 2026: copy extracted text to clipboard right away to match the OCR tool instructions
+    if (!result.isEmpty) {
+      unawaited(ClipboardService.copyText(result.plainText));
+      _showToast('Extracted text copied to clipboard');
+    }
   }
 
   /// The one way the bitmap generation advances.
@@ -5018,6 +5023,10 @@ class _MainScreenState extends State<MainScreen> {
                                   _ocrUnavailableReason = null;
                                 }),
                                 onInsertAsText: _insertExtractedText,
+                                // Gene - Dec, 7, 2026: show toast confirmation when Copy is clicked in the OCR panel
+                                onCopied: () => _showToast(
+                                  'Copied extracted text to clipboard',
+                                ),
                               ),
                             ),
 

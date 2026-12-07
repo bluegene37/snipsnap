@@ -32,6 +32,8 @@ Future<void> _pump(
   String? unavailableReason,
   VoidCallback? onClose,
   ValueChanged<String>? onInsertAsText,
+  // Gene - Dec, 7, 2026: wire optional onCopied callback into test harness
+  VoidCallback? onCopied,
 }) {
   return tester.pumpWidget(
     SnipThemeScope(
@@ -44,6 +46,7 @@ Future<void> _pump(
             unavailableReason: unavailableReason,
             onClose: onClose ?? () {},
             onInsertAsText: onInsertAsText ?? (_) {},
+            onCopied: onCopied,
           ),
         ),
       ),
@@ -156,6 +159,22 @@ void _runStateTests(SnipThemeMode mode) {
     await tester.pump();
 
     expect(closed, 1);
+  });
+
+  // Gene - Dec, 7, 2026: verify Copy button triggers onCopied callback
+  testWidgets('[$label] the Copy button fires onCopied', (tester) async {
+    var copied = 0;
+    await _pump(
+      tester,
+      mode: mode,
+      result: _resultWith(['copy me']),
+      onCopied: () => copied++,
+    );
+
+    await tester.tap(find.text('Copy'));
+    await tester.pump();
+
+    expect(copied, 1);
   });
 
   group('[$label] chrome tokens', () {

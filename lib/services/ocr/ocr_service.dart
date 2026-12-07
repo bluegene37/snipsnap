@@ -33,8 +33,18 @@ class OcrService {
     );
   }
 
-  Future<OcrAvailability> availability() async =>
-      _availability ??= await engine.availability();
+  // Gene - Dec, 7, 2026: only cache available=true so transient failures or newly added language packs recover without restarting
+  // Future<OcrAvailability> availability() async =>
+  //     _availability ??= await engine.availability();
+  Future<OcrAvailability> availability() async {
+    final cached = _availability;
+    if (cached != null && cached.available) return cached;
+    final result = await engine.availability();
+    if (result.available) {
+      _availability = result;
+    }
+    return result;
+  }
 
   /// Clears the memoised availability so the next [availability] call
   /// re-probes the engine.

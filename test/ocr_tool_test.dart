@@ -3,13 +3,18 @@ import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+// Gene - Dec, 7, 2026: import image, SnipTheme, EditorCanvas, and settleBaseImage for small-capture OCR alignment test
+import 'package:image/image.dart' as img;
 import 'package:snipsnap/models/annotation.dart';
 import 'package:snipsnap/models/tool_properties.dart';
 import 'package:snipsnap/tools/ocr_tool.dart';
 import 'package:snipsnap/tools/tool_handler.dart';
 import 'package:snipsnap/utils/canvas_projection.dart';
 import 'package:snipsnap/utils/constants.dart';
+import 'package:snipsnap/utils/snip_theme.dart';
+import 'package:snipsnap/views/editor_canvas.dart';
 
+import 'support/base_image_settle.dart';
 import 'tool_handlers_test.dart' show MockToolDelegate;
 
 DragStartDetails _dragStart(Offset p) =>
@@ -145,6 +150,109 @@ void main() {
 
     expect(delegate.extractTextRegions, hasLength(1));
   });
+
+  // Gene - Dec, 7, 2026: verify zoomed-in OCR drag keeps its region instead of collapsing to a whole-image tap
+  test('a zoomed-in drag over a text line keeps its region', () {
+    final delegate = MockToolDelegate()..viewScale = 4.0;
+    final handler = OcrToolHandler(delegate);
+
+    // 100x6 canvas units at 4x zoom is 400x24 screen pixels.
+    handler.onPanStart(_dragStart(const Offset(10, 10)), const Offset(10, 10));
+    handler.onPanUpdate(
+      _dragUpdate(const Offset(110, 16)),
+      const Offset(110, 16),
+    );
+    handler.onPanEnd(_dragEnd());
+
+    expect(
+      delegate.extractTextRegions.single,
+      const Rect.fromLTRB(10, 10, 110, 16),
+    );
+  });
+
+  // Gene - Dec, 7, 2026: verify small captures scale RawImage to match CanvasProjection so OCR drag hits visible pixels
+  testWidgets(
+    'small capture RawImage fills BoxFit.contain bounds to align OCR drag',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('snipsnap_ocr_small');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/small.png';
+      final image = img.Image(width: 655, height: 130);
+      img.fill(image, color: img.ColorRgb8(240, 240, 240));
+      File(path).writeAsBytesSync(img.encodePng(image));
+
+      await tester.binding.setSurfaceSize(const Size(1200, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final extracted = <Rect?>[];
+      final key = GlobalKey();
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          SnipThemeScope(
+            theme: SnipTheme.forMode(SnipThemeMode.dark),
+            child: MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 1000,
+                  height: 700,
+                  child: EditorCanvas(
+                    imagePath: path,
+                    annotations: const [],
+                    activeTool: CanvasTool.ocr,
+                    activeColor: const Color(0xFF000000),
+                    strokeWidth: 4,
+                    fontSize: 16,
+                    isFilled: false,
+                    stepCounter: 1,
+                    onAnnotationAdded: (_) {},
+                    onStepCounterIncremented: (_) {},
+                    onExtractText: extracted.add,
+                    repaintBoundaryKey: key,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await settleBaseImage(tester, expected: const Size(655, 130));
+      });
+      await tester.pumpAndSettle();
+
+      final rbBox = key.currentContext!.findRenderObject() as RenderBox;
+      final rawImgBox = tester.renderObject<RenderBox>(find.byType(RawImage));
+
+      // RawImage must fill the canvas box so BoxFit.contain matches CanvasProjection.
+      expect(rawImgBox.size, rbBox.size);
+
+      // Drag across the visible left edge of the contained image.
+      final proj = CanvasProjection(
+        imageSize: const Size(655, 130),
+        canvasSize: rbBox.size,
+      );
+      final from = rbBox.localToGlobal(
+        Offset(proj.imageRect.left + 10, proj.imageRect.top + 20),
+      );
+      final to = rbBox.localToGlobal(
+        Offset(proj.imageRect.left + 210, proj.imageRect.top + 120),
+      );
+      final drag = await tester.startGesture(
+        from,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      await drag.moveTo(to);
+      await tester.pump(const Duration(milliseconds: 16));
+      await drag.up();
+      await tester.pumpAndSettle();
+
+      expect(extracted, hasLength(1));
+      final region = extracted.single!;
+      expect(region.left, closeTo(10 * proj.scale, 1.0));
+      expect(region.top, closeTo(20 * proj.scale, 1.0));
+      expect(region.width, closeTo(200 * proj.scale, 1.0));
+      expect(region.height, closeTo(100 * proj.scale, 1.0));
+    },
+  );
 
   // ---------------------------------------------------------------------------
   // MainScreen wiring, as source-level invariants.
@@ -424,6 +532,12 @@ void main() {
             '_bumpImageRevision; every other site goes through it',
       );
       expect(source, contains('onImageBytesChanged: () {'));
+    });
+
+    // Gene - Dec, 7, 2026: verify _handleExtractText auto-copies non-empty extracted text to clipboard as advertised in StylePicker
+    test('non-empty extracted text is copied to clipboard automatically', () {
+      final body = _bodyOf(source, 'Future<void> _handleExtractText(');
+      expect(body, contains('ClipboardService.copyText(result.plainText)'));
     });
   });
 }

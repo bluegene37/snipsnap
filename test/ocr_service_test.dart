@@ -209,4 +209,16 @@ void main() {
       expect(word.boundsPx.top, 51);
     },
   );
+
+  // Gene - Dec, 7, 2026: make sure a transient or initial unavailable result is not pinned for the whole session
+  test('re-probes availability after an unavailable response', () async {
+    engine.availabilityResult = const OcrAvailability.unavailable('no pack');
+    expect((await service.availability()).available, isFalse);
+
+    engine.availabilityResult = const OcrAvailability(
+      available: true,
+      languages: ['en-US'],
+    );
+    expect((await service.availability()).available, isTrue);
+  });
 }

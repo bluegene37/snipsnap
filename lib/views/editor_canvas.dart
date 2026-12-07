@@ -4458,10 +4458,18 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                           //     filterQuality: FilterQuality.medium,
                           //   ),
                           // ),
-                          RawImage(
-                            image: _baseImage,
-                            fit: BoxFit.contain,
-                            filterQuality: FilterQuality.medium,
+                          // Gene - Dec, 7, 2026: expand RawImage to canvas bounds so small captures scale with BoxFit.contain and match CanvasProjection
+                          // RawImage(
+                          //   image: _baseImage,
+                          //   fit: BoxFit.contain,
+                          //   filterQuality: FilterQuality.medium,
+                          // ),
+                          SizedBox.expand(
+                            child: RawImage(
+                              image: _baseImage,
+                              fit: BoxFit.contain,
+                              filterQuality: FilterQuality.medium,
+                            ),
                           ),
 
                           // Annotations + live preview + selection chrome.

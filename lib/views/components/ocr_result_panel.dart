@@ -22,7 +22,17 @@ class OcrResultPanel extends StatelessWidget {
   final String? unavailableReason;
   final VoidCallback onClose;
   final ValueChanged<String> onInsertAsText;
+  // Gene - Dec, 7, 2026: optional callback so callers can show feedback when Copy is clicked
+  final VoidCallback? onCopied;
 
+  // const OcrResultPanel({
+  //   super.key,
+  //   required this.result,
+  //   required this.onClose,
+  //   required this.onInsertAsText,
+  //   this.isLoading = false,
+  //   this.unavailableReason,
+  // });
   const OcrResultPanel({
     super.key,
     required this.result,
@@ -30,6 +40,7 @@ class OcrResultPanel extends StatelessWidget {
     required this.onInsertAsText,
     this.isLoading = false,
     this.unavailableReason,
+    this.onCopied,
   });
 
   bool get _hasText =>
@@ -90,8 +101,13 @@ class OcrResultPanel extends StatelessWidget {
                     style: TextButton.styleFrom(foregroundColor: t.ink),
                     icon: const Icon(Icons.copy_rounded, size: 16),
                     label: const Text('Copy'),
-                    onPressed: () =>
-                        ClipboardService.copyText(result.plainText),
+                    // Gene - Dec, 7, 2026: notify parent after copying so the UI can show confirmation
+                    // onPressed: () =>
+                    //     ClipboardService.copyText(result.plainText),
+                    onPressed: () {
+                      ClipboardService.copyText(result.plainText);
+                      onCopied?.call();
+                    },
                   ),
                   const SizedBox(width: 8),
                   TextButton.icon(
