@@ -291,6 +291,9 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   final CaptureService _captureService = CaptureService();
   final GlobalKey _repaintKey = GlobalKey();
+  // Gene - Dec, 8, 2026: key for EditorCanvasState so Copy can export an active marquee region
+  final GlobalKey<EditorCanvasState> _editorCanvasKey =
+      GlobalKey<EditorCanvasState>();
 
   // App State
   final List<CaptureItem> _captures = [];
@@ -301,6 +304,8 @@ class _MainScreenState extends State<MainScreen> {
   /// Size of the bitmap the editor canvas has decoded, and the file it came
   /// from. The single source of truth for [_activeProjection] — see there.
   ({String path, Size size})? _decodedImage;
+  // Gene - Dec, 8, 2026: serialize async base-canvas expansions triggered after patch inserts/moves
+  Future<void>? _pendingCanvasExpansion;
   final List<CanvasSnapshot> _undoStack = [];
   final List<CanvasSnapshot> _redoStack = [];
   static const int _maxUndoSteps = 80;
@@ -1908,6 +1913,8 @@ class _MainScreenState extends State<MainScreen> {
         .copyWith(id: const Uuid().v4());
     _onAnnotationAdded(clone);
     setState(() => _selectedAnnotationId = clone.id);
+    // Gene - Dec, 8, 2026: expand canvas if duplicating an image patch pushes it past the edge
+    unawaited(_scheduleCanvasExpansionForPatches(attachToLatestUndo: true));
   }
 
   /// Moves the selected annotation to the top or the bottom of the paint order.
@@ -1938,6 +1945,8 @@ class _MainScreenState extends State<MainScreen> {
       _annotations = List.from(updatedList);
     });
     _syncCurrentCaptureAnnotations();
+    // Gene - Dec, 8, 2026: expand canvas if a moved or nudged image patch crosses the canvas border
+    unawaited(_scheduleCanvasExpansionForPatches(attachToLatestUndo: true));
   }
 
   /// Live update during drag/resize/rotate – no undo push (undo is pushed once
@@ -1947,6 +1956,8 @@ class _MainScreenState extends State<MainScreen> {
       _annotations = List.from(updatedList);
     });
     _syncCurrentCaptureAnnotations(debounce: true);
+    // Gene - Dec, 8, 2026: expand canvas if dragging, resizing, or dropping a patch crosses the canvas border
+    unawaited(_scheduleCanvasExpansionForPatches(attachToLatestUndo: true));
   }
 
   Future<void> _applyHistorySnapshot(
@@ -2716,6 +2727,13 @@ class _MainScreenState extends State<MainScreen> {
     }
     final targetCaptureId = _activeCapture!.id;
     try {
+      // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check before picking an image to insert
+      // Old implementation:
+      // final result = await FilePicker.pickFile(
+      //   type: FileType.image,
+      //   dialogTitle: 'Insert Image onto Canvas',
+      // );
+      await StorageService.ensureFilePickerReady();
       final result = await FilePicker.pickFile(
         type: FileType.image,
         dialogTitle: 'Insert Image onto Canvas',
@@ -2784,6 +2802,11 @@ class _MainScreenState extends State<MainScreen> {
   }) async {
     if (!_canInsertImageOnActiveCanvas) return;
     if (_blockedByPendingConversion('insert image')) return;
+    // Gene - Dec, 8, 2026: wait for any in-flight canvas expansion before reading base dimensions
+    if (_pendingCanvasExpansion != null) {
+      await _pendingCanvasExpansion;
+    }
+    if (!mounted || !_canInsertImageOnActiveCanvas) return;
 
     final capture = _activeCapture!;
     final targetId = expectedCaptureId ?? capture.id;
@@ -2816,20 +2839,216 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
 
+    // Gene - Dec, 8, 2026: paste at native size and auto-expand the base canvas if the new image overflows
+    // Old implementation:
+    // final patch = CanvasImageInsert.buildPatchAnnotation(
+    //   id: const Uuid().v4(),
+    //   imageBytes: prepared.bytes,
+    //   baseSize: baseSize,
+    //   overlaySize: prepared.size,
+    //   existingAnnotations: _annotations,
+    // );
+    //
+    // _onAnnotationAdded(patch);
+    // setState(() {
+    //   _activeTool = CanvasTool.select;
+    //   _selectedAnnotationId = patch.id;
+    // });
+    // _showToast(successMessage);
     final patch = CanvasImageInsert.buildPatchAnnotation(
       id: const Uuid().v4(),
       imageBytes: prepared.bytes,
       baseSize: baseSize,
       overlaySize: prepared.size,
       existingAnnotations: _annotations,
+      preserveNativeSize: true,
     );
 
-    _onAnnotationAdded(patch);
+    final expansion = CanvasImageInsert.computeRequiredExpansion(
+      baseSize: baseSize,
+      annotations: [..._annotations, patch],
+    );
+
+    if (expansion == null) {
+      _onAnnotationAdded(patch);
+      setState(() {
+        _activeTool = CanvasTool.select;
+        _selectedAnnotationId = patch.id;
+      });
+      _showToast(successMessage);
+      return;
+    }
+
+    final originalBytes = await File(capture.filePath).readAsBytes();
+    final expandedBytes = await RenderService.expandBaseImagePng(
+      imageBytes: originalBytes,
+      targetLeft: expansion.targetLeft,
+      targetTop: expansion.targetTop,
+      width: expansion.width,
+      height: expansion.height,
+    );
+    if (!mounted || _activeCapture?.id != targetId) return;
+
+    if (expandedBytes == null) {
+      _onAnnotationAdded(patch);
+      setState(() {
+        _activeTool = CanvasTool.select;
+        _selectedAnnotationId = patch.id;
+      });
+      _showToast(successMessage);
+      return;
+    }
+
+    await _pushUndoState(imageBytes: originalBytes);
+    await _replaceActiveImageBytes(expandedBytes, targetPath: capture.filePath);
+    if (!mounted || _activeCapture?.id != targetId) return;
+
+    final shift = expansion.shift;
+    final shiftedPatch = shift == Offset.zero ? patch : patch.translated(shift);
+    final nextAnnotations = <Annotation>[
+      for (final a in _annotations)
+        shift == Offset.zero ? a : a.translated(shift),
+      shiftedPatch,
+    ];
+
     setState(() {
+      _bumpImageRevision();
+      _decodedImage = (
+        path: capture.filePath,
+        size: Size(expansion.width.toDouble(), expansion.height.toDouble()),
+      );
+      _annotations = nextAnnotations;
+      _activeCapture = capture.copyWith(
+        width: expansion.width,
+        height: expansion.height,
+      );
       _activeTool = CanvasTool.select;
-      _selectedAnnotationId = patch.id;
+      _selectedAnnotationId = shiftedPatch.id;
     });
+    _syncCurrentCaptureAnnotations();
     _showToast(successMessage);
+  }
+
+  // Gene - Dec, 8, 2026: serialize and apply base-canvas expansion when an image patch is moved/resized past bounds
+  Future<void> _scheduleCanvasExpansionForPatches({
+    required bool attachToLatestUndo,
+  }) {
+    final prev = _pendingCanvasExpansion;
+    late final Future<void> run;
+    run = (() async {
+      if (prev != null) {
+        try {
+          await prev;
+        } catch (_) {}
+      }
+      await _expandCanvasIfNeededForPatches(
+        attachToLatestUndo: attachToLatestUndo,
+      );
+    })();
+    _pendingCanvasExpansion = run.whenComplete(() {
+      if (identical(_pendingCanvasExpansion, run)) {
+        _pendingCanvasExpansion = null;
+      }
+    });
+    return _pendingCanvasExpansion!;
+  }
+
+  Future<void> _expandCanvasIfNeededForPatches({
+    required bool attachToLatestUndo,
+  }) async {
+    final capture = _activeCapture;
+    if (capture == null ||
+        capture.isVideo ||
+        capture.annotationsNeedConversion ||
+        !File(capture.filePath).existsSync()) {
+      return;
+    }
+
+    Size? baseSize;
+    final decoded = _decodedImage;
+    if (decoded != null &&
+        decoded.path == capture.filePath &&
+        !decoded.size.isEmpty) {
+      baseSize = decoded.size;
+    } else if (capture.width > 0 && capture.height > 0) {
+      baseSize = Size(capture.width.toDouble(), capture.height.toDouble());
+    } else {
+      final dims = await ImageHeaderParser.readDimensions(capture.filePath);
+      if (dims != null && dims.width > 0 && dims.height > 0) {
+        baseSize = Size(dims.width.toDouble(), dims.height.toDouble());
+      }
+    }
+
+    if (!mounted || _activeCapture?.id != capture.id) return;
+    if (baseSize == null || baseSize.isEmpty) return;
+
+    var expansion = CanvasImageInsert.computeRequiredExpansion(
+      baseSize: baseSize,
+      annotations: _annotations,
+    );
+    if (expansion == null) return;
+
+    final originalBytes = await File(capture.filePath).readAsBytes();
+    var expandedBytes = await RenderService.expandBaseImagePng(
+      imageBytes: originalBytes,
+      targetLeft: expansion.targetLeft,
+      targetTop: expansion.targetTop,
+      width: expansion.width,
+      height: expansion.height,
+    );
+    if (!mounted || _activeCapture?.id != capture.id) return;
+
+    final latestExpansion = CanvasImageInsert.computeRequiredExpansion(
+      baseSize: baseSize,
+      annotations: _annotations,
+    );
+    if (latestExpansion == null) return;
+    if (latestExpansion != expansion) {
+      expansion = latestExpansion;
+      expandedBytes = await RenderService.expandBaseImagePng(
+        imageBytes: originalBytes,
+        targetLeft: expansion.targetLeft,
+        targetTop: expansion.targetTop,
+        width: expansion.width,
+        height: expansion.height,
+      );
+      if (!mounted || _activeCapture?.id != capture.id) return;
+    }
+    if (expandedBytes == null) return;
+
+    if (attachToLatestUndo &&
+        _undoStack.isNotEmpty &&
+        _undoStack.last.imageBytes == null) {
+      _undoStack[_undoStack.length - 1] = CanvasSnapshot(
+        imageBytes: originalBytes,
+        annotations: _undoStack.last.annotations,
+      );
+      _trimUndoStack();
+    } else {
+      await _pushUndoState(imageBytes: originalBytes);
+    }
+
+    await _replaceActiveImageBytes(expandedBytes, targetPath: capture.filePath);
+    if (!mounted || _activeCapture?.id != capture.id) return;
+
+    final shift = expansion.shift;
+    final shiftedAnnotations = shift == Offset.zero
+        ? List<Annotation>.of(_annotations)
+        : _annotations.map((a) => a.translated(shift)).toList();
+    final currentCapture = _activeCapture!;
+    setState(() {
+      _bumpImageRevision();
+      _decodedImage = (
+        path: capture.filePath,
+        size: Size(expansion!.width.toDouble(), expansion.height.toDouble()),
+      );
+      _annotations = shiftedAnnotations;
+      _activeCapture = currentCapture.copyWith(
+        width: expansion.width,
+        height: expansion.height,
+      );
+    });
+    _syncCurrentCaptureAnnotations();
   }
 
   Future<void> _handleGrabVideoFrame(int timestampMs) async {
@@ -3163,6 +3382,14 @@ class _MainScreenState extends State<MainScreen> {
           .replaceAll(RegExp(r'[^\w\s\-]'), '_')
           .trim();
       final bytes = await File(gifPath).readAsBytes();
+      // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check before saving GIF
+      // Old implementation:
+      // final savedUri = await FilePicker.saveFile(
+      //   dialogTitle: 'Export Animated GIF',
+      //   fileName: '${sanitized.isEmpty ? 'recording' : sanitized}.gif',
+      //   bytes: bytes,
+      // );
+      await StorageService.ensureFilePickerReady();
       final savedUri = await FilePicker.saveFile(
         dialogTitle: 'Export Animated GIF',
         fileName: '${sanitized.isEmpty ? 'recording' : sanitized}.gif',
@@ -3185,6 +3412,14 @@ class _MainScreenState extends State<MainScreen> {
           .replaceAll(RegExp(r'[^\w\s\-]'), '_')
           .trim();
       final videoBytes = await File(capture.filePath).readAsBytes();
+      // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check before saving video
+      // Old implementation:
+      // final savedUri = await FilePicker.saveFile(
+      //   dialogTitle: 'Save Video Recording As',
+      //   fileName: '${sanitized.isEmpty ? 'recording' : sanitized}.mp4',
+      //   bytes: videoBytes,
+      // );
+      await StorageService.ensureFilePickerReady();
       final savedUri = await FilePicker.saveFile(
         dialogTitle: 'Save Video Recording As',
         fileName: '${sanitized.isEmpty ? 'recording' : sanitized}.mp4',
@@ -3571,6 +3806,13 @@ class _MainScreenState extends State<MainScreen> {
 
   Future<void> _handleImportImage() async {
     try {
+      // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check before opening image picker
+      // Old implementation:
+      // final result = await FilePicker.pickFile(
+      //   type: FileType.image,
+      //   dialogTitle: 'Select Image File',
+      // );
+      await StorageService.ensureFilePickerReady();
       final result = await FilePicker.pickFile(
         type: FileType.image,
         dialogTitle: 'Select Image File',
@@ -3750,6 +3992,10 @@ class _MainScreenState extends State<MainScreen> {
   /// Renders the active capture with its annotations burned in, at the source
   /// image's native resolution and with no editor chrome.
   Future<Uint8List?> _renderAnnotatedBytes() async {
+    // Gene - Dec, 8, 2026: finish any pending patch expansion before exporting or copying
+    if (_pendingCanvasExpansion != null) {
+      await _pendingCanvasExpansion;
+    }
     final capture = _activeCapture;
     if (capture == null) return null;
     // Covers copy-to-clipboard and Save As, and is the second line of defence
@@ -3816,6 +4062,15 @@ class _MainScreenState extends State<MainScreen> {
             : 'Failed to copy video file',
       );
       return;
+    }
+
+    // Gene - Dec, 8, 2026: copy active marquee region before falling back to full canvas copy
+    if (await (_editorCanvasKey.currentState?.copyActiveSelectionToClipboard() ??
+        Future<bool>.value(false))) {
+      return;
+    }
+    if (_pendingCanvasExpansion != null) {
+      await _pendingCanvasExpansion;
     }
 
     // Fast path: when there are no annotations, copy directly from the existing PNG file without re-rendering or temp file I/O.
@@ -4012,11 +4267,23 @@ class _MainScreenState extends State<MainScreen> {
       await _pushUndoState(captureImage: true);
       await _replaceActiveImageBytes(bytes, targetPath: capture.filePath);
 
+      // Gene - Dec, 8, 2026: keep stored capture dimensions aligned after flatten in case overhanging patches grew the output
+      final dims = await ImageHeaderParser.readDimensions(capture.filePath);
       if (!mounted || _activeCapture?.id != capture.id) return;
       setState(() {
         _bumpImageRevision();
         _annotations = [];
         _stepCounter = 1;
+        if (dims != null && dims.width > 0 && dims.height > 0) {
+          _decodedImage = (
+            path: capture.filePath,
+            size: Size(dims.width.toDouble(), dims.height.toDouble()),
+          );
+          _activeCapture = capture.copyWith(
+            width: dims.width,
+            height: dims.height,
+          );
+        }
       });
       _syncCurrentCaptureAnnotations();
 
@@ -4331,6 +4598,8 @@ class _MainScreenState extends State<MainScreen> {
   // Gene - Nov, 08, 2026: Extracted _buildEditorCanvas so EditorCanvas arguments stay on single lines and main build() stays readable.
   Widget _buildEditorCanvas() {
     return EditorCanvas(
+      // Gene - Dec, 8, 2026: attach key and message callback for non-destructive marquee copy
+      key: _editorCanvasKey,
       imagePath: _activeCapture?.filePath,
       annotations: _annotations,
       activeTool: _activeTool,
@@ -4416,6 +4685,8 @@ class _MainScreenState extends State<MainScreen> {
         'Could not apply that edit: the image has not '
         'loaded. Try reselecting this capture.',
       ),
+      // Gene - Dec, 8, 2026: surface region copy/cut feedback in main toast banner
+      onShowMessage: _showToast,
       repaintBoundaryKey: _repaintKey,
       zoomScale: _zoomScale,
       onZoomScaleChanged: (val) => setState(() => _zoomScale = val),

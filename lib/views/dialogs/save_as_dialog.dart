@@ -1,6 +1,8 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+// Gene - Dec, 8, 2026: import StorageService to disable file_picker sandbox entitlement checks
+import '../../services/storage_service.dart';
 import '../../utils/constants.dart';
 import '../../utils/snip_theme.dart';
 
@@ -139,6 +141,12 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
     //   debugPrint('SnipSnap pick custom folder error: $e');
     // }
     try {
+      // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check before picking a custom folder
+      // Old implementation:
+      // final selectedUri = await FilePicker.pickDirectory(
+      //   dialogTitle: 'Select Target Save Folder',
+      // );
+      await StorageService.ensureFilePickerReady();
       final selectedUri = await FilePicker.pickDirectory(
         dialogTitle: 'Select Target Save Folder',
       );

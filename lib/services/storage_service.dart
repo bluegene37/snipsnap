@@ -24,6 +24,24 @@ Uint8List _transcodeToJpg(({Uint8List bytes, int quality}) req) {
 }
 
 class StorageService {
+  static bool _filePickerEntitlementsSkipped = false;
+
+  @visibleForTesting
+  static void resetFilePickerReadyForTest() {
+    _filePickerEntitlementsSkipped = false;
+  }
+
+  // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check in file_picker 13.4+ since SnipSnap runs unsandboxed
+  static Future<void> ensureFilePickerReady() async {
+    if (_filePickerEntitlementsSkipped) return;
+    try {
+      await FilePicker.skipEntitlementsChecks();
+      _filePickerEntitlementsSkipped = true;
+    } catch (_) {
+      // Ignore missing channel in headless widget tests.
+    }
+  }
+
   // Gene - Nov, 24, 2026: Optional test override hook for FilePicker.saveFile.
   @visibleForTesting
   static Future<Uri?> Function({
@@ -189,17 +207,34 @@ class StorageService {
       //   bytes: Uint8List.fromList(bytesToSave),
       // );
       final rawBytes = Uint8List.fromList(bytesToSave);
-      final savedUri = debugSaveFileOverride != null
-          ? await debugSaveFileOverride!(
-              dialogTitle: 'Save Screenshot As',
-              fileName: targetFileName,
-              bytes: rawBytes,
-            )
-          : await FilePicker.saveFile(
-              dialogTitle: 'Save Screenshot As',
-              fileName: targetFileName,
-              bytes: rawBytes,
-            );
+      // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check before opening save dialog
+      // Old implementation:
+      // final savedUri = debugSaveFileOverride != null
+      //     ? await debugSaveFileOverride!(
+      //         dialogTitle: 'Save Screenshot As',
+      //         fileName: targetFileName,
+      //         bytes: rawBytes,
+      //       )
+      //     : await FilePicker.saveFile(
+      //         dialogTitle: 'Save Screenshot As',
+      //         fileName: targetFileName,
+      //         bytes: rawBytes,
+      //       );
+      final Uri? savedUri;
+      if (debugSaveFileOverride != null) {
+        savedUri = await debugSaveFileOverride!(
+          dialogTitle: 'Save Screenshot As',
+          fileName: targetFileName,
+          bytes: rawBytes,
+        );
+      } else {
+        await ensureFilePickerReady();
+        savedUri = await FilePicker.saveFile(
+          dialogTitle: 'Save Screenshot As',
+          fileName: targetFileName,
+          bytes: rawBytes,
+        );
+      }
 
       if (savedUri != null) {
         final finalPath = savedUri.toFilePath();
@@ -227,6 +262,12 @@ class StorageService {
       //   debugPrint('SnipSnap getDirectoryPath fallback error: $e2');
       // }
       try {
+        // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check before opening fallback folder picker
+        // Old implementation:
+        // final dirUri = await FilePicker.pickDirectory(
+        //   dialogTitle: 'Select Folder to Save Screenshot',
+        // );
+        await ensureFilePickerReady();
         final dirUri = await FilePicker.pickDirectory(
           dialogTitle: 'Select Folder to Save Screenshot',
         );

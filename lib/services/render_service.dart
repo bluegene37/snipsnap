@@ -3,11 +3,30 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+// Gene - Dec, 8, 2026: import image/canvas insert/image operations for base canvas expansion and CPU fallback
+import 'package:image/image.dart' as img;
 
 import '../models/annotation.dart';
+import '../utils/canvas_image_insert.dart';
 import '../utils/canvas_projection.dart';
 import '../utils/constants.dart';
+import '../utils/image_operations.dart';
 import '../views/components/annotation_renderer.dart';
+
+Uint8List? _expandBaseImageCpu(
+  ({Uint8List bytes, int targetLeft, int targetTop, int width, int height}) req,
+) {
+  final decoded = img.decodeImage(req.bytes);
+  if (decoded == null) return null;
+  final expanded = ImageOperations.expandOrCropCanvas(
+    sourceImage: decoded,
+    targetLeft: req.targetLeft,
+    targetTop: req.targetTop,
+    targetWidth: req.width,
+    targetHeight: req.height,
+  );
+  return Uint8List.fromList(img.encodePng(expanded, level: 1));
+}
 
 /// Flattens a capture plus its vector annotations into a PNG at the source
 /// image's **native** resolution.
@@ -145,9 +164,34 @@ class RenderService {
         return await File(imagePath).readAsBytes();
       }
 
+      // Gene - Dec, 8, 2026: expand export output bounds when an image patch extends outside the base image
+      // Old implementation:
+      // final pad = framingPadding;
+      // final outWidth = (baseImage.width + pad * 2).round();
+      // final outHeight = (baseImage.height + pad * 2).round();
+      // final outRect = Rect.fromLTWH(
+      //   0,
+      //   0,
+      //   outWidth.toDouble(),
+      //   outHeight.toDouble(),
+      // );
+      // final innerImageRect = Rect.fromLTWH(
+      //   pad,
+      //   pad,
+      //   imageSize.width,
+      //   imageSize.height,
+      // );
+      final expansion = CanvasImageInsert.computeRequiredExpansion(
+        baseSize: imageSize,
+        annotations: annotations,
+      );
+      final effWidth = expansion?.width ?? baseImage.width;
+      final effHeight = expansion?.height ?? baseImage.height;
+      final baseShift = expansion?.shift ?? Offset.zero;
+
       final pad = framingPadding;
-      final outWidth = (baseImage.width + pad * 2).round();
-      final outHeight = (baseImage.height + pad * 2).round();
+      final outWidth = (effWidth + pad * 2).round();
+      final outHeight = (effHeight + pad * 2).round();
       final outRect = Rect.fromLTWH(
         0,
         0,
@@ -157,8 +201,8 @@ class RenderService {
       final innerImageRect = Rect.fromLTWH(
         pad,
         pad,
-        imageSize.width,
-        imageSize.height,
+        effWidth.toDouble(),
+        effHeight.toDouble(),
       );
 
       final recorder = ui.PictureRecorder();
@@ -196,25 +240,57 @@ class RenderService {
       }
       canvas.translate(pad, pad);
 
+      // Gene - Dec, 8, 2026: shift base image and clip rect to match expanded bounds when patches overhang
+      // Old implementation:
+      // canvas.drawImage(
+      //   baseImage,
+      //   Offset.zero,
+      //   Paint()..filterQuality = FilterQuality.high,
+      // );
+      //
+      // // Switch into canvas (viewport) coordinates so annotation geometry can be
+      // // replayed verbatim through the shared renderer. The stored annotations
+      // // are in image pixels, so they are mapped down into that space first —
+      // // the exact inverse of the transform applied to the canvas, which is what
+      // // makes the export identical to what the editor draws.
+      // //
+      // // Guaranteed non-empty here whenever there is anything to map: the check
+      // // above already threw. A framing-only export can still reach this point
+      // // with an empty rect, hence the guard on the annotation list.
+      // // Decoded before recording starts, and disposed below: these are native
+      // // image handles (AGENTS.md §2.1), and the renderer skips any patch it has
+      // // no bitmap for — which here would mean silently dropping a moved region
+      // // out of the saved file.
+      // final patchImages = annotations.isEmpty
+      //     ? const <String, ui.Image>{}
+      //     : await decodePatchImages(annotations);
+      //
+      // if (annotations.isNotEmpty) {
+      //   final projection = CanvasProjection(
+      //     imageSize: imageSize,
+      //     canvasSize: canvasSize,
+      //   );
+      //   final scale = projection.scale;
+      //   canvas.save();
+      //   canvas.scale(scale);
+      //   canvas.translate(-imageRect.left, -imageRect.top);
+      //   canvas.clipRect(imageRect);
+      //   AnnotationRenderer.paintAll(
+      //     canvas,
+      //     annotations.map((a) => a.mappedToCanvasSpace(projection)).toList(),
+      //     baseImage: baseImage,
+      //     imageRect: imageRect,
+      //     pixelScale: scale,
+      //     patchImages: patchImages,
+      //   );
+      //   canvas.restore();
+      // }
       canvas.drawImage(
         baseImage,
-        Offset.zero,
+        baseShift,
         Paint()..filterQuality = FilterQuality.high,
       );
 
-      // Switch into canvas (viewport) coordinates so annotation geometry can be
-      // replayed verbatim through the shared renderer. The stored annotations
-      // are in image pixels, so they are mapped down into that space first —
-      // the exact inverse of the transform applied to the canvas, which is what
-      // makes the export identical to what the editor draws.
-      //
-      // Guaranteed non-empty here whenever there is anything to map: the check
-      // above already threw. A framing-only export can still reach this point
-      // with an empty rect, hence the guard on the annotation list.
-      // Decoded before recording starts, and disposed below: these are native
-      // image handles (AGENTS.md §2.1), and the renderer skips any patch it has
-      // no bitmap for — which here would mean silently dropping a moved region
-      // out of the saved file.
       final patchImages = annotations.isEmpty
           ? const <String, ui.Image>{}
           : await decodePatchImages(annotations);
@@ -226,9 +302,22 @@ class RenderService {
         );
         final scale = projection.scale;
         canvas.save();
+        if (baseShift != Offset.zero) {
+          canvas.translate(baseShift.dx, baseShift.dy);
+        }
         canvas.scale(scale);
         canvas.translate(-imageRect.left, -imageRect.top);
-        canvas.clipRect(imageRect);
+        final clipInCanvas = expansion == null
+            ? imageRect
+            : projection.toCanvasRect(
+                Rect.fromLTWH(
+                  -baseShift.dx,
+                  -baseShift.dy,
+                  effWidth.toDouble(),
+                  effHeight.toDouble(),
+                ),
+              );
+        canvas.clipRect(clipInCanvas);
         AnnotationRenderer.paintAll(
           canvas,
           annotations.map((a) => a.mappedToCanvasSpace(projection)).toList(),
@@ -390,6 +479,67 @@ class RenderService {
       return null;
     } finally {
       baseImage.dispose();
+    }
+  }
+
+  // Gene - Dec, 8, 2026: expand base image canvas onto transparent background while keeping annotations editable
+  static Future<Uint8List?> expandBaseImagePng({
+    required Uint8List imageBytes,
+    required int targetLeft,
+    required int targetTop,
+    required int width,
+    required int height,
+  }) async {
+    final outW = width.clamp(1, 16384);
+    final outH = height.clamp(1, 16384);
+
+    final baseImage = await decodeImageBytes(imageBytes);
+    if (baseImage != null) {
+      try {
+        final outRect = Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble());
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder, outRect);
+        canvas.drawImage(
+          baseImage,
+          Offset(-targetLeft.toDouble(), -targetTop.toDouble()),
+          Paint()..filterQuality = FilterQuality.high,
+        );
+        final picture = recorder.endRecording();
+        final ui.Image rendered;
+        try {
+          rendered = await picture.toImage(outW, outH);
+        } finally {
+          picture.dispose();
+        }
+        try {
+          final byteData = await rendered.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          final pngBytes = byteData?.buffer.asUint8List();
+          if (pngBytes != null && pngBytes.isNotEmpty) {
+            return pngBytes;
+          }
+        } finally {
+          rendered.dispose();
+        }
+      } catch (e) {
+        debugPrint('SnipSnap GPU expand base error: $e');
+      } finally {
+        baseImage.dispose();
+      }
+    }
+
+    try {
+      return await compute(_expandBaseImageCpu, (
+        bytes: imageBytes,
+        targetLeft: targetLeft,
+        targetTop: targetTop,
+        width: outW,
+        height: outH,
+      ));
+    } catch (e) {
+      debugPrint('SnipSnap CPU expand base error: $e');
+      return null;
     }
   }
 }

@@ -290,6 +290,8 @@ class EditorCanvas extends StatefulWidget {
   /// so the parent surfaces this. Throttled inside the canvas: a single drag
   /// emits hundreds of live updates and must not become hundreds of toasts.
   final VoidCallback? onEditUnplaceable;
+  // Gene - Dec, 8, 2026: optional toast callback for canvas region copy/cut feedback
+  final ValueChanged<String>? onShowMessage;
   final GlobalKey repaintBoundaryKey;
   final double opacity;
   final Color? textBackgroundColor;
@@ -356,6 +358,8 @@ class EditorCanvas extends StatefulWidget {
     this.onBeforeCanvasFill,
     this.onImageBytesChanged,
     this.onEditUnplaceable,
+    // Gene - Dec, 8, 2026: optional toast callback for canvas region copy/cut feedback
+    this.onShowMessage,
     required this.repaintBoundaryKey,
     this.opacity = 1.0,
     this.zoomScale = 1.0,
@@ -380,8 +384,12 @@ class EditorCanvas extends StatefulWidget {
     this.onQuickPasteClipboard,
   });
 
+  // Gene - Dec, 8, 2026: expose EditorCanvasState so MainScreen can trigger non-destructive marquee copy
+  // Old implementation:
+  // @override
+  // State<EditorCanvas> createState() => _EditorCanvasState();
   @override
-  State<EditorCanvas> createState() => _EditorCanvasState();
+  State<EditorCanvas> createState() => EditorCanvasState();
 }
 
 enum _AnnHandle {
@@ -486,7 +494,9 @@ const _tapActsUnderCursorTools = {
   CanvasTool.ocr,
 };
 
-class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
+// Gene - Dec, 8, 2026: made EditorCanvasState public for parent marquee-copy access
+// Old: class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
+class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   final Uuid _uuid = const Uuid();
   final FocusNode _focusNode = FocusNode(debugLabel: 'EditorCanvas');
   bool _fileExists = false;
@@ -3716,34 +3726,173 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     });
   }
 
+  // Gene - Dec, 8, 2026: copy marquee region without cutting a hole in the source image unless cut == true
+  // Old implementation:
+  // Future<void> _copyFloatingSelectionToClipboard({bool cut = false}) async {
+  //   if (_floatingSelectionRect == null) return;
+  //   if (!_hasExtractedSelection) {
+  //     await _extractFloatingSelection();
+  //   }
+  //   if (_cutSelectionImage == null) return;
+  //
+  //   try {
+  //     // Gene - Nov, 08, 2026: Use _encodePngFast and copyImageBytesToClipboard directly.
+  //     // Old implementation:
+  //     // final pngBytes = Uint8List.fromList(
+  //     //   await compute(img.encodePng, _cutSelectionImage!),
+  //     // );
+  //     final pngBytes = await compute(_encodePngFast, _cutSelectionImage!);
+  //     final copiedDirect = await ClipboardService.copyImageBytesToClipboard(
+  //       pngBytes,
+  //     );
+  //     if (!copiedDirect) {
+  //       final tempDir = Directory.systemTemp;
+  //       final tempFile = File(
+  //         '${tempDir.path}/snipsnap_sel_${DateTime.now().millisecondsSinceEpoch}.png',
+  //       );
+  //       await tempFile.writeAsBytes(pngBytes);
+  //       await ClipboardService.copyImageToClipboard(tempFile.path);
+  //     }
+  //
+  //     if (cut) {
+  //       await _deleteFloatingSelection();
+  //     }
+  //   } catch (e) {
+  //     debugPrint('Error copying selection to clipboard: $e');
+  //   }
+  // }
+  bool get hasActiveRegionSelection => _floatingSelectionRect != null;
+
+  Future<bool> copyActiveSelectionToClipboard() async {
+    if (_floatingSelectionRect == null) return false;
+    await _copyFloatingSelectionToClipboard(cut: false);
+    return true;
+  }
+
+  Future<void> _copyPngBytesWithTempFallback(Uint8List pngBytes) async {
+    final copiedDirect = await ClipboardService.copyImageBytesToClipboard(
+      pngBytes,
+    );
+    if (!copiedDirect) {
+      final tempDir = Directory.systemTemp;
+      final tempFile = File(
+        '${tempDir.path}/snipsnap_sel_${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+      await tempFile.writeAsBytes(pngBytes);
+      await ClipboardService.copyImageToClipboard(tempFile.path);
+    }
+  }
+
   Future<void> _copyFloatingSelectionToClipboard({bool cut = false}) async {
-    if (_floatingSelectionRect == null) return;
+    final rect = _floatingSelectionRect;
+    if (rect == null) return;
+
+    if (!cut && !_hasExtractedSelection) {
+      final path = widget.imagePath;
+      if (path == null || !File(path).existsSync()) return;
+      try {
+        final imageRect = _imageRect;
+        final copyRect = imageRect.isEmpty ? rect : rect.intersect(imageRect);
+        if (copyRect.width <= 0 || copyRect.height <= 0) return;
+
+        Uint8List? pngBytes;
+        final canvasSize = _canvasSize;
+        if (!canvasSize.isEmpty) {
+          final gpuCropped = await RenderService.renderCroppedOrExpandedPng(
+            imagePath: path,
+            annotations: widget.annotations,
+            canvasSize: canvasSize,
+            cropRectInCanvas: copyRect,
+          );
+          pngBytes = gpuCropped?.bytes;
+        }
+
+        if (pngBytes == null) {
+          img.Image? decoded = _cachedSourceImage;
+          if (decoded == null) {
+            decoded = await compute(
+              img.decodeImage,
+              await File(path).readAsBytes(),
+            );
+            if (!mounted) return;
+            _cachedSourceImage = decoded;
+          }
+          if (decoded == null || imageRect.isEmpty) return;
+
+          final scaleX = decoded.width / imageRect.width;
+          final scaleY = decoded.height / imageRect.height;
+          final relLeft = (copyRect.left - imageRect.left).clamp(
+            0.0,
+            imageRect.width,
+          );
+          final relTop = (copyRect.top - imageRect.top).clamp(
+            0.0,
+            imageRect.height,
+          );
+          final relRight = (copyRect.right - imageRect.left).clamp(
+            0.0,
+            imageRect.width,
+          );
+          final relBottom = (copyRect.bottom - imageRect.top).clamp(
+            0.0,
+            imageRect.height,
+          );
+
+          final pxX = (relLeft * scaleX).round().clamp(0, decoded.width - 1);
+          final pxY = (relTop * scaleY).round().clamp(0, decoded.height - 1);
+          final pxW = ((relRight - relLeft) * scaleX).round().clamp(
+            1,
+            decoded.width - pxX,
+          );
+          final pxH = ((relBottom - relTop) * scaleY).round().clamp(
+            1,
+            decoded.height - pxY,
+          );
+
+          final cropped = img.copyCrop(
+            decoded,
+            x: pxX,
+            y: pxY,
+            width: pxW,
+            height: pxH,
+          );
+          pngBytes = await compute(_encodePngFast, cropped);
+        }
+
+        // Gene - Dec, 8, 2026: guard against null pngBytes before clipboard write
+        // Old: if (!mounted) return;
+        if (!mounted || pngBytes == null) return;
+        await _copyPngBytesWithTempFallback(pngBytes);
+        if (!mounted) return;
+        setState(() {
+          _floatingSelectionRect = null;
+          _floatingSelectionOriginRect = null;
+        });
+        widget.onShowMessage?.call('Copied selected region to clipboard!');
+      } catch (e) {
+        debugPrint('Error copying selection to clipboard: $e');
+      }
+      return;
+    }
+
     if (!_hasExtractedSelection) {
       await _extractFloatingSelection();
     }
     if (_cutSelectionImage == null) return;
 
     try {
-      // Gene - Nov, 08, 2026: Use _encodePngFast and copyImageBytesToClipboard directly.
-      // Old implementation:
-      // final pngBytes = Uint8List.fromList(
-      //   await compute(img.encodePng, _cutSelectionImage!),
-      // );
       final pngBytes = await compute(_encodePngFast, _cutSelectionImage!);
-      final copiedDirect = await ClipboardService.copyImageBytesToClipboard(
-        pngBytes,
-      );
-      if (!copiedDirect) {
-        final tempDir = Directory.systemTemp;
-        final tempFile = File(
-          '${tempDir.path}/snipsnap_sel_${DateTime.now().millisecondsSinceEpoch}.png',
-        );
-        await tempFile.writeAsBytes(pngBytes);
-        await ClipboardService.copyImageToClipboard(tempFile.path);
-      }
+      await _copyPngBytesWithTempFallback(pngBytes);
 
       if (cut) {
         await _deleteFloatingSelection();
+      }
+      if (mounted) {
+        widget.onShowMessage?.call(
+          cut
+              ? 'Cut selected region to clipboard!'
+              : 'Copied selected region to clipboard!',
+        );
       }
     } catch (e) {
       debugPrint('Error copying selection to clipboard: $e');
@@ -4672,6 +4821,8 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     final hasAnyOverlay =
         _activeCropRect != null ||
         _selectedAnnotationId != null ||
+        // Gene - Dec, 8, 2026: show viewport overlay for marquee region action bar
+        _floatingSelectionRect != null ||
         _inlineTextPos != null ||
         (widget.activeTool == CanvasTool.ocr && _ocrRegion != null) ||
         (widget.activeTool == CanvasTool.colorPicker &&
@@ -4769,6 +4920,21 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
               }
             }
 
+            // Gene - Dec, 8, 2026: project marquee selection bounds for the Copy/Cut/Delete pill
+            Rect? vpFloatingSelectionBounds;
+            if (widget.activeTool == CanvasTool.select &&
+                _floatingSelectionRect != null &&
+                !_isDraggingSelection &&
+                _selectionMarquee == null) {
+              final projected = _canvasRectToViewport(
+                _floatingSelectionRect!,
+                matrix,
+              );
+              if (projected.overlaps(Offset.zero & viewportSize)) {
+                vpFloatingSelectionBounds = projected;
+              }
+            }
+
             return Stack(
               children: [
                 if (widget.activeTool == CanvasTool.ocr &&
@@ -4811,6 +4977,13 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                     t,
                     selectedCanvasAnn,
                     vpSelectedBounds,
+                    viewportSize,
+                  ),
+                // Gene - Dec, 8, 2026: render Copy/Cut/Delete pill below active marquee selection
+                if (vpFloatingSelectionBounds != null)
+                  _buildFloatingSelectionActionBar(
+                    t,
+                    vpFloatingSelectionBounds,
                     viewportSize,
                   ),
                 if (_inlineTextPos != null)
@@ -5486,6 +5659,103 @@ class _EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   //     ),
   //   );
   // }
+  // Gene - Dec, 8, 2026: Copy/Cut/Delete floating action bar for active marquee regions
+  Widget _buildFloatingSelectionActionBar(
+    SnipTheme t,
+    Rect vpBounds,
+    Size viewportSize,
+  ) {
+    Widget actionButton({
+      required Key key,
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback onTap,
+      Color? color,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        waitDuration: const Duration(milliseconds: 450),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: key,
+            borderRadius: BorderRadius.circular(6),
+            hoverColor: t.hoverFill,
+            onTap: onTap,
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: Icon(icon, size: 15, color: color ?? t.ink),
+            ),
+          ),
+        ),
+      );
+    }
+
+    const barHeight = 36.0;
+    const estimatedWidth = 3 * 30.0 + 22.0;
+
+    double top = vpBounds.bottom + 12.0;
+    if (top + barHeight > viewportSize.height - 10.0) {
+      top = vpBounds.top - barHeight - 12.0;
+    }
+    top = top
+        .clamp(8.0, math.max(8.0, viewportSize.height - barHeight - 8.0))
+        .toDouble();
+    final left = (vpBounds.center.dx - estimatedWidth / 2)
+        .clamp(8.0, math.max(8.0, viewportSize.width - estimatedWidth - 8.0))
+        .toDouble();
+
+    return Positioned(
+      left: left,
+      top: top,
+      child: Material(
+        key: const ValueKey('floating-selection-action-bar'),
+        color: t.surfaceRaised,
+        elevation: 6,
+        shadowColor: Colors.black38,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: t.border),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              actionButton(
+                key: const ValueKey('floating-selection-action-copy'),
+                icon: Icons.copy_rounded,
+                tooltip: 'Copy selected region (Cmd/Ctrl+C)',
+                onTap: () => _copyFloatingSelectionToClipboard(cut: false),
+              ),
+              const SizedBox(width: 2),
+              actionButton(
+                key: const ValueKey('floating-selection-action-cut'),
+                icon: Icons.content_cut_rounded,
+                tooltip: 'Cut selected region (Cmd/Ctrl+X)',
+                onTap: () => _copyFloatingSelectionToClipboard(cut: true),
+              ),
+              Container(
+                width: 1,
+                height: 16,
+                margin: const EdgeInsets.symmetric(horizontal: 4),
+                color: t.border,
+              ),
+              actionButton(
+                key: const ValueKey('floating-selection-action-delete'),
+                icon: Icons.delete_outline_rounded,
+                tooltip: 'Delete selected region (Delete / Backspace)',
+                color: t.danger,
+                onTap: _deleteFloatingSelection,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildSelectionActionBar(
     SnipTheme t,
     Annotation selectedAnn,

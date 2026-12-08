@@ -698,6 +698,50 @@ class CapturePlugin: NSObject {
           return
         } catch {}
       }
+      // Gene - Dec, 8, 2026: read copied Finder image files directly before NSImage(pasteboard:) falls back to a file icon
+      // Old implementation:
+      // if let img = NSImage(pasteboard: pb),
+      //    let tiffData = img.tiffRepresentation,
+      //    let rep = NSBitmapImageRep(data: tiffData),
+      //    let pngData = rep.representation(using: .png, properties: [:]) {
+      //   do {
+      //     try pngData.write(to: URL(fileURLWithPath: targetPath), options: .atomic)
+      //     result(targetPath)
+      //     return
+      //   } catch {}
+      // }
+      if let urls = pb.readObjects(
+        forClasses: [NSURL.self],
+        options: [.urlReadingFileURLsOnly: true]
+      ) as? [URL] {
+        let imageExtensions: Set<String> = [
+          "png", "jpg", "jpeg", "webp", "gif", "heic", "bmp", "tiff", "tif"
+        ]
+        for url in urls where url.isFileURL {
+          let ext = url.pathExtension.lowercased()
+          guard imageExtensions.contains(ext),
+                FileManager.default.fileExists(atPath: url.path) else {
+            continue
+          }
+          if ext == "png", let rawData = try? Data(contentsOf: url) {
+            do {
+              try rawData.write(to: URL(fileURLWithPath: targetPath), options: .atomic)
+              result(targetPath)
+              return
+            } catch {}
+          }
+          if let fileImg = NSImage(contentsOf: url),
+             let tiffData = fileImg.tiffRepresentation,
+             let rep = NSBitmapImageRep(data: tiffData),
+             let pngData = rep.representation(using: .png, properties: [:]) {
+            do {
+              try pngData.write(to: URL(fileURLWithPath: targetPath), options: .atomic)
+              result(targetPath)
+              return
+            } catch {}
+          }
+        }
+      }
       if let img = NSImage(pasteboard: pb),
          let tiffData = img.tiffRepresentation,
          let rep = NSBitmapImageRep(data: tiffData),

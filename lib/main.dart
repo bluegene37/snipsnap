@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
 import 'services/crash_log_service.dart';
 import 'services/sandbox_migration.dart';
+// Gene - Dec, 8, 2026: import StorageService to disable file_picker sandbox entitlement checks at launch
+import 'services/storage_service.dart';
 import 'views/main_screen.dart';
 
 /// [MainScreen] is handed to [runApp] directly, and **must stay that way**:
@@ -62,6 +64,8 @@ void main() {
     () async {
       WidgetsFlutterBinding.ensureInitialized();
       CrashLogService.installHandlers();
+      // Gene - Dec, 8, 2026: skip macOS sandbox entitlement check for file_picker on startup
+      await StorageService.ensureFilePickerReady();
       // Before anything touches the database or SharedPreferences: pulls user
       // data out of the old App Sandbox container on the first unsandboxed run.
       await SandboxMigration.runIfNeeded();
