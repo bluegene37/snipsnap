@@ -148,15 +148,26 @@ void main() {
     });
 
     test('the painter is fed the canvas-space view, never the raw list', () {
+      // Gene - Dec, 8, 2026: check build() painters only so image-space RenderService calls don't trigger a false positive
+      // expect(
+      //   source,
+      //   isNot(contains('annotations: widget.annotations')),
+      //   reason:
+      //       '_AnnotationPainter and AnnotationRenderer work in canvas '
+      //       'space; handing them the image-space list paints every annotation '
+      //       'at the wrong place and weight',
+      // );
+      // expect(source, contains('_canvasAnnotationsFor('));
+      final buildBody = _bodyOf(source, 'Widget build(');
       expect(
-        source,
+        buildBody,
         isNot(contains('annotations: widget.annotations')),
         reason:
-            '_AnnotationPainter and AnnotationRenderer work in canvas '
-            'space; handing them the image-space list paints every annotation '
-            'at the wrong place and weight',
+            '_CommittedAnnotationsPainter and AnnotationRenderer work in '
+            'canvas space; handing them the image-space list paints every '
+            'annotation at the wrong place and weight',
       );
-      expect(source, contains('_canvasAnnotationsFor('));
+      expect(buildBody, contains('_canvasAnnotationsFor('));
     });
 
     test('the selection and hit-test reads use the canvas-space view', () {

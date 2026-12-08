@@ -941,7 +941,10 @@ void main() {
         expect(baseCorner.b, greaterThan(190));
 
         // Area past old 120x100 boundary has the blue pasted image pixels.
-        final overhangPixel = decoded.getPixel(decoded.width - 10, decoded.height - 10);
+        final overhangPixel = decoded.getPixel(
+          decoded.width - 10,
+          decoded.height - 10,
+        );
         expect(overhangPixel.b, greaterThan(190));
         expect(overhangPixel.r, lessThan(60));
       },
@@ -962,10 +965,14 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(700, 600));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final tempDir = Directory.systemTemp.createTempSync('snipsnap_marquee_');
+        final tempDir = Directory.systemTemp.createTempSync(
+          'snipsnap_marquee_',
+        );
         addTearDown(() => tempDir.deleteSync(recursive: true));
         final imagePath = '${tempDir.path}/source.png';
-        File(imagePath).writeAsBytesSync(_solidPng(400, 300, r: 210, g: 40, b: 40));
+        File(
+          imagePath,
+        ).writeAsBytesSync(_solidPng(400, 300, r: 210, g: 40, b: 40));
 
         Uint8List? copiedClipboardBytes;
         String? copiedClipboardPath;
@@ -1055,7 +1062,8 @@ void main() {
         });
         await tester.pumpAndSettle();
 
-        final payload = copiedClipboardBytes ??
+        final payload =
+            copiedClipboardBytes ??
             (copiedClipboardPath != null
                 ? File(copiedClipboardPath!).readAsBytesSync()
                 : null);

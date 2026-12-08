@@ -4065,7 +4065,8 @@ class _MainScreenState extends State<MainScreen> {
     }
 
     // Gene - Dec, 8, 2026: copy active marquee region before falling back to full canvas copy
-    if (await (_editorCanvasKey.currentState?.copyActiveSelectionToClipboard() ??
+    if (await (_editorCanvasKey.currentState
+            ?.copyActiveSelectionToClipboard() ??
         Future<bool>.value(false))) {
       return;
     }

@@ -20,6 +20,7 @@ publish_to: 'none'
 # Gene - Dec, 2, 2026: bump version to 1.0.14+13 for macOS DMG, Microsoft Store MSIX, and optional Linux release
 # Gene - Dec, 2, 2026: bump version to 1.0.15+14 for Windows crash fix Microsoft Store release
 # Gene - Dec, 7, 2026: bump version to 1.0.16+15 for OCR fixes and multi-platform release
+# Gene - Dec, 8, 2026: bump version to 1.0.17+16 for macOS file picker fix and expanding canvas paste/copy release
 # version: 1.0.8+7
 # version: 1.0.9+8
 # version: 1.0.10+9
@@ -28,7 +29,8 @@ publish_to: 'none'
 # version: 1.0.13+12
 # version: 1.0.14+13
 # version: 1.0.15+14
-version: 1.0.16+15
+# version: 1.0.16+15
+version: 1.0.17+16
 
 environment:
   sdk: ^3.12.2
@@ -153,6 +155,7 @@ msix_config:
   # Gene - Dec, 2, 2026: bump msix_version to 1.0.14.0 in lockstep with 1.0.14+13
   # Gene - Dec, 2, 2026: bump msix_version to 1.0.15.0 in lockstep with 1.0.15+14
   # Gene - Dec, 7, 2026: bump msix_version to 1.0.16.0 in lockstep with 1.0.16+15
+  # Gene - Dec, 8, 2026: bump msix_version to 1.0.17.0 in lockstep with 1.0.17+16
   # msix_version: 1.0.8.0
   # msix_version: 1.0.9.0
   # msix_version: 1.0.10.0
@@ -161,7 +164,8 @@ msix_config:
   # msix_version: 1.0.13.0
   # msix_version: 1.0.14.0
   # msix_version: 1.0.15.0
-  msix_version: 1.0.16.0
+  # msix_version: 1.0.16.0
+  msix_version: 1.0.17.0
   # Store requires a PNG logo; msix generates every tile/scale asset from it.
   logo_path: assets/icon/app_icon.png
   # runFullTrust (implicit) lets the Win32 runner use global hotkeys, GDI
