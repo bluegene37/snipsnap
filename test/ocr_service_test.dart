@@ -232,7 +232,10 @@ void main() {
   test('does not cache errored whole-image results', () async {
     final path = await _writePng(tempDir, 400, 200);
     engine.returnError = true;
-    final first = await service.recognizeCapture(imagePath: path, cacheKey: 'k');
+    final first = await service.recognizeCapture(
+      imagePath: path,
+      cacheKey: 'k',
+    );
     expect(first.hasError, isTrue);
     expect(engine.recognizeCalls, 1);
 
@@ -246,62 +249,70 @@ void main() {
     expect(engine.recognizeCalls, 2);
   });
 
-  test('routes region OCR directly through ChannelOcrEngine when native crop is enabled', () async {
-    const ocrChannel = MethodChannel('snipsnap/ocr');
-    final calls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(ocrChannel, (MethodCall call) async {
-          calls.add(call);
-          if (call.method == 'availability') {
-            return <Object?, Object?>{
-              'available': true,
-              'languages': <Object?>['en-US'],
-            };
-          }
-          return <Object?, Object?>{
-            'width': 400,
-            'height': 200,
-            'lines': <Object?>[
-              <Object?, Object?>{
-                'text': 'Native crop line',
-                'x': 100.0,
-                'y': 50.0,
-                'w': 90.0,
-                'h': 20.0,
-                'confidence': 0.99,
-                'words': <Object?>[],
-              },
-            ],
-          };
-        });
-    addTearDown(() {
+  test(
+    'routes region OCR directly through ChannelOcrEngine when native crop is enabled',
+    () async {
+      const ocrChannel = MethodChannel('snipsnap/ocr');
+      final calls = <MethodCall>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(ocrChannel, null);
-    });
+          .setMockMethodCallHandler(ocrChannel, (MethodCall call) async {
+            calls.add(call);
+            if (call.method == 'availability') {
+              return <Object?, Object?>{
+                'available': true,
+                'languages': <Object?>['en-US'],
+              };
+            }
+            return <Object?, Object?>{
+              'width': 400,
+              'height': 200,
+              'lines': <Object?>[
+                <Object?, Object?>{
+                  'text': 'Native crop line',
+                  'x': 100.0,
+                  'y': 50.0,
+                  'w': 90.0,
+                  'h': 20.0,
+                  'confidence': 0.99,
+                  'words': <Object?>[],
+                },
+              ],
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(ocrChannel, null);
+      });
 
-    final path = await _writePng(tempDir, 400, 200);
-    final rawBytes = await File(path).readAsBytes();
-    final channelService = OcrService(engine: const ChannelOcrEngine())
-      ..debugUseNativeRegionCropOverride = true;
+      final path = await _writePng(tempDir, 400, 200);
+      final rawBytes = await File(path).readAsBytes();
+      final channelService = OcrService(engine: const ChannelOcrEngine())
+        ..debugUseNativeRegionCropOverride = true;
 
-    final result = await channelService.recognizeCapture(
-      imagePath: path,
-      cacheKey: 'k',
-      regionPx: const Rect.fromLTWH(100, 50, 120, 60),
-    );
+      final result = await channelService.recognizeCapture(
+        imagePath: path,
+        cacheKey: 'k',
+        regionPx: const Rect.fromLTWH(100, 50, 120, 60),
+      );
 
-    final recognizeCalls = calls.where((c) => c.method == 'recognize').toList();
-    expect(recognizeCalls, hasLength(1));
-    final args = recognizeCalls.single.arguments as Map<Object?, Object?>;
-    expect(args['png'], rawBytes);
-    expect(args['region'], <String, double>{
-      'x': 100.0,
-      'y': 50.0,
-      'w': 120.0,
-      'h': 60.0,
-    });
-    expect(result.imageSize, const Size(400, 200));
-    expect(result.plainText, 'Native crop line');
-    expect(result.lines.single.boundsPx, const Rect.fromLTWH(100, 50, 90, 20));
-  });
+      final recognizeCalls = calls
+          .where((c) => c.method == 'recognize')
+          .toList();
+      expect(recognizeCalls, hasLength(1));
+      final args = recognizeCalls.single.arguments as Map<Object?, Object?>;
+      expect(args['png'], rawBytes);
+      expect(args['region'], <String, double>{
+        'x': 100.0,
+        'y': 50.0,
+        'w': 120.0,
+        'h': 60.0,
+      });
+      expect(result.imageSize, const Size(400, 200));
+      expect(result.plainText, 'Native crop line');
+      expect(
+        result.lines.single.boundsPx,
+        const Rect.fromLTWH(100, 50, 90, 20),
+      );
+    },
+  );
 }

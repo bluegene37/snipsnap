@@ -313,11 +313,11 @@ class OcrService {
         decoded.height.toDouble(),
       );
       return _offset(result, Offset(x.toDouble(), y.toDouble()), fullImageSize);
-    // Gene - Dec, 16, 2026: log service exceptions and return an error result instead of an empty one
-    // } catch (e) {
-    //   debugPrint('SnipSnap OCR service error: $e');
-    //   return OcrResult.empty;
-    // }
+      // Gene - Dec, 16, 2026: log service exceptions and return an error result instead of an empty one
+      // } catch (e) {
+      //   debugPrint('SnipSnap OCR service error: $e');
+      //   return OcrResult.empty;
+      // }
     } catch (e, st) {
       debugPrint('SnipSnap OCR service error: $e');
       unawaited(

@@ -952,11 +952,16 @@ void main() {
   });
 
   group('EditorCanvas non-destructive marquee copy', () {
-    const captureChannel = MethodChannel('snipsnap/capture');
-
+    // Gene - Dec, 16, 2026: override ClipboardService directly so Linux CI does not shell out to xclip/wl-copy
+    // Old implementation:
+    // const captureChannel = MethodChannel('snipsnap/capture');
+    //
+    // tearDown(() {
+    //   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+    //       .setMockMethodCallHandler(captureChannel, null);
+    // });
     tearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(captureChannel, null);
+      ClipboardService.debugCopyImageBytesOverride = null;
     });
 
     testWidgets(
@@ -975,17 +980,23 @@ void main() {
         ).writeAsBytesSync(_solidPng(400, 300, r: 210, g: 40, b: 40));
 
         Uint8List? copiedClipboardBytes;
-        String? copiedClipboardPath;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(captureChannel, (MethodCall call) async {
-              if (call.method == 'copyImageToClipboard') {
-                final args = call.arguments as Map<Object?, Object?>;
-                copiedClipboardBytes = args['bytes'] as Uint8List?;
-                copiedClipboardPath = args['filePath'] as String?;
-                return true;
-              }
-              return null;
-            });
+        // Gene - Dec, 16, 2026: capture clipboard bytes via debugCopyImageBytesOverride instead of MethodChannel
+        // Old implementation:
+        // String? copiedClipboardPath;
+        // TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        //     .setMockMethodCallHandler(captureChannel, (MethodCall call) async {
+        //       if (call.method == 'copyImageToClipboard') {
+        //         final args = call.arguments as Map<Object?, Object?>;
+        //         copiedClipboardBytes = args['bytes'] as Uint8List?;
+        //         copiedClipboardPath = args['filePath'] as String?;
+        //         return true;
+        //       }
+        //       return null;
+        //     });
+        ClipboardService.debugCopyImageBytesOverride = (Uint8List bytes) async {
+          copiedClipboardBytes = bytes;
+          return true;
+        };
 
         final messages = <String>[];
         final repaintKey = GlobalKey();
@@ -1055,18 +1066,32 @@ void main() {
           findsOneWidget,
         );
 
+        // Gene - Dec, 16, 2026: poll until copy callback fires instead of waiting a fixed 250ms
+        // Old implementation:
+        // await tester.runAsync(() async {
+        //   await tester.tap(copyBtn);
+        //   await Future<void>.delayed(const Duration(milliseconds: 250));
+        //   await tester.pump();
+        // });
+        // await tester.pumpAndSettle();
+        //
+        // final payload =
+        //     copiedClipboardBytes ??
+        //     (copiedClipboardPath != null
+        //         ? File(copiedClipboardPath!).readAsBytesSync()
+        //         : null);
         await tester.runAsync(() async {
           await tester.tap(copyBtn);
-          await Future<void>.delayed(const Duration(milliseconds: 250));
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while (copiedClipboardBytes == null &&
+              DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+          }
           await tester.pump();
         });
         await tester.pumpAndSettle();
 
-        final payload =
-            copiedClipboardBytes ??
-            (copiedClipboardPath != null
-                ? File(copiedClipboardPath!).readAsBytesSync()
-                : null);
+        final payload = copiedClipboardBytes;
         expect(payload, isNotNull);
         final copiedImg = img.decodePng(payload!)!;
         expect(copiedImg.width, greaterThan(10));

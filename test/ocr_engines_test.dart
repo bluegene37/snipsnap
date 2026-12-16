@@ -213,68 +213,81 @@ void main() {
     );
 
     // Gene - Dec, 16, 2026: verify native errors and timeouts surface as errored OcrResult and recognizeRegion passes region rect
-    test('marks OcrResult as errored on PlatformException and TimeoutException', () async {
-      setOcrMock((MethodCall call) async {
-        throw PlatformException(code: 'recognize_failed', message: 'ANE stall');
-      });
-      final failed = await engine.recognize(pngBytes);
-      expect(failed.isEmpty, isTrue);
-      expect(failed.hasError, isTrue);
-      expect(failed.errorMessage, isNotNull);
+    test(
+      'marks OcrResult as errored on PlatformException and TimeoutException',
+      () async {
+        setOcrMock((MethodCall call) async {
+          throw PlatformException(
+            code: 'recognize_failed',
+            message: 'ANE stall',
+          );
+        });
+        final failed = await engine.recognize(pngBytes);
+        expect(failed.isEmpty, isTrue);
+        expect(failed.hasError, isTrue);
+        expect(failed.errorMessage, isNotNull);
 
-      const shortTimeoutEngine = ChannelOcrEngine(
-        timeout: Duration(milliseconds: 20),
-      );
-      setOcrMock((MethodCall call) async {
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        return <Object?, Object?>{'width': 10, 'height': 10, 'lines': <Object?>[]};
-      });
-      final timedOut = await shortTimeoutEngine.recognize(pngBytes);
-      expect(timedOut.isEmpty, isTrue);
-      expect(timedOut.hasError, isTrue);
-      expect(timedOut.errorMessage, contains('timed out'));
-    });
+        const shortTimeoutEngine = ChannelOcrEngine(
+          timeout: Duration(milliseconds: 20),
+        );
+        setOcrMock((MethodCall call) async {
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+          return <Object?, Object?>{
+            'width': 10,
+            'height': 10,
+            'lines': <Object?>[],
+          };
+        });
+        final timedOut = await shortTimeoutEngine.recognize(pngBytes);
+        expect(timedOut.isEmpty, isTrue);
+        expect(timedOut.hasError, isTrue);
+        expect(timedOut.errorMessage, contains('timed out'));
+      },
+    );
 
-    test('recognizeRegion sends png bytes and region rect over channel', () async {
-      final calls = <MethodCall>[];
-      setOcrMock((MethodCall call) async {
-        calls.add(call);
-        return <Object?, Object?>{
-          'width': 400,
-          'height': 200,
-          'lines': <Object?>[
-            <Object?, Object?>{
-              'text': 'Cropped',
-              'x': 20.0,
-              'y': 30.0,
-              'w': 80.0,
-              'h': 18.0,
-              'confidence': 0.95,
-              'words': <Object?>[],
-            },
-          ],
-        };
-      });
+    test(
+      'recognizeRegion sends png bytes and region rect over channel',
+      () async {
+        final calls = <MethodCall>[];
+        setOcrMock((MethodCall call) async {
+          calls.add(call);
+          return <Object?, Object?>{
+            'width': 400,
+            'height': 200,
+            'lines': <Object?>[
+              <Object?, Object?>{
+                'text': 'Cropped',
+                'x': 20.0,
+                'y': 30.0,
+                'w': 80.0,
+                'h': 18.0,
+                'confidence': 0.95,
+                'words': <Object?>[],
+              },
+            ],
+          };
+        });
 
-      final result = await engine.recognizeRegion(
-        pngBytes,
-        const Rect.fromLTWH(10, 20, 120, 60),
-      );
+        final result = await engine.recognizeRegion(
+          pngBytes,
+          const Rect.fromLTWH(10, 20, 120, 60),
+        );
 
-      expect(calls, hasLength(1));
-      expect(calls.single.method, 'recognize');
-      final args = calls.single.arguments as Map<Object?, Object?>;
-      expect(args['png'], pngBytes);
-      expect(args['region'], <String, double>{
-        'x': 10.0,
-        'y': 20.0,
-        'w': 120.0,
-        'h': 60.0,
-      });
-      expect(result.hasError, isFalse);
-      expect(result.imageSize, const Size(400, 200));
-      expect(result.plainText, 'Cropped');
-    });
+        expect(calls, hasLength(1));
+        expect(calls.single.method, 'recognize');
+        final args = calls.single.arguments as Map<Object?, Object?>;
+        expect(args['png'], pngBytes);
+        expect(args['region'], <String, double>{
+          'x': 10.0,
+          'y': 20.0,
+          'w': 120.0,
+          'h': 60.0,
+        });
+        expect(result.hasError, isFalse);
+        expect(result.imageSize, const Size(400, 200));
+        expect(result.plainText, 'Cropped');
+      },
+    );
   });
 
   group('UnavailableOcrEngine', () {

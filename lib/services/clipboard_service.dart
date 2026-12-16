@@ -88,6 +88,10 @@ class ClipboardService {
     return null;
   }
 
+  // Gene - Dec, 16, 2026: test override so marquee copy tests work on Linux without xclip or wl-copy
+  @visibleForTesting
+  static Future<bool> Function(Uint8List bytes)? debugCopyImageBytesOverride;
+
   /// Copies in-memory PNG [bytes] directly to the system clipboard.
   // Gene - Dec, 02, 2026: Added Linux wl-copy / hang-safe xclip support to copyImageBytesToClipboard.
   // Old implementation:
@@ -98,6 +102,8 @@ class ClipboardService {
   //         'bytes': bytes,
   //       });
   //       if (ok == true) return true;
+  //     } else if (Platform.isLinux) {
+  //       return await _copyLinuxPngBytes(bytes);
   //     }
   //   } on MissingPluginException catch (_) {
   //     // Fallback handled by file-based path when needed
@@ -106,7 +112,12 @@ class ClipboardService {
   //   }
   //   return false;
   // }
+  // Gene - Dec, 16, 2026: check debugCopyImageBytesOverride before platform clipboard paths
   static Future<bool> copyImageBytesToClipboard(Uint8List bytes) async {
+    final override = debugCopyImageBytesOverride;
+    if (override != null) {
+      return await override(bytes);
+    }
     try {
       if (Platform.isMacOS || Platform.isWindows) {
         final ok = await _channel.invokeMethod<bool>('copyImageToClipboard', {
