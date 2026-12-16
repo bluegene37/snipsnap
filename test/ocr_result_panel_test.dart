@@ -82,6 +82,22 @@ void _runStateTests(SnipThemeMode mode) {
     expect(find.text('Insert'), findsNothing);
   });
 
+  // Gene - Dec, 16, 2026: verify errored OCR results show error text instead of empty-area message
+  testWidgets('[$label] an error result shows its error message and hides actions', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      mode: mode,
+      result: const OcrResult.error('Text extraction failed. Try again.'),
+    );
+
+    expect(find.text('Text extraction failed. Try again.'), findsOneWidget);
+    expect(find.text('No text found in this area.'), findsNothing);
+    expect(find.text('Copy'), findsNothing);
+    expect(find.text('Insert'), findsNothing);
+  });
+
   testWidgets(
     '[$label] an unavailable engine shows its reason, not the empty state',
     (tester) async {

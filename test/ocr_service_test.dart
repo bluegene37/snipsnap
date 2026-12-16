@@ -1,15 +1,18 @@
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+// Gene - Dec, 16, 2026: services.dart covers Uint8List, Size, Rect, Offset, and MethodChannel types
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:snipsnap/services/ocr/channel_ocr_engine.dart';
 import 'package:snipsnap/services/ocr/ocr_engine.dart';
 import 'package:snipsnap/services/ocr/ocr_service.dart';
 
 class FakeOcrEngine implements OcrEngine {
   int recognizeCalls = 0;
   Uint8List? lastBytes;
+  // Gene - Dec, 16, 2026: allow simulating transient OCR errors in OcrService cache tests
+  bool returnError = false;
   OcrAvailability availabilityResult = const OcrAvailability(
     available: true,
     languages: ['en-US'],
@@ -22,6 +25,9 @@ class FakeOcrEngine implements OcrEngine {
   Future<OcrResult> recognize(Uint8List pngBytes) async {
     recognizeCalls++;
     lastBytes = pngBytes;
+    if (returnError) {
+      return const OcrResult.error('Text extraction failed. Try again.');
+    }
     final decoded = img.decodeImage(pngBytes)!;
     return OcrResult(
       imageSize: Size(decoded.width.toDouble(), decoded.height.toDouble()),
@@ -220,5 +226,82 @@ void main() {
       languages: ['en-US'],
     );
     expect((await service.availability()).available, isTrue);
+  });
+
+  // Gene - Dec, 16, 2026: verify errored scans are not cached and native region crop bypasses Dart crop
+  test('does not cache errored whole-image results', () async {
+    final path = await _writePng(tempDir, 400, 200);
+    engine.returnError = true;
+    final first = await service.recognizeCapture(imagePath: path, cacheKey: 'k');
+    expect(first.hasError, isTrue);
+    expect(engine.recognizeCalls, 1);
+
+    engine.returnError = false;
+    final second = await service.recognizeCapture(
+      imagePath: path,
+      cacheKey: 'k',
+    );
+    expect(second.hasError, isFalse);
+    expect(second.plainText, 'sample');
+    expect(engine.recognizeCalls, 2);
+  });
+
+  test('routes region OCR directly through ChannelOcrEngine when native crop is enabled', () async {
+    const ocrChannel = MethodChannel('snipsnap/ocr');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(ocrChannel, (MethodCall call) async {
+          calls.add(call);
+          if (call.method == 'availability') {
+            return <Object?, Object?>{
+              'available': true,
+              'languages': <Object?>['en-US'],
+            };
+          }
+          return <Object?, Object?>{
+            'width': 400,
+            'height': 200,
+            'lines': <Object?>[
+              <Object?, Object?>{
+                'text': 'Native crop line',
+                'x': 100.0,
+                'y': 50.0,
+                'w': 90.0,
+                'h': 20.0,
+                'confidence': 0.99,
+                'words': <Object?>[],
+              },
+            ],
+          };
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(ocrChannel, null);
+    });
+
+    final path = await _writePng(tempDir, 400, 200);
+    final rawBytes = await File(path).readAsBytes();
+    final channelService = OcrService(engine: const ChannelOcrEngine())
+      ..debugUseNativeRegionCropOverride = true;
+
+    final result = await channelService.recognizeCapture(
+      imagePath: path,
+      cacheKey: 'k',
+      regionPx: const Rect.fromLTWH(100, 50, 120, 60),
+    );
+
+    final recognizeCalls = calls.where((c) => c.method == 'recognize').toList();
+    expect(recognizeCalls, hasLength(1));
+    final args = recognizeCalls.single.arguments as Map<Object?, Object?>;
+    expect(args['png'], rawBytes);
+    expect(args['region'], <String, double>{
+      'x': 100.0,
+      'y': 50.0,
+      'w': 120.0,
+      'h': 60.0,
+    });
+    expect(result.imageSize, const Size(400, 200));
+    expect(result.plainText, 'Native crop line');
+    expect(result.lines.single.boundsPx, const Rect.fromLTWH(100, 50, 90, 20));
   });
 }

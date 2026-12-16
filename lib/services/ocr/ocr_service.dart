@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:image/image.dart' as img;
 
+// Gene - Dec, 16, 2026: log OCR exceptions and route region OCR natively on macOS
+import '../crash_log_service.dart';
 import '../native/rust_image_core.dart';
 import '../render_service.dart';
 import 'channel_ocr_engine.dart';
@@ -22,6 +24,14 @@ class OcrService {
   final OcrEngine engine;
   final Map<String, OcrResult> _cache = {};
   OcrAvailability? _availability;
+
+  // Gene - Dec, 16, 2026: let tests toggle native region cropping regardless of host OS
+  @visibleForTesting
+  bool? debugUseNativeRegionCropOverride;
+
+  bool get _useNativeRegionCrop =>
+      debugUseNativeRegionCropOverride ??
+      (Platform.isMacOS && engine is ChannelOcrEngine);
 
   OcrService({OcrEngine? engine}) : engine = engine ?? _engineForPlatform();
 
@@ -92,8 +102,20 @@ class OcrService {
 
       if (regionPx == null) {
         final result = await engine.recognize(sourceBytes);
-        _cache[cacheKey] = result;
+        // Gene - Dec, 16, 2026: skip caching failed scans so retries can run again
+        // _cache[cacheKey] = result;
+        if (!result.hasError) {
+          _cache[cacheKey] = result;
+        }
         return result;
+      }
+
+      // Gene - Dec, 16, 2026: crop on the native macOS side instead of bouncing textures through Flutter GPU readback
+      if (_useNativeRegionCrop && engine is ChannelOcrEngine) {
+        return await (engine as ChannelOcrEngine).recognizeRegion(
+          sourceBytes,
+          regionPx,
+        );
       }
 
       // Gene - Nov, 20, 2026: Fast native Skia decode + Rust FFI cropRgba path avoiding slow pure-Dart PNG decode/re-encode on large captures.
@@ -120,72 +142,143 @@ class OcrService {
             final h = bottom - y;
             if (w < minRegionSide || h < minRegionSide) return OcrResult.empty;
 
-            final rawData = await uiImg.toByteData(
-              format: ui.ImageByteFormat.rawRgba,
-            );
-            if (rawData != null) {
-              // Gene - Nov, 22, 2026: Honor ByteData view bounds when slicing rawRgba/png buffers (rawRgba stays premultiplied to match ui.PixelFormat.rgba8888 below).
-              // Old implementation:
-              // final croppedRgba = RustImageCore.cropRgba(
-              //   src: rawData.buffer.asUint8List(),
-              //   srcWidth: fullW,
-              //   srcHeight: fullH,
-              //   cropX: x,
-              //   cropY: y,
-              //   cropWidth: w,
-              //   cropHeight: h,
-              // );
-              final croppedRgba = RustImageCore.cropRgba(
-                src: rawData.buffer.asUint8List(
-                  rawData.offsetInBytes,
-                  rawData.lengthInBytes,
-                ),
-                srcWidth: fullW,
-                srcHeight: fullH,
-                cropX: x,
-                cropY: y,
-                cropWidth: w,
-                cropHeight: h,
-              );
-              if (croppedRgba != null) {
-                final completer = Completer<ui.Image>();
-                ui.decodeImageFromPixels(
-                  croppedRgba,
-                  w,
-                  h,
-                  ui.PixelFormat.rgba8888,
-                  completer.complete,
+            // Gene - Dec, 16, 2026: time out GPU readback/decode and fall back to CPU crop if it stalls or fails
+            // final rawData = await uiImg.toByteData(
+            //   format: ui.ImageByteFormat.rawRgba,
+            // );
+            // if (rawData != null) {
+            //   // Gene - Nov, 22, 2026: Honor ByteData view bounds when slicing rawRgba/png buffers (rawRgba stays premultiplied to match ui.PixelFormat.rgba8888 below).
+            //   // Old implementation:
+            //   // final croppedRgba = RustImageCore.cropRgba(
+            //   //   src: rawData.buffer.asUint8List(),
+            //   //   srcWidth: fullW,
+            //   //   srcHeight: fullH,
+            //   //   cropX: x,
+            //   //   cropY: y,
+            //   //   cropWidth: w,
+            //   //   cropHeight: h,
+            //   // );
+            //   final croppedRgba = RustImageCore.cropRgba(
+            //     src: rawData.buffer.asUint8List(
+            //       rawData.offsetInBytes,
+            //       rawData.lengthInBytes,
+            //     ),
+            //     srcWidth: fullW,
+            //     srcHeight: fullH,
+            //     cropX: x,
+            //     cropY: y,
+            //     cropWidth: w,
+            //     cropHeight: h,
+            //   );
+            //   if (croppedRgba != null) {
+            //     final completer = Completer<ui.Image>();
+            //     ui.decodeImageFromPixels(
+            //       croppedRgba,
+            //       w,
+            //       h,
+            //       ui.PixelFormat.rgba8888,
+            //       completer.complete,
+            //     );
+            //     final croppedImg = await completer.future;
+            //     try {
+            //       final croppedPng = await croppedImg.toByteData(
+            //         format: ui.ImageByteFormat.png,
+            //       );
+            //       if (croppedPng != null) {
+            //         // Old implementation:
+            //         // final result = await engine.recognize(
+            //         //   croppedPng.buffer.asUint8List(),
+            //         // );
+            //         final result = await engine.recognize(
+            //           croppedPng.buffer.asUint8List(
+            //             croppedPng.offsetInBytes,
+            //             croppedPng.lengthInBytes,
+            //           ),
+            //         );
+            //         final fullImageSize = Size(
+            //           fullW.toDouble(),
+            //           fullH.toDouble(),
+            //         );
+            //         return _offset(
+            //           result,
+            //           Offset(x.toDouble(), y.toDouble()),
+            //           fullImageSize,
+            //         );
+            //       }
+            //     } finally {
+            //       croppedImg.dispose();
+            //     }
+            //   }
+            // }
+            try {
+              final rawData = await uiImg
+                  .toByteData(format: ui.ImageByteFormat.rawRgba)
+                  .timeout(const Duration(seconds: 5));
+              if (rawData != null) {
+                // Gene - Nov, 22, 2026: Honor ByteData view bounds when slicing rawRgba/png buffers (rawRgba stays premultiplied to match ui.PixelFormat.rgba8888 below).
+                final croppedRgba = RustImageCore.cropRgba(
+                  src: rawData.buffer.asUint8List(
+                    rawData.offsetInBytes,
+                    rawData.lengthInBytes,
+                  ),
+                  srcWidth: fullW,
+                  srcHeight: fullH,
+                  cropX: x,
+                  cropY: y,
+                  cropWidth: w,
+                  cropHeight: h,
                 );
-                final croppedImg = await completer.future;
-                try {
-                  final croppedPng = await croppedImg.toByteData(
-                    format: ui.ImageByteFormat.png,
+                if (croppedRgba != null) {
+                  final completer = Completer<ui.Image>();
+                  var timedOut = false;
+                  ui.decodeImageFromPixels(
+                    croppedRgba,
+                    w,
+                    h,
+                    ui.PixelFormat.rgba8888,
+                    (imgFrame) {
+                      if (timedOut) {
+                        imgFrame.dispose();
+                        return;
+                      }
+                      completer.complete(imgFrame);
+                    },
                   );
-                  if (croppedPng != null) {
-                    // Old implementation:
-                    // final result = await engine.recognize(
-                    //   croppedPng.buffer.asUint8List(),
-                    // );
-                    final result = await engine.recognize(
-                      croppedPng.buffer.asUint8List(
-                        croppedPng.offsetInBytes,
-                        croppedPng.lengthInBytes,
-                      ),
-                    );
-                    final fullImageSize = Size(
-                      fullW.toDouble(),
-                      fullH.toDouble(),
-                    );
-                    return _offset(
-                      result,
-                      Offset(x.toDouble(), y.toDouble()),
-                      fullImageSize,
-                    );
+                  final croppedImg = await completer.future.timeout(
+                    const Duration(seconds: 5),
+                    onTimeout: () {
+                      timedOut = true;
+                      throw TimeoutException('decodeImageFromPixels timed out');
+                    },
+                  );
+                  try {
+                    final croppedPng = await croppedImg
+                        .toByteData(format: ui.ImageByteFormat.png)
+                        .timeout(const Duration(seconds: 5));
+                    if (croppedPng != null && croppedPng.lengthInBytes > 0) {
+                      final result = await engine.recognize(
+                        croppedPng.buffer.asUint8List(
+                          croppedPng.offsetInBytes,
+                          croppedPng.lengthInBytes,
+                        ),
+                      );
+                      final fullImageSize = Size(
+                        fullW.toDouble(),
+                        fullH.toDouble(),
+                      );
+                      return _offset(
+                        result,
+                        Offset(x.toDouble(), y.toDouble()),
+                        fullImageSize,
+                      );
+                    }
+                  } finally {
+                    croppedImg.dispose();
                   }
-                } finally {
-                  croppedImg.dispose();
                 }
               }
+            } catch (e) {
+              debugPrint('SnipSnap OCR fast crop fallback: $e');
             }
           } finally {
             uiImg.dispose();
@@ -220,9 +313,22 @@ class OcrService {
         decoded.height.toDouble(),
       );
       return _offset(result, Offset(x.toDouble(), y.toDouble()), fullImageSize);
-    } catch (e) {
+    // Gene - Dec, 16, 2026: log service exceptions and return an error result instead of an empty one
+    // } catch (e) {
+    //   debugPrint('SnipSnap OCR service error: $e');
+    //   return OcrResult.empty;
+    // }
+    } catch (e, st) {
       debugPrint('SnipSnap OCR service error: $e');
-      return OcrResult.empty;
+      unawaited(
+        CrashLogService.recordError(
+          e,
+          st,
+          source: 'ocr',
+          context: 'recognizeCapture',
+        ),
+      );
+      return const OcrResult.error('Text extraction failed. Try again.');
     }
   }
 
@@ -233,6 +339,8 @@ class OcrService {
   static OcrResult _offset(OcrResult result, Offset delta, Size imageSize) {
     return OcrResult(
       imageSize: imageSize,
+      // Gene - Dec, 16, 2026: keep errorMessage intact when offsetting region results
+      errorMessage: result.errorMessage,
       lines: result.lines
           .map(
             (l) => OcrLine(

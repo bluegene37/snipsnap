@@ -43,8 +43,14 @@ class OcrResultPanel extends StatelessWidget {
     this.onCopied,
   });
 
+  // Gene - Dec, 16, 2026: treat OCR error results as non-copyable just like empty results
+  // bool get _hasText =>
+  //     !isLoading && unavailableReason == null && !result.isEmpty;
   bool get _hasText =>
-      !isLoading && unavailableReason == null && !result.isEmpty;
+      !isLoading &&
+      unavailableReason == null &&
+      !result.hasError &&
+      !result.isEmpty;
 
   @override
   Widget build(BuildContext context) {
@@ -141,6 +147,13 @@ class OcrResultPanel extends StatelessWidget {
     if (unavailableReason != null) {
       return Text(
         unavailableReason!,
+        style: TextStyle(color: t.inkMuted, fontSize: 13),
+      );
+    }
+    // Gene - Dec, 16, 2026: display OCR error text so failures are visible instead of showing no text found
+    if (result.errorMessage != null) {
+      return Text(
+        result.errorMessage!,
         style: TextStyle(color: t.inkMuted, fontSize: 13),
       );
     }

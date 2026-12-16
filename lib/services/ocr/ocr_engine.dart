@@ -36,12 +36,25 @@ class OcrLine {
 class OcrResult {
   final List<OcrLine> lines;
   final Size imageSize;
+  // Gene - Dec, 16, 2026: carry OCR error text separately so failures don't look like blank images
+  final String? errorMessage;
 
-  const OcrResult({required this.lines, required this.imageSize});
+  // const OcrResult({required this.lines, required this.imageSize});
+  const OcrResult({
+    required this.lines,
+    required this.imageSize,
+    this.errorMessage,
+  });
 
   static const OcrResult empty = OcrResult(lines: [], imageSize: Size.zero);
 
+  const OcrResult.error(String this.errorMessage)
+    : lines = const [],
+      imageSize = Size.zero;
+
   bool get isEmpty => lines.isEmpty;
+
+  bool get hasError => errorMessage != null;
 
   String get plainText => lines.map((l) => l.text).join('\n');
 
