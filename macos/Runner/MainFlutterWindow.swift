@@ -1,7 +1,9 @@
 import Cocoa
 import FlutterMacOS
 
-class MainFlutterWindow: NSWindow {
+// Gene - Dec, 20, 2026: hide main window to menu bar on close when close-to-menu-bar is enabled
+// class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSWindowDelegate {
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
@@ -13,7 +15,17 @@ class MainFlutterWindow: NSWindow {
     RegisterGeneratedPlugins(registry: flutterViewController)
     OcrPlugin.register(with: flutterViewController.registrar(forPlugin: "OcrPlugin"))
     CapturePlugin.register(with: flutterViewController.registrar(forPlugin: "CapturePlugin"))
+    CapturePlugin.attachMainWindow(self)
+    self.delegate = self
 
     super.awakeFromNib()
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if CapturePlugin.shouldHideOnClose {
+      CapturePlugin.hideMainWindowToMenuBar(sender)
+      return false
+    }
+    return true
   }
 }

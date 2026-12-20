@@ -20,9 +20,12 @@
 #include <combaseapi.h>
 
 #include <algorithm>
+// Gene - Dec, 20, 2026: add cmath and optional for native region crop bounds parsing
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -337,29 +340,99 @@ EncodableMap RectPayload(std::string text, wf::Rect const& rect) {
   };
 }
 
+// Gene - Dec, 20, 2026: decode PNG once and crop via WIC BitmapTransform/BitmapBounds for native region OCR
+struct CropRegion {
+  double x;
+  double y;
+  double w;
+  double h;
+};
+
+bool ReadFiniteDouble(EncodableMap const& map, const char* key, double* out) {
+  auto const it = map.find(EncodableValue(key));
+  if (it == map.end()) return false;
+  double value = 0.0;
+  if (auto const* d = std::get_if<double>(&it->second)) {
+    value = *d;
+  } else if (auto const* i32 = std::get_if<int32_t>(&it->second)) {
+    value = static_cast<double>(*i32);
+  } else if (auto const* i64 = std::get_if<int64_t>(&it->second)) {
+    value = static_cast<double>(*i64);
+  } else {
+    return false;
+  }
+  if (!std::isfinite(value)) return false;
+  *out = value;
+  return true;
+}
+
+int32_t ClampRoundedCoord(double value, int32_t limit) {
+  double const rounded = std::round(value);
+  if (rounded <= 0.0) return 0;
+  if (rounded >= static_cast<double>(limit)) return limit;
+  return static_cast<int32_t>(rounded);
+}
+
 // Decodes |png| into a SoftwareBitmap that `RecognizeAsync` will accept.
-wgi::SoftwareBitmap DecodePng(std::vector<uint8_t> const& png) {
+// wgi::SoftwareBitmap DecodePng(std::vector<uint8_t> const& png) {
+//   wss::InMemoryRandomAccessStream stream;
+//   {
+//     wss::DataWriter writer(stream);
+//     writer.WriteBytes(
+//         winrt::array_view<uint8_t const>(png.data(), png.data() + png.size()));
+//     writer.StoreAsync().get();
+//     // A DataWriter closes the stream it wraps when it is destroyed, which would
+//     // leave BitmapDecoder with nothing to read. Detaching hands the stream back
+//     // to us intact, so the writer's destructor has nothing to close.
+//     writer.DetachStream();
+//   }
+//   stream.Seek(0);
+//
+//   auto decoder = wgi::BitmapDecoder::CreateAsync(stream).get();
+//   auto bitmap = decoder.GetSoftwareBitmapAsync().get();
+//
+//   // `RecognizeAsync` only accepts a narrow set of pixel formats. The
+//   // parameterless `GetSoftwareBitmapAsync` is documented to return
+//   // Bgra8/Premultiplied, so this conversion is expected to be a no-op — it is
+//   // here as cheap insurance against an E_INVALIDARG that cannot be reproduced
+//   // off Windows.
+//   if (bitmap.BitmapPixelFormat() != wgi::BitmapPixelFormat::Bgra8 ||
+//       bitmap.BitmapAlphaMode() == wgi::BitmapAlphaMode::Straight) {
+//     bitmap = wgi::SoftwareBitmap::Convert(bitmap, wgi::BitmapPixelFormat::Bgra8,
+//                                           wgi::BitmapAlphaMode::Premultiplied);
+//   }
+//   return bitmap;
+// }
+wgi::BitmapDecoder OpenPngDecoder(std::vector<uint8_t> const& png) {
   wss::InMemoryRandomAccessStream stream;
   {
     wss::DataWriter writer(stream);
     writer.WriteBytes(
         winrt::array_view<uint8_t const>(png.data(), png.data() + png.size()));
     writer.StoreAsync().get();
-    // A DataWriter closes the stream it wraps when it is destroyed, which would
-    // leave BitmapDecoder with nothing to read. Detaching hands the stream back
-    // to us intact, so the writer's destructor has nothing to close.
+    // Detach so destroying DataWriter does not close the stream before decoding.
     writer.DetachStream();
   }
   stream.Seek(0);
+  return wgi::BitmapDecoder::CreateAsync(stream).get();
+}
 
-  auto decoder = wgi::BitmapDecoder::CreateAsync(stream).get();
+wgi::SoftwareBitmap DecodeFullOrCropped(
+    wgi::BitmapDecoder const& decoder,
+    std::optional<wgi::BitmapBounds> const& bounds) {
+  if (bounds.has_value()) {
+    wgi::BitmapTransform transform;
+    transform.Bounds(*bounds);
+    return decoder
+        .GetSoftwareBitmapAsync(
+            wgi::BitmapPixelFormat::Bgra8,
+            wgi::BitmapAlphaMode::Premultiplied, transform,
+            wgi::ExifOrientationMode::IgnoreExifOrientation,
+            wgi::ColorManagementMode::DoNotColorManage)
+        .get();
+  }
+
   auto bitmap = decoder.GetSoftwareBitmapAsync().get();
-
-  // `RecognizeAsync` only accepts a narrow set of pixel formats. The
-  // parameterless `GetSoftwareBitmapAsync` is documented to return
-  // Bgra8/Premultiplied, so this conversion is expected to be a no-op — it is
-  // here as cheap insurance against an E_INVALIDARG that cannot be reproduced
-  // off Windows.
   if (bitmap.BitmapPixelFormat() != wgi::BitmapPixelFormat::Bgra8 ||
       bitmap.BitmapAlphaMode() == wgi::BitmapAlphaMode::Straight) {
     bitmap = wgi::SoftwareBitmap::Convert(bitmap, wgi::BitmapPixelFormat::Bgra8,
@@ -368,7 +441,89 @@ wgi::SoftwareBitmap DecodePng(std::vector<uint8_t> const& png) {
   return bitmap;
 }
 
-void HandleRecognize(std::vector<uint8_t> const& png, ResultSink& sink) {
+// void HandleRecognize(std::vector<uint8_t> const& png, ResultSink& sink) {
+//   auto engine = CreateEngine();
+//   if (!engine) {
+//     sink.Error("no_engine", kNoLanguagePackReason);
+//     return;
+//   }
+//
+//   if (png.empty()) {
+//     sink.Error("decode_failed", "Received no PNG bytes to recognise.");
+//     return;
+//   }
+//
+//   wgi::SoftwareBitmap bitmap = DecodePng(png);
+//
+//   // `RecognizeAsync` throws on images past the engine's limit (10000px at time
+//   // of writing). Reporting it is friendlier than surfacing the raw HRESULT.
+//   uint32_t const max_dimension = wmo::OcrEngine::MaxImageDimension();
+//   int32_t const width = bitmap.PixelWidth();
+//   int32_t const height = bitmap.PixelHeight();
+//   if (width < 1 || height < 1) {
+//     sink.Error("decode_failed", "The decoded image was empty.");
+//     return;
+//   }
+//   // Cast rather than compare signed against unsigned: /W4 /WX is on.
+//   if (static_cast<uint32_t>(width) > max_dimension ||
+//       static_cast<uint32_t>(height) > max_dimension) {
+//     sink.Error("image_too_large",
+//                "The image is larger than Windows OCR can process (" +
+//                    std::to_string(max_dimension) + "px per side).");
+//     return;
+//   }
+//
+//   auto recognized = engine.RecognizeAsync(bitmap).get();
+//
+//   EncodableList lines;
+//   for (auto const& line : recognized.Lines()) {
+//     EncodableList words;
+//
+//     bool has_box = false;
+//     float left = 0.0f;
+//     float top = 0.0f;
+//     float right = 0.0f;
+//     float bottom = 0.0f;
+//
+//     for (auto const& word : line.Words()) {
+//       wf::Rect const box = word.BoundingRect();
+//       words.push_back(EncodableValue(RectPayload(ToUtf8(word.Text()), box)));
+//
+//       if (!has_box) {
+//         left = box.X;
+//         top = box.Y;
+//         right = box.X + box.Width;
+//         bottom = box.Y + box.Height;
+//         has_box = true;
+//       } else {
+//         // Parenthesised so the NOMINMAX-disabled windows.h macros cannot be
+//         // reintroduced by a future include and hijack these calls.
+//         left = (std::min)(left, box.X);
+//         top = (std::min)(top, box.Y);
+//         right = (std::max)(right, box.X + box.Width);
+//         bottom = (std::max)(bottom, box.Y + box.Height);
+//       }
+//     }
+//
+//     wf::Rect const line_box =
+//         has_box ? wf::Rect{left, top, (std::max)(0.0f, right - left),
+//                            (std::max)(0.0f, bottom - top)}
+//                 : wf::Rect{0.0f, 0.0f, 0.0f, 0.0f};
+//
+//     EncodableMap payload = RectPayload(ToUtf8(line.Text()), line_box);
+//     payload[EncodableValue("words")] = EncodableValue(words);
+//     lines.push_back(EncodableValue(payload));
+//   }
+//
+//   sink.Success(EncodableValue(EncodableMap{
+//       {EncodableValue("width"), EncodableValue(width)},
+//       {EncodableValue("height"), EncodableValue(height)},
+//       {EncodableValue("lines"), EncodableValue(lines)},
+//   }));
+// }
+void HandleRecognize(std::vector<uint8_t> const& png,
+                     std::optional<CropRegion> const& region,
+                     ResultSink& sink) {
   auto engine = CreateEngine();
   if (!engine) {
     sink.Error("no_engine", kNoLanguagePackReason);
@@ -380,26 +535,59 @@ void HandleRecognize(std::vector<uint8_t> const& png, ResultSink& sink) {
     return;
   }
 
-  wgi::SoftwareBitmap bitmap = DecodePng(png);
-
-  // `RecognizeAsync` throws on images past the engine's limit (10000px at time
-  // of writing). Reporting it is friendlier than surfacing the raw HRESULT.
-  uint32_t const max_dimension = wmo::OcrEngine::MaxImageDimension();
-  int32_t const width = bitmap.PixelWidth();
-  int32_t const height = bitmap.PixelHeight();
-  if (width < 1 || height < 1) {
+  auto decoder = OpenPngDecoder(png);
+  int32_t const full_width = static_cast<int32_t>(decoder.PixelWidth());
+  int32_t const full_height = static_cast<int32_t>(decoder.PixelHeight());
+  if (full_width < 1 || full_height < 1) {
     sink.Error("decode_failed", "The decoded image was empty.");
     return;
   }
+
+  uint32_t const max_dimension = wmo::OcrEngine::MaxImageDimension();
+  std::optional<wgi::BitmapBounds> crop_bounds;
+  float offset_x = 0.0f;
+  float offset_y = 0.0f;
+  int32_t target_width = full_width;
+  int32_t target_height = full_height;
+
+  if (region.has_value()) {
+    int32_t const x = ClampRoundedCoord(region->x, full_width);
+    int32_t const y = ClampRoundedCoord(region->y, full_height);
+    int32_t const right = ClampRoundedCoord(region->x + region->w, full_width);
+    int32_t const bottom =
+        ClampRoundedCoord(region->y + region->h, full_height);
+    int32_t const cw = right - x;
+    int32_t const ch = bottom - y;
+    if (cw < 8 || ch < 8) {
+      sink.Success(EncodableValue(EncodableMap{
+          {EncodableValue("width"), EncodableValue(full_width)},
+          {EncodableValue("height"), EncodableValue(full_height)},
+          {EncodableValue("lines"), EncodableValue(EncodableList{})},
+      }));
+      return;
+    }
+    target_width = cw;
+    target_height = ch;
+    offset_x = static_cast<float>(x);
+    offset_y = static_cast<float>(y);
+    crop_bounds = wgi::BitmapBounds{
+        static_cast<uint32_t>(x),
+        static_cast<uint32_t>(y),
+        static_cast<uint32_t>(cw),
+        static_cast<uint32_t>(ch),
+    };
+  }
+
   // Cast rather than compare signed against unsigned: /W4 /WX is on.
-  if (static_cast<uint32_t>(width) > max_dimension ||
-      static_cast<uint32_t>(height) > max_dimension) {
+  if (static_cast<uint32_t>(target_width) > max_dimension ||
+      static_cast<uint32_t>(target_height) > max_dimension) {
     sink.Error("image_too_large",
                "The image is larger than Windows OCR can process (" +
                    std::to_string(max_dimension) + "px per side).");
     return;
   }
 
+  wgi::SoftwareBitmap bitmap = DecodeFullOrCropped(decoder, crop_bounds);
   auto recognized = engine.RecognizeAsync(bitmap).get();
 
   EncodableList lines;
@@ -413,7 +601,9 @@ void HandleRecognize(std::vector<uint8_t> const& png, ResultSink& sink) {
     float bottom = 0.0f;
 
     for (auto const& word : line.Words()) {
-      wf::Rect const box = word.BoundingRect();
+      wf::Rect box = word.BoundingRect();
+      box.X += offset_x;
+      box.Y += offset_y;
       words.push_back(EncodableValue(RectPayload(ToUtf8(word.Text()), box)));
 
       if (!has_box) {
@@ -423,8 +613,7 @@ void HandleRecognize(std::vector<uint8_t> const& png, ResultSink& sink) {
         bottom = box.Y + box.Height;
         has_box = true;
       } else {
-        // Parenthesised so the NOMINMAX-disabled windows.h macros cannot be
-        // reintroduced by a future include and hijack these calls.
+        // Parenthesised so windows.h min/max macros cannot hijack these calls.
         left = (std::min)(left, box.X);
         top = (std::min)(top, box.Y);
         right = (std::max)(right, box.X + box.Width);
@@ -432,15 +621,6 @@ void HandleRecognize(std::vector<uint8_t> const& png, ResultSink& sink) {
       }
     }
 
-    // `OcrLine` has no bounding rect of its own in the Windows API — only its
-    // words do — so the line box is the union of the word boxes.
-    //
-    // A line with zero words yields an explicit {0,0,0,0} rather than a rect
-    // built from uninitialised or sentinel bounds. That is the same value the
-    // Dart parser already falls back to for a missing box (`_rect` defaults
-    // every component to 0.0), so an empty union lands on a value the rest of
-    // the app already handles instead of a garbage one such as
-    // {FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX}.
     wf::Rect const line_box =
         has_box ? wf::Rect{left, top, (std::max)(0.0f, right - left),
                            (std::max)(0.0f, bottom - top)}
@@ -451,11 +631,9 @@ void HandleRecognize(std::vector<uint8_t> const& png, ResultSink& sink) {
     lines.push_back(EncodableValue(payload));
   }
 
-  // No text in the image is a normal outcome: `lines` is simply empty, which
-  // Dart turns into an empty `OcrResult`.
   sink.Success(EncodableValue(EncodableMap{
-      {EncodableValue("width"), EncodableValue(width)},
-      {EncodableValue("height"), EncodableValue(height)},
+      {EncodableValue("width"), EncodableValue(full_width)},
+      {EncodableValue("height"), EncodableValue(full_height)},
       {EncodableValue("lines"), EncodableValue(lines)},
   }));
 }
@@ -523,8 +701,28 @@ void RegisterOcrHandler(flutter::FlutterEngine* engine) {
 
           // Copied into the worker: the EncodableValue behind `png` belongs to
           // the method call and dies when this handler returns.
-          RunOnWorker(std::move(sink), [bytes = *png](ResultSink& s) {
-            HandleRecognize(bytes, s);
+          // Gene - Dec, 20, 2026: parse optional pixel region map so Windows crops natively inside WIC
+          // RunOnWorker(std::move(sink), [bytes = *png](ResultSink& s) {
+          //   HandleRecognize(bytes, s);
+          // });
+          std::optional<CropRegion> region;
+          auto const region_it = args->find(EncodableValue("region"));
+          if (region_it != args->end() && !region_it->second.IsNull()) {
+            auto const* region_map =
+                std::get_if<EncodableMap>(&region_it->second);
+            CropRegion parsed{};
+            if (!region_map || !ReadFiniteDouble(*region_map, "x", &parsed.x) ||
+                !ReadFiniteDouble(*region_map, "y", &parsed.y) ||
+                !ReadFiniteDouble(*region_map, "w", &parsed.w) ||
+                !ReadFiniteDouble(*region_map, "h", &parsed.h)) {
+              sink->Error("bad_args", "invalid region");
+              return;
+            }
+            region = parsed;
+          }
+
+          RunOnWorker(std::move(sink), [bytes = *png, region](ResultSink& s) {
+            HandleRecognize(bytes, region, s);
           });
           return;
         }

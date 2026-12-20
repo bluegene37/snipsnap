@@ -449,9 +449,9 @@ class ShortcutService {
   }) async {
     final failed = <AppShortcutAction>{};
 
-    if (_isWindows) {
-      final captureService = CaptureService();
-      captureService.setGlobalHotKeyCallback((actionName) {
+    // Gene - Dec, 20, 2026: wire native menu bar/tray action callbacks on both Windows and macOS
+    if (_isWindows || _isMacOS) {
+      CaptureService().setGlobalHotKeyCallback((actionName) {
         for (final action in AppShortcutAction.values) {
           if (action.name == actionName) {
             onHotKeyTriggered(action);
@@ -459,6 +459,18 @@ class ShortcutService {
           }
         }
       });
+    }
+
+    if (_isWindows) {
+      final captureService = CaptureService();
+      // captureService.setGlobalHotKeyCallback((actionName) {
+      //   for (final action in AppShortcutAction.values) {
+      //     if (action.name == actionName) {
+      //       onHotKeyTriggered(action);
+      //       break;
+      //     }
+      //   }
+      // });
 
       final entries = <Map<String, Object>>[];
       for (final entry in shortcuts.entries) {
@@ -558,6 +570,10 @@ class ShortcutService {
   //   }
   // }
   static Future<void> unregisterGlobalHotKeys() async {
+    // Gene - Dec, 20, 2026: clear native menu bar callback on macOS during teardown too
+    if (_isMacOS) {
+      CaptureService().setGlobalHotKeyCallback(null);
+    }
     if (_isWindows) {
       CaptureService().setGlobalHotKeyCallback(null);
       try {

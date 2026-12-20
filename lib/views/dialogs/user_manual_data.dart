@@ -489,10 +489,16 @@ class UserManualData {
           description:
               'To keep global capture hotkeys working while other apps are focused, enable SnipSnap under System Settings > Privacy & Security > Accessibility.',
         ),
+        // Gene - Dec, 20, 2026: note macOS persistent menu bar alongside Windows system tray
+        // ManualSection(
+        //   title: 'Windows Tray & Crash Logs',
+        //   description:
+        //       'On Windows, SnipSnap keeps a system tray icon with a close-to-tray option so global hotkeys stay ready. If you hit an error or crash, open About SnipSnap from the overflow menu to open the local logs folder.',
+        // ),
         ManualSection(
-          title: 'Windows Tray & Crash Logs',
+          title: 'Menu Bar, System Tray & Crash Logs',
           description:
-              'On Windows, SnipSnap keeps a system tray icon with a close-to-tray option so global hotkeys stay ready. If you hit an error or crash, open About SnipSnap from the overflow menu to open the local logs folder.',
+              'On macOS, SnipSnap keeps a persistent menu bar icon with Keep in Menu Bar on Close so global hotkeys stay ready after closing the window. On Windows, the system tray icon offers Keep in Tray on Close. If you hit an error or crash, open About SnipSnap from the overflow menu to open the local logs folder.',
         ),
         ManualSection(
           title: 'Local SQLite Library',

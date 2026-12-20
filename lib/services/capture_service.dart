@@ -171,7 +171,12 @@ class CaptureService {
   @visibleForTesting
   static bool? debugIsWindowsOverride;
 
+  // Gene - Dec, 20, 2026: test override for macOS-specific native channel paths
+  @visibleForTesting
+  static bool? debugIsMacOSOverride;
+
   static bool get _isWindows => debugIsWindowsOverride ?? Platform.isWindows;
+  static bool get _isMacOS => debugIsMacOSOverride ?? Platform.isMacOS;
 
   Directory? _cachedStorageDir;
 
@@ -1448,7 +1453,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<void> setCloseToTray(bool enabled) async {
-    if (!_isWindows) return;
+    // Gene - Dec, 20, 2026: forward setCloseToTray on macOS as well as Windows
+    // if (!_isWindows) return;
+    if (!_isWindows && !_isMacOS) return;
     try {
       await _channel.invokeMethod<void>('setCloseToTray', {'enabled': enabled});
     } on MissingPluginException {

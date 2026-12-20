@@ -56,6 +56,9 @@ class CapturePlugin: NSObject {
   //     inst.stoppingSession != nil ||
   //     inst.isMainWindowHiddenForCapture
   // }
+  // Gene - Dec, 20, 2026: keep app alive when close-to-menu-bar is enabled and user has not quit
+  private static let closeToTrayDefaultsKey = "snipsnap.closeToTray"
+
   static var isCaptureOrRecordingActive: Bool {
     guard let inst = sharedInstance else { return false }
     return !inst.activeWindows.isEmpty ||
@@ -64,6 +67,70 @@ class CapturePlugin: NSObject {
       inst.stoppingSession != nil ||
       inst.scrollingEngine != nil ||
       inst.isMainWindowHiddenForCapture
+  }
+
+  static var shouldHideOnClose: Bool {
+    guard let inst = sharedInstance else { return false }
+    return inst.closeToTrayEnabled && !inst.isForceQuitting && inst.trayStatusItem != nil
+  }
+
+  static var shouldKeepAliveWithoutWindows: Bool {
+    guard let inst = sharedInstance else { return false }
+    if inst.isForceQuitting { return false }
+    return isCaptureOrRecordingActive || (inst.closeToTrayEnabled && inst.trayStatusItem != nil)
+  }
+
+  static func attachMainWindow(_ window: NSWindow) {
+    let apply = {
+      guard let inst = sharedInstance else { return }
+      inst.mainWindow = window
+      inst.installPersistentMenuBarItem()
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
+    }
+  }
+
+  static func hideMainWindowToMenuBar(_ window: NSWindow) {
+    sharedInstance?.mainWindow = window
+    window.orderOut(nil)
+  }
+
+  static func showMainWindow() {
+    let apply = {
+      let mainWin = sharedInstance?.resolveMainWindow()
+      mainWin?.makeKeyAndOrderFront(nil)
+      NSApp.activate(ignoringOtherApps: true)
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
+    }
+  }
+
+  static func prepareForTermination() {
+    guard let inst = sharedInstance else { return }
+    inst.isForceQuitting = true
+    if let item = inst.trayStatusItem {
+      NSStatusBar.system.removeStatusItem(item)
+      inst.trayStatusItem = nil
+    }
+    if let item = inst.recordingStatusItem {
+      NSStatusBar.system.removeStatusItem(item)
+      inst.recordingStatusItem = nil
+    }
+  }
+
+  override init() {
+    if UserDefaults.standard.object(forKey: Self.closeToTrayDefaultsKey) != nil {
+      self.closeToTrayEnabled = UserDefaults.standard.bool(forKey: Self.closeToTrayDefaultsKey)
+    } else {
+      self.closeToTrayEnabled = true
+    }
+    super.init()
   }
 
   private var scrollingEngine: ScrollingCaptureEngine?
@@ -79,6 +146,14 @@ class CapturePlugin: NSObject {
     sharedInstance = instance
     channel.setMethodCallHandler { call, result in
       instance.handle(call, result: result)
+    }
+    // Gene - Dec, 20, 2026: mount persistent menu bar status item at launch
+    if Thread.isMainThread {
+      instance.installPersistentMenuBarItem()
+    } else {
+      DispatchQueue.main.async {
+        instance.installPersistentMenuBarItem()
+      }
     }
   }
 
@@ -217,6 +292,14 @@ class CapturePlugin: NSObject {
   private var recordingGuideWindow: NSPanel?
   private var recordingHudWindow: NSPanel?
   private var recordingStatusItem: NSStatusItem?
+  // Gene - Dec, 20, 2026: persistent menu bar item state so macOS stays accessible after closing the window
+  private weak var mainWindow: NSWindow?
+  private var trayStatusItem: NSStatusItem?
+  private var trayMenu: NSMenu?
+  private var keepInMenuBarItem: NSMenuItem?
+  private var isRecordingStatusActive: Bool = false
+  private var closeToTrayEnabled: Bool = true
+  private var isForceQuitting: Bool = false
   private var recordingSession: MacScreenRecordingSession?
   // Gene - Nov, 13, 2026: Retain session strongly in stoppingSession until AVAssetWriter.finishWriting completes.
   private var stoppingSession: MacScreenRecordingSession?
@@ -803,7 +886,9 @@ class CapturePlugin: NSObject {
           result(nil)
           return
         }
-        let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) }) ?? NSApp.windows.first
+        // Gene - Dec, 20, 2026: use resolveMainWindow so NSStatusBarWindow is never treated as the main window
+        // let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) }) ?? NSApp.windows.first
+        let mainWin = self.resolveMainWindow()
         // Gene - Nov, 13, 2026: Capture the main window's NSScreen before ordering it out so fallback full-screen recording honors the monitor where SnipSnap was open.
         // Old implementation:
         // if visible {
@@ -1027,6 +1112,19 @@ class CapturePlugin: NSObject {
       }
       result(nil)
 
+    // Gene - Dec, 20, 2026: expose close-to-menu-bar setting to Dart to match Windows tray behavior
+    case "setCloseToTray":
+      let enabled = ((call.arguments as? [String: Any])?["enabled"] as? Bool) ?? true
+      closeToTrayEnabled = enabled
+      UserDefaults.standard.set(enabled, forKey: Self.closeToTrayDefaultsKey)
+      DispatchQueue.main.async { [weak self] in
+        self?.keepInMenuBarItem?.state = enabled ? .on : .off
+      }
+      result(true)
+
+    case "getCloseToTray":
+      result(closeToTrayEnabled)
+
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -1225,7 +1323,9 @@ class CapturePlugin: NSObject {
           let quartzH = selRect.height
           let resultString = String(format: "scrolling:%.1f:%.1f:%.1f:%.1f", quartzX, quartzY, quartzW, quartzH)
           self.finishWithResult(resultString)
-          let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) })
+          // Gene - Dec, 20, 2026: use resolveMainWindow so NSStatusBarWindow is never treated as the main window
+          // let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) })
+          let mainWin = self.resolveMainWindow()
           self.lastHiddenMainWindowScreen = mainWin?.screen
           self.isMainWindowHiddenForCapture = true
           mainWin?.orderOut(nil)
@@ -1448,7 +1548,9 @@ class CapturePlugin: NSObject {
       self.scrollingEngine?.cancel()
       self.scrollingEngine = nil
 
-      let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) }) ?? NSApp.windows.first
+      // Gene - Dec, 20, 2026: use resolveMainWindow so NSStatusBarWindow is never treated as the main window
+      // let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) }) ?? NSApp.windows.first
+      let mainWin = self.resolveMainWindow()
       var excluded: [Int] = []
       if let mainWin = mainWin {
         excluded.append(mainWin.windowNumber)
@@ -1527,7 +1629,9 @@ class CapturePlugin: NSObject {
     DispatchQueue.main.async { [weak self] in
       self?.isMainWindowHiddenForCapture = false
       self?.lastHiddenMainWindowScreen = nil
-      let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) }) ?? NSApp.windows.first
+      // Gene - Dec, 20, 2026: use resolveMainWindow so NSStatusBarWindow is never treated as the main window
+      // let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) }) ?? NSApp.windows.first
+      let mainWin = self?.resolveMainWindow()
       mainWin?.makeKeyAndOrderFront(nil)
       NSApp.activate(ignoringOtherApps: true)
     }
@@ -1633,7 +1737,11 @@ class CapturePlugin: NSObject {
       self.closeScrollingHudInternal()
 
       // Restore and activate SnipSnap's main window now that scrolling capture is complete
-      if let mainWin = NSApp.windows.first {
+      // Gene - Dec, 20, 2026: use resolveMainWindow so NSStatusBarWindow is never treated as the main window
+      // if let mainWin = NSApp.windows.first {
+      //   mainWin.makeKeyAndOrderFront(nil)
+      // }
+      if let mainWin = self.resolveMainWindow() {
         mainWin.makeKeyAndOrderFront(nil)
       }
       NSApp.activate(ignoringOtherApps: true)
@@ -2014,39 +2122,225 @@ class CapturePlugin: NSObject {
     }
   }
 
+  private func resolveMainWindow() -> NSWindow? {
+    if let w = mainWindow { return w }
+    if let w = NSApp.windows.first(where: { $0 is MainFlutterWindow }) {
+      mainWindow = w
+      return w
+    }
+    let fallback = NSApp.windows.first(where: {
+      $0.contentViewController is FlutterViewController
+    })
+    mainWindow = fallback
+    return fallback
+  }
+
   private func restoreMainWindowIfHidden() {
     isMainWindowHiddenForCapture = false
     // Gene - Nov, 13, 2026: Clear tracked hidden main window screen when restoring visibility.
     lastHiddenMainWindowScreen = nil
-    let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) }) ?? NSApp.windows.first
+    // Gene - Dec, 20, 2026: use resolveMainWindow so NSStatusBarWindow is never treated as the main window
+    // let mainWin = NSApp.windows.first(where: { !($0 is NSPanel) }) ?? NSApp.windows.first
+    let mainWin = resolveMainWindow()
     mainWin?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  private func installMenuBarStatusItem() {
-    removeMenuBarStatusItem()
-    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    if let button = item.button {
-      button.title = "● 00:00"
-      button.target = self
-      button.action = #selector(handleMenuBarStopClicked)
-      button.toolTip = "SnipSnap Recording — Click to Stop"
+  // Gene - Dec, 20, 2026: reuse one persistent NSStatusItem for both the idle menu bar icon and recording stop timer
+  // private func installMenuBarStatusItem() {
+  //   removeMenuBarStatusItem()
+  //   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+  //   if let button = item.button {
+  //     button.title = "● 00:00"
+  //     button.target = self
+  //     button.action = #selector(handleMenuBarStopClicked)
+  //     button.toolTip = "SnipSnap Recording — Click to Stop"
+  //   }
+  //   recordingStatusItem = item
+  // }
+  //
+  // private func updateMenuBarStatusItem(elapsedMs: Int, isPaused: Bool) {
+  //   guard let button = recordingStatusItem?.button else { return }
+  //   let secsTotal = max(0, elapsedMs / 1000)
+  //   let prefix = isPaused ? "❚❚" : "●"
+  //   button.title = String(format: "%@ %02d:%02d", prefix, secsTotal / 60, secsTotal % 60)
+  // }
+  //
+  // private func removeMenuBarStatusItem() {
+  //   if let item = recordingStatusItem {
+  //     NSStatusBar.system.removeStatusItem(item)
+  //     recordingStatusItem = nil
+  //   }
+  // }
+  private func makeMenuBarIcon() -> NSImage? {
+    if let symbol = NSImage(
+      systemSymbolName: "camera.viewfinder",
+      accessibilityDescription: "SnipSnap"
+    ) ?? NSImage(
+      systemSymbolName: "viewfinder",
+      accessibilityDescription: "SnipSnap"
+    ) {
+      symbol.isTemplate = true
+      return symbol
     }
-    recordingStatusItem = item
+    if let appIcon = NSApp.applicationIconImage?.copy() as? NSImage {
+      appIcon.size = NSSize(width: 18, height: 18)
+      return appIcon
+    }
+    return nil
+  }
+
+  private func buildTrayMenu() -> NSMenu {
+    let menu = NSMenu()
+    let openItem = NSMenuItem(
+      title: "Open SnipSnap",
+      action: #selector(handleMenuBarOpenClicked),
+      keyEquivalent: ""
+    )
+    openItem.target = self
+    menu.addItem(openItem)
+    menu.addItem(NSMenuItem.separator())
+
+    let areaItem = NSMenuItem(
+      title: "Area Snip",
+      action: #selector(handleMenuBarAreaSnipClicked),
+      keyEquivalent: ""
+    )
+    areaItem.target = self
+    menu.addItem(areaItem)
+
+    let fullItem = NSMenuItem(
+      title: "Full Screen Snip",
+      action: #selector(handleMenuBarFullScreenClicked),
+      keyEquivalent: ""
+    )
+    fullItem.target = self
+    menu.addItem(fullItem)
+
+    let scrollItem = NSMenuItem(
+      title: "Panoramic Scroll",
+      action: #selector(handleMenuBarScrollingClicked),
+      keyEquivalent: ""
+    )
+    scrollItem.target = self
+    menu.addItem(scrollItem)
+
+    let recordItem = NSMenuItem(
+      title: "Record Area",
+      action: #selector(handleMenuBarRecordAreaClicked),
+      keyEquivalent: ""
+    )
+    recordItem.target = self
+    menu.addItem(recordItem)
+
+    menu.addItem(NSMenuItem.separator())
+
+    let keepItem = NSMenuItem(
+      title: "Keep in Menu Bar on Close",
+      action: #selector(handleMenuBarToggleCloseToTrayClicked),
+      keyEquivalent: ""
+    )
+    keepItem.target = self
+    keepItem.state = closeToTrayEnabled ? .on : .off
+    keepInMenuBarItem = keepItem
+    menu.addItem(keepItem)
+
+    menu.addItem(NSMenuItem.separator())
+
+    let quitItem = NSMenuItem(
+      title: "Quit SnipSnap",
+      action: #selector(handleMenuBarQuitClicked),
+      keyEquivalent: ""
+    )
+    quitItem.target = self
+    menu.addItem(quitItem)
+    return menu
+  }
+
+  private func installPersistentMenuBarItem() {
+    if trayStatusItem != nil { return }
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    trayStatusItem = item
+    trayMenu = buildTrayMenu()
+    applyIdleMenuBarAppearance()
+  }
+
+  private func applyIdleMenuBarAppearance() {
+    guard let item = trayStatusItem else { return }
+    isRecordingStatusActive = false
+    item.menu = trayMenu
+    if let button = item.button {
+      button.image = makeMenuBarIcon()
+      button.title = ""
+      button.toolTip = "SnipSnap"
+      button.target = nil
+      button.action = nil
+    }
+  }
+
+  private func installMenuBarStatusItem() {
+    installPersistentMenuBarItem()
+    guard let item = trayStatusItem, let button = item.button else { return }
+    isRecordingStatusActive = true
+    item.menu = nil
+    button.image = nil
+    button.title = "● 00:00"
+    button.target = self
+    button.action = #selector(handleMenuBarStopClicked)
+    button.toolTip = "SnipSnap Recording - Click to Stop"
   }
 
   private func updateMenuBarStatusItem(elapsedMs: Int, isPaused: Bool) {
-    guard let button = recordingStatusItem?.button else { return }
+    guard isRecordingStatusActive, let button = trayStatusItem?.button else { return }
     let secsTotal = max(0, elapsedMs / 1000)
     let prefix = isPaused ? "❚❚" : "●"
     button.title = String(format: "%@ %02d:%02d", prefix, secsTotal / 60, secsTotal % 60)
   }
 
   private func removeMenuBarStatusItem() {
-    if let item = recordingStatusItem {
-      NSStatusBar.system.removeStatusItem(item)
-      recordingStatusItem = nil
+    applyIdleMenuBarAppearance()
+  }
+
+  private func triggerMenuBarAction(_ action: String) {
+    let send: () -> Void = { [weak self] in
+      self?.channel?.invokeMethod("onGlobalHotKey", arguments: ["action": action])
     }
+    if Thread.isMainThread {
+      send()
+    } else {
+      DispatchQueue.main.async(execute: send)
+    }
+  }
+
+  @objc private func handleMenuBarOpenClicked() {
+    CapturePlugin.showMainWindow()
+  }
+
+  @objc private func handleMenuBarAreaSnipClicked() {
+    triggerMenuBarAction("interactiveSnip")
+  }
+
+  @objc private func handleMenuBarFullScreenClicked() {
+    triggerMenuBarAction("fullScreenSnip")
+  }
+
+  @objc private func handleMenuBarScrollingClicked() {
+    triggerMenuBarAction("scrollingSnip")
+  }
+
+  @objc private func handleMenuBarRecordAreaClicked() {
+    triggerMenuBarAction("recordArea")
+  }
+
+  @objc private func handleMenuBarToggleCloseToTrayClicked() {
+    closeToTrayEnabled.toggle()
+    UserDefaults.standard.set(closeToTrayEnabled, forKey: Self.closeToTrayDefaultsKey)
+    keepInMenuBarItem?.state = closeToTrayEnabled ? .on : .off
+  }
+
+  @objc private func handleMenuBarQuitClicked() {
+    isForceQuitting = true
+    NSApp.terminate(nil)
   }
 
   // Gene - Nov, 13, 2026: Ignore duplicate stop clicks and send error dictionary when finalization fails so Dart always resets UI recording state.

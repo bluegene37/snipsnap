@@ -315,4 +315,74 @@ void main() {
       );
     },
   );
+
+  // Gene - Dec, 20, 2026: verify Windows ChannelOcrEngine uses native region crop automatically
+  test(
+    'routes region OCR directly through ChannelOcrEngine on Windows by default',
+    () async {
+      OcrService.debugIsMacOSOverride = false;
+      OcrService.debugIsWindowsOverride = true;
+      addTearDown(() {
+        OcrService.debugIsMacOSOverride = null;
+        OcrService.debugIsWindowsOverride = null;
+      });
+
+      const ocrChannel = MethodChannel('snipsnap/ocr');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(ocrChannel, (MethodCall call) async {
+            calls.add(call);
+            if (call.method == 'availability') {
+              return <Object?, Object?>{
+                'available': true,
+                'languages': <Object?>['en-US'],
+              };
+            }
+            return <Object?, Object?>{
+              'width': 400,
+              'height': 200,
+              'lines': <Object?>[
+                <Object?, Object?>{
+                  'text': 'Windows crop line',
+                  'x': 20.0,
+                  'y': 30.0,
+                  'w': 80.0,
+                  'h': 18.0,
+                  'confidence': 1.0,
+                  'words': <Object?>[],
+                },
+              ],
+            };
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(ocrChannel, null);
+      });
+
+      final path = await _writePng(tempDir, 400, 200);
+      final rawBytes = await File(path).readAsBytes();
+      final winService = OcrService(engine: const ChannelOcrEngine());
+
+      final result = await winService.recognizeCapture(
+        imagePath: path,
+        cacheKey: 'k',
+        regionPx: const Rect.fromLTWH(20, 30, 100, 50),
+      );
+
+      final recognizeCalls = calls
+          .where((c) => c.method == 'recognize')
+          .toList();
+      expect(recognizeCalls, hasLength(1));
+      final args = recognizeCalls.single.arguments as Map<Object?, Object?>;
+      expect(args['png'], rawBytes);
+      expect(args['region'], <String, double>{
+        'x': 20.0,
+        'y': 30.0,
+        'w': 100.0,
+        'h': 50.0,
+      });
+      expect(result.imageSize, const Size(400, 200));
+      expect(result.plainText, 'Windows crop line');
+    },
+  );
 }

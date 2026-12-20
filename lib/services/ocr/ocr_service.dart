@@ -29,9 +29,21 @@ class OcrService {
   @visibleForTesting
   bool? debugUseNativeRegionCropOverride;
 
+  // Gene - Dec, 20, 2026: enable native region cropping on Windows as well as macOS
+  @visibleForTesting
+  static bool? debugIsMacOSOverride;
+
+  @visibleForTesting
+  static bool? debugIsWindowsOverride;
+
+  // bool get _useNativeRegionCrop =>
+  //     debugUseNativeRegionCropOverride ??
+  //     (Platform.isMacOS && engine is ChannelOcrEngine);
   bool get _useNativeRegionCrop =>
       debugUseNativeRegionCropOverride ??
-      (Platform.isMacOS && engine is ChannelOcrEngine);
+      (((debugIsMacOSOverride ?? Platform.isMacOS) ||
+              (debugIsWindowsOverride ?? Platform.isWindows)) &&
+          engine is ChannelOcrEngine);
 
   OcrService({OcrEngine? engine}) : engine = engine ?? _engineForPlatform();
 

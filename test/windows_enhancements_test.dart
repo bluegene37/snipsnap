@@ -90,6 +90,8 @@ void main() {
     ShortcutService.debugIsWindowsOverride = null;
     ShortcutService.debugIsMacOSOverride = null;
     CaptureService.debugIsWindowsOverride = null;
+    // Gene - Dec, 20, 2026: reset macOS platform override between tests
+    CaptureService.debugIsMacOSOverride = null;
     CaptureService.resetNativeCallbacksForTesting();
     StorageService.debugSaveFileOverride = null;
 
@@ -358,6 +360,59 @@ void main() {
       expect(captureCalls[4].method, 'setCloseToTray');
       expect(captureCalls[4].arguments, {'enabled': false});
     });
+
+    // Gene - Dec, 20, 2026: verify macOS forwards setCloseToTray and receives menu bar actions through ShortcutService
+    test('setCloseToTray invokes native channel on macOS', () async {
+      CaptureService.debugIsWindowsOverride = false;
+      CaptureService.debugIsMacOSOverride = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(captureChannel, (MethodCall call) async {
+            captureCalls.add(call);
+            return true;
+          });
+
+      await CaptureService().setCloseToTray(false);
+
+      expect(captureCalls, hasLength(1));
+      expect(captureCalls.single.method, 'setCloseToTray');
+      expect(captureCalls.single.arguments, {'enabled': false});
+    });
+
+    test(
+      'ShortcutService wires and clears onGlobalHotKey callback on macOS',
+      () async {
+        ShortcutService.debugIsWindowsOverride = false;
+        ShortcutService.debugIsMacOSOverride = true;
+
+        final triggered = <AppShortcutAction>[];
+        await ShortcutService.registerGlobalHotKeys(
+          shortcuts: ShortcutService.getDefaultShortcuts(),
+          onHotKeyTriggered: triggered.add,
+        );
+
+        const codec = StandardMethodCodec();
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+              'snipsnap/capture',
+              codec.encodeMethodCall(
+                const MethodCall('onGlobalHotKey', {'action': 'scrollingSnip'}),
+              ),
+              (_) {},
+            );
+        expect(triggered, [AppShortcutAction.scrollingSnip]);
+
+        await ShortcutService.unregisterGlobalHotKeys();
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+              'snipsnap/capture',
+              codec.encodeMethodCall(
+                const MethodCall('onGlobalHotKey', {'action': 'recordArea'}),
+              ),
+              (_) {},
+            );
+        expect(triggered, [AppShortcutAction.scrollingSnip]);
+      },
+    );
   });
 
   group('ScreenRecordingController restart vs cancel restoreWindow', () {
@@ -779,6 +834,82 @@ void main() {
         expect(runLoopBody.indexOf('render_dev.Reset();'), lessThan(runMfIdx));
         expect(runLoopBody.indexOf('enumerator.Reset();'), lessThan(runMfIdx));
         expect(runLoopBody.indexOf('attrs.Reset();'), lessThan(runMfIdx));
+      },
+    );
+
+    // Gene - Dec, 20, 2026: guard Windows native OCR crop and macOS persistent menu bar invariants
+    test('Windows OCR handler crops regions natively via WIC safely', () {
+      final ocrCpp = readActiveRunnerSource('ocr_handler.cpp');
+
+      expect(ocrCpp.contains('std::get<'), isFalse);
+      expect(ocrCpp.contains('std::get_if<EncodableMap>'), isTrue);
+      expect(ocrCpp.contains('std::isfinite('), isTrue);
+      expect(ocrCpp.contains('BitmapTransform'), isTrue);
+      expect(ocrCpp.contains('BitmapBounds'), isTrue);
+      expect(ocrCpp.contains('GetSoftwareBitmapAsync('), isTrue);
+      expect(ocrCpp.contains('box.X += offset_x;'), isTrue);
+      expect(ocrCpp.contains('box.Y += offset_y;'), isTrue);
+      expect(ocrCpp.contains('EncodableValue(full_width)'), isTrue);
+      expect(ocrCpp.contains('EncodableValue(full_height)'), isTrue);
+    });
+
+    test(
+      'macOS runner mounts persistent menu bar item and hides main window on close',
+      () {
+        final root = findRepoRoot();
+        String readMac(String name) {
+          final file = File(p.join(root.path, 'macos', 'Runner', name));
+          expect(file.existsSync(), isTrue, reason: 'Missing ${file.path}');
+          return stripCppComments(file.readAsStringSync());
+        }
+
+        final captureSwift = readMac('CapturePlugin.swift');
+        final windowSwift = readMac('MainFlutterWindow.swift');
+        final appDelegateSwift = readMac('AppDelegate.swift');
+
+        expect(captureSwift.contains('trayStatusItem'), isTrue);
+        expect(captureSwift.contains('case "setCloseToTray":'), isTrue);
+        expect(
+          captureSwift.contains('private func resolveMainWindow()'),
+          isTrue,
+        );
+        expect(captureSwift.contains('"onGlobalHotKey"'), isTrue);
+        expect(captureSwift.contains('Keep in Menu Bar on Close'), isTrue);
+
+        final withoutResolve = captureSwift.replaceFirst(
+          sliceBetween(
+            captureSwift,
+            'private func resolveMainWindow()',
+            'private func restoreMainWindowIfHidden()',
+          ),
+          '',
+        );
+        expect(
+          withoutResolve.contains('NSApp.windows.first'),
+          isFalse,
+          reason:
+              'Main window lookups must go through resolveMainWindow() once NSStatusBarWindow exists',
+        );
+
+        expect(windowSwift.contains('NSWindowDelegate'), isTrue);
+        expect(
+          windowSwift.contains('CapturePlugin.attachMainWindow(self)'),
+          isTrue,
+        );
+        expect(windowSwift.contains('func windowShouldClose('), isTrue);
+        expect(windowSwift.contains('CapturePlugin.shouldHideOnClose'), isTrue);
+
+        expect(
+          appDelegateSwift.contains('applicationShouldHandleReopen('),
+          isTrue,
+        );
+        expect(appDelegateSwift.contains('applicationWillTerminate('), isTrue);
+        expect(
+          appDelegateSwift.contains(
+            'CapturePlugin.shouldKeepAliveWithoutWindows',
+          ),
+          isTrue,
+        );
       },
     );
   });
