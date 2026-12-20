@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/bluegene37/snipsnap/actions/workflows/ci.yml"><img src="https://github.com/bluegene37/snipsnap/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
-  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.47+-02569B.svg?logo=flutter" alt="Flutter" /></a>
+  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.50+-02569B.svg?logo=flutter" alt="Flutter" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License" /></a>
   <a href="RELEASING.md"><img src="https://img.shields.io/badge/Version-1.0.18-orange.svg" alt="Version" /></a>
   <a href="#downloads--installation"><img src="https://img.shields.io/badge/Platforms-macOS%20|%20Windows%20|%20Linux-lightgrey.svg" alt="Platforms" /></a>
@@ -87,7 +87,7 @@ On Windows and Linux, `Cmd` maps to `Ctrl`. Global capture hotkeys can be change
 
 ### Prerequisites
 
-- [Flutter SDK](https://flutter.dev/docs/get-started/install) (3.47+ recommended)
+- [Flutter SDK](https://flutter.dev/docs/get-started/install) (3.50+ recommended)
 - Rust toolchain (`cargo`) for `native/snipsnap_core`
 - **macOS**: Xcode 14+ and Command Line Tools (deployment target 13.0 for ScreenCaptureKit)
 - **Windows**: Visual Studio 2022 (Desktop development with C++) and optionally Inno Setup 6

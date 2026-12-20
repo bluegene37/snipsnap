@@ -22,7 +22,9 @@ permissions:
   contents: write
 
 env:
-  FLUTTER_VERSION: '3.47.1'
+  # Gene - Dec, 20, 2026: align release builds with Flutter 3.50.1 for material_ui and google_fonts 9.0
+  # FLUTTER_VERSION: '3.47.1'
+  FLUTTER_VERSION: '3.50.1'
 
 jobs:
   # Gene - Dec, 2, 2026: disabled Windows Inno Setup installer job; Windows ships via Microsoft Store MSIX below.

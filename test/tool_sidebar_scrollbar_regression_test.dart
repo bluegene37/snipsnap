@@ -3,7 +3,9 @@
 // sat below the fold with nothing to say the rail continued.
 // Found by /qa on 2026-09-02
 // Report: .gstack/qa-reports/qa-report-snipsnap-2026-09-02.md
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snipsnap/utils/constants.dart';
 import 'package:snipsnap/utils/snip_theme.dart';

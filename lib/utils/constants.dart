@@ -1,4 +1,6 @@
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Tools whose stroke weight is set by dragging the mark itself, not by the
 /// properties slider.

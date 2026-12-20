@@ -7,7 +7,9 @@ on:
     branches: [main]
 
 env:
-  FLUTTER_VERSION: '3.47.1'
+  # Gene - Dec, 20, 2026: align CI with Flutter 3.50.1 for material_ui and google_fonts 9.0
+  # FLUTTER_VERSION: '3.47.1'
+  FLUTTER_VERSION: '3.50.1'
 
 jobs:
   validate:

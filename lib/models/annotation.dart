@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../utils/canvas_projection.dart';
 import '../utils/constants.dart';
 

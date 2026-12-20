@@ -1,5 +1,7 @@
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 // Gene - Dec, 8, 2026: import StorageService to disable file_picker sandbox entitlement checks
 import '../../services/storage_service.dart';

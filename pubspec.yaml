@@ -46,31 +46,50 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # Gene - Dec, 20, 2026: add standalone material_ui package for Flutter 3.50
+  material_ui: ^1.14.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   # Gene - Oct, 27, 2026: Reverted cupertino_icons to ^1.0.8 compatible with current project SDK.
   # cupertino_icons: ^2.0.0
-  cupertino_icons: ^1.0.8
-  path_provider: ^2.1.6
+  # Gene - Dec, 20, 2026: upgrade cupertino_icons for Flutter 3.50
+  # cupertino_icons: ^1.0.8
+  cupertino_icons: ^2.0.0
+  # Gene - Dec, 20, 2026: bump path_provider
+  # path_provider: ^2.1.6
+  path_provider: ^2.1.7
   path: ^1.9.1
   # Gene - Dec, 02, 2026: Bumped file_picker to ^13.4.0 for non-deprecated FilePicker.pickDirectory API.
   # file_picker: ^13.1.0
-  file_picker: ^13.4.0
+  # Gene - Dec, 20, 2026: bump file_picker
+  # file_picker: ^13.4.0
+  file_picker: ^13.6.3
   # Gene - Oct, 27, 2026: Pinned google_fonts to ^8.2.1. google_fonts 9.0.0 introduces breaking material_ui dependency whose TextTheme conflicts with Flutter SDK's TextTheme.
   # google_fonts: ^9.0.0
-  google_fonts: ^8.2.1
-  uuid: ^4.6.0
+  # Gene - Dec, 20, 2026: move to google_fonts 9.0.0 now that the app uses material_ui
+  # google_fonts: ^8.2.1
+  google_fonts: ^9.0.0
+  # Gene - Dec, 20, 2026: bump uuid
+  # uuid: ^4.6.0
+  uuid: ^4.7.0
   image: ^4.9.1
+  # Gene - Dec, 20, 2026: keep hotkey_manager on 0.2.3 for now; 0.4.1 moves to nativeapi FFI and drops the MethodChannel used in tests
   hotkey_manager: ^0.2.3
-  drift: ^2.34.3
+  # Gene - Dec, 20, 2026: bump drift
+  # drift: ^2.34.3
+  drift: ^2.36.0
   # Direct use in SandboxMigration.repairCapturePaths, which rewrites
   # capture paths inside the copied database before drift ever opens it.
-  sqlite3: ^3.5.2
-  sqlite3_flutter_libs: ^0.6.0+eol
+  # Gene - Dec, 20, 2026: bump sqlite3 and drop EOL sqlite3_flutter_libs (3.x bundles SQLite via build hooks)
+  # sqlite3: ^3.5.2
+  # sqlite3_flutter_libs: ^0.6.0+eol
+  sqlite3: ^3.9.3
   shared_preferences: ^2.5.5
   # Gene - Oct, 22, 2026: Added pdf package for exporting screenshot captures as PDF documents.
-  pdf: ^3.13.1
+  # Gene - Dec, 20, 2026: bump pdf
+  # pdf: ^3.13.1
+  pdf: ^3.14.0
 
 dev_dependencies:
   flutter_test:
@@ -85,8 +104,11 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
-  drift_dev: ^2.34.5
-  build_runner: ^2.15.1
+  # Gene - Dec, 20, 2026: bump drift_dev and build_runner alongside drift 2.36
+  # drift_dev: ^2.34.5
+  # build_runner: ^2.15.1
+  drift_dev: ^2.36.0
+  build_runner: ^2.17.2
   dmg: ^0.1.10
   flutter_launcher_icons: ^0.14.4
   msix: ^3.16.7

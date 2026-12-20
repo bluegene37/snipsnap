@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:drift/drift.dart';
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../database/app_database.dart';
 import '../models/annotation.dart';
 import '../models/app_shortcut.dart';

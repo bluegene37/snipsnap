@@ -1,7 +1,9 @@
 // Gene - Nov, 25, 2026: Added CaptureHistoryDialog to browse all/older captures grouped by calendar date or jump to the Captures folder.
 import 'dart:io';
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import '../../models/capture_item.dart';
 import '../../services/storage_service.dart';

@@ -4,7 +4,9 @@
 // Run with:
 //   flutter run -d macos -t tool/qa_overlay_driver_main.dart
 // Never ship this target; it is driver-instrumented.
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_driver/driver_extension.dart';
 import 'package:snipsnap/views/capture/capture_overlay.dart';
 

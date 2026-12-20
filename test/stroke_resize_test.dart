@@ -2,7 +2,9 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 // Gene - Nov, 23, 2026: Import services for Shift-key angle snapping tests on linear endpoint handles.
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

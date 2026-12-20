@@ -1,5 +1,7 @@
 // Gene - Oct, 27, 2026: ScrollingCaptureHud provides live panoramic scrolling capture statistics and actions.
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/scrolling/scrolling_capture_controller.dart';

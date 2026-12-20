@@ -1,5 +1,7 @@
 // Gene - Nov, 08, 2026: Widget tests for VideoCapturePlayerView in light and dark SnipTheme.
-import 'package:flutter/material.dart';
+// Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
+// import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snipsnap/models/capture_item.dart';
 import 'package:snipsnap/services/capture_service.dart';
