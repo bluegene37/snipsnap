@@ -85,6 +85,8 @@
 // Gene - Dec, 01, 2026: Include crash_reporter.h for zero-overhead native breadcrumbs and logs path lookup.
 #include "crash_reporter.h"
 #include "dxgi_capture.h"
+// Gene - Dec, 20, 2026: floating pin window helpers
+#include "pin_window.h"
 #include "resource.h"
 #include "scrolling_capture_engine.h"
 #include "snipsnap_core.h"
@@ -7086,6 +7088,40 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           return;
         }
 
+        // Gene - Dec, 20, 2026: floating always-on-top pin window handlers
+        if (method == "pinImage") {
+          const auto* args_map =
+              std::get_if<EncodableMap>(call.arguments());
+          if (!args_map) {
+            result->Success(EncodableValue());
+            return;
+          }
+          const auto bytes_it = args_map->find(EncodableValue("bytes"));
+          if (bytes_it == args_map->end()) {
+            result->Success(EncodableValue());
+            return;
+          }
+          const auto* vec =
+              std::get_if<std::vector<uint8_t>>(&bytes_it->second);
+          if (!vec || vec->empty()) {
+            result->Success(EncodableValue());
+            return;
+          }
+          const std::string title = get_str("title");
+          const std::string pin_id = CreateFloatingPinWindow(*vec, title);
+          if (pin_id.empty()) {
+            result->Success(EncodableValue());
+          } else {
+            result->Success(EncodableValue(pin_id));
+          }
+          return;
+        }
+
+        if (method == "closeAllPins") {
+          result->Success(EncodableValue(CloseAllFloatingPinWindows()));
+          return;
+        }
+
         result->NotImplemented();
       });
 }
@@ -7204,6 +7240,8 @@ void ShutdownCaptureHandler() {
   RecordCrashBreadcrumb("ShutdownCaptureHandler:enter");
   DestroyAllVideoPlayers();
   CloseInteractiveOverlay();
+  // Gene - Dec, 20, 2026: destroy any open floating pin windows on shutdown
+  CloseAllFloatingPinWindows();
   // Gene - Nov, 20, 2026: Tear down active Windows scrolling capture engine before engine destruction.
   if (g_scrolling_engine) {
     g_scrolling_engine->Cancel();

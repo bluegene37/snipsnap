@@ -1879,4 +1879,32 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
       return null;
     }
   }
+
+  // Gene - Dec, 20, 2026: float an image in an always-on-top native pin window
+  Future<String?> pinImageToScreen({
+    required Uint8List pngBytes,
+    String? title,
+  }) async {
+    if (!(_isMacOS || _isWindows) || pngBytes.isEmpty) return null;
+    try {
+      final result = await _channel.invokeMethod<String?>('pinImage', {
+        'bytes': pngBytes,
+        if (title != null && title.isNotEmpty) 'title': title,
+      });
+      return (result != null && result.isNotEmpty) ? result : null;
+    } catch (e) {
+      debugPrint('SnipSnap pinImageToScreen error: $e');
+      return null;
+    }
+  }
+
+  Future<int> closeAllPins() async {
+    if (!(_isMacOS || _isWindows)) return 0;
+    try {
+      return await _channel.invokeMethod<int>('closeAllPins') ?? 0;
+    } catch (e) {
+      debugPrint('SnipSnap closeAllPins error: $e');
+      return 0;
+    }
+  }
 }

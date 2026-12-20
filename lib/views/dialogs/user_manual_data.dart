@@ -378,6 +378,46 @@ class UserManualData {
         ),
       ],
     ),
+    // Gene - Dec, 20, 2026: add floating screen pinning manual topic
+    ManualTopic(
+      id: 'screen_pinning',
+      title: 'Floating Screen Pins',
+      subtitle: 'Keep screenshots floating above other apps as a reference',
+      icon: Icons.push_pin_rounded,
+      keywords: [
+        'pin',
+        'pinned',
+        'float',
+        'floating',
+        'always on top',
+        'reference',
+        'opacity',
+        'transparent',
+        'stick',
+      ],
+      sections: [
+        ManualSection(
+          title: 'Pinning a Capture to the Screen',
+          description:
+              'Float any still capture or annotated image in a borderless always-on-top window on macOS and Windows. Screen pinning is not yet available on Linux.',
+          steps: [
+            'Open a capture in the editor and click Pin in the top header bar, or press Cmd+Shift+T (macOS) / Ctrl+Shift+T (Windows).',
+            'Drag anywhere on the pinned image to reposition it, or drag its edges to resize while keeping the aspect ratio.',
+            'Press Escape, double-click the image, or use the close button to dismiss the pin.',
+          ],
+          shortcuts: ['Cmd+Shift+T'],
+        ),
+        ManualSection(
+          title: 'Controls & Context Menu',
+          description:
+              'Adjust opacity or manage open pins without leaving the app you are working in:',
+          steps: [
+            'macOS: Hover over a pin to reveal the opacity slider, Copy Image button, and Close button. Right-click for opacity presets, Reset Size, Copy Image, Always on Top, Close Pin, and Close All Pins.',
+            'Windows: Hover to reveal the close chip, hold Shift and scroll to change opacity, or hold Ctrl and scroll to zoom. Right-click for opacity presets, Reset Size, Always on Top, Close Pin, and Close All Pins.',
+          ],
+        ),
+      ],
+    ),
     ManualTopic(
       id: 'shortcuts_guide',
       title: 'Keyboard Shortcuts',
@@ -431,6 +471,8 @@ class UserManualData {
             'Toggle Screenshots Tray: Cmd + H / Ctrl + H',
             'Flatten Annotations into Bitmap: Cmd + Shift + F / Ctrl + Shift + F',
             'Clear All Annotations: Cmd + Shift + K / Ctrl + Shift + K',
+            // Gene - Dec, 20, 2026: list Pin to Screen default shortcut
+            'Pin to Screen: Cmd + Shift + T / Ctrl + Shift + T',
             'User Guide & Help: F1 or Cmd + ?',
           ],
           shortcuts: [
@@ -443,6 +485,7 @@ class UserManualData {
             'Cmd+H',
             'Cmd+Shift+F',
             'Cmd+Shift+K',
+            'Cmd+Shift+T',
             'F1',
           ],
         ),

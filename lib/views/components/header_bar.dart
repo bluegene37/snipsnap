@@ -65,6 +65,8 @@ class HeaderBar extends StatelessWidget {
   final VoidCallback onCopyToClipboard;
   final VoidCallback onSaveAs;
   final VoidCallback? onFlattenCanvas;
+  // Gene - Dec, 20, 2026: callback for floating the active capture as a pinned window
+  final VoidCallback? onPinToScreen;
   final VoidCallback onToggleSidebar;
   final VoidCallback onOpenShortcutSettings;
   final VoidCallback onToggleThemeMode;
@@ -131,6 +133,7 @@ class HeaderBar extends StatelessWidget {
     required this.onCopyToClipboard,
     required this.onSaveAs,
     this.onFlattenCanvas,
+    this.onPinToScreen,
     required this.onToggleSidebar,
     this.onToggleProperties,
     this.isPropertiesOpen = true,
@@ -864,6 +867,18 @@ class HeaderBar extends StatelessWidget {
               '(${_shortcut(AppShortcutAction.copyToClipboard, 'Cmd+C')})',
           onPressed: onCopyToClipboard,
           enabled: hasCapture,
+        ),
+        const SizedBox(width: 6),
+        // Gene - Dec, 20, 2026: pin button to float active capture above other windows
+        _HeaderButton(
+          icon: Icons.push_pin_outlined,
+          label: 'Pin',
+          showLabel: showLabels,
+          tooltip:
+              'Pin to Screen '
+              '(${_shortcut(AppShortcutAction.pinToScreen, 'Cmd+Shift+T')})',
+          onPressed: onPinToScreen,
+          enabled: hasCapture && onPinToScreen != null,
         ),
         const SizedBox(width: 6),
         _HeaderButton(

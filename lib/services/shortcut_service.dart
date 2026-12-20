@@ -144,6 +144,15 @@ class ShortcutService {
       ctrl: !Platform.isMacOS,
       shift: true,
     ),
+    // Gene - Dec, 20, 2026: default in-app shortcut for floating pin window
+    AppShortcutAction.pinToScreen: CustomShortcut(
+      action: AppShortcutAction.pinToScreen,
+      keyId: LogicalKeyboardKey.keyT.keyId,
+      keyLabel: 'T',
+      meta: Platform.isMacOS,
+      ctrl: !Platform.isMacOS,
+      shift: true,
+    ),
   };
 
   static Map<AppShortcutAction, CustomShortcut> getDefaultShortcuts() {

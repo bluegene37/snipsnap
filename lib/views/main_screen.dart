@@ -1527,6 +1527,9 @@ class _MainScreenState extends State<MainScreen> {
         return () => setState(() => _isSidebarOpen = !_isSidebarOpen);
       case AppShortcutAction.flattenCanvas:
         return _annotations.isNotEmpty ? _handleFlattenCanvas : null;
+      // Gene - Dec, 20, 2026: wire Pin to Screen shortcut to floating pin window handler
+      case AppShortcutAction.pinToScreen:
+        return _handlePinToScreen;
     }
   }
 
@@ -4100,6 +4103,59 @@ class _MainScreenState extends State<MainScreen> {
     });
   }
 
+  // Gene - Dec, 20, 2026: open the current capture in a native always-on-top pin window
+  Future<void> _handlePinToScreen() async {
+    final capture = _activeCapture;
+    if (capture == null) {
+      _showToast('No capture to pin!');
+      return;
+    }
+    if (capture.isVideo) {
+      _showToast('Video recordings cannot be pinned.');
+      return;
+    }
+    if (!(Platform.isMacOS || Platform.isWindows)) {
+      _showToast('Pin to Screen is available on macOS and Windows.');
+      return;
+    }
+
+    if (_pendingCanvasExpansion != null) {
+      await _pendingCanvasExpansion;
+    }
+
+    if (_annotations.isEmpty && File(capture.filePath).existsSync()) {
+      try {
+        final rawBytes = await File(capture.filePath).readAsBytes();
+        final pinId = await _captureService.pinImageToScreen(
+          pngBytes: rawBytes,
+          title: capture.title,
+        );
+        _showToast(
+          pinId != null ? 'Pinned capture to screen!' : 'Failed to pin capture',
+        );
+      } catch (e) {
+        debugPrint('SnipSnap pin error: $e');
+        _showToast('Failed to pin capture');
+      }
+      return;
+    }
+
+    await _runBusy('Pinning\u2026', () async {
+      final bytes = await _renderAnnotatedBytes();
+      if (bytes == null) {
+        _showToast('Failed to render screenshot bytes');
+        return;
+      }
+      final pinId = await _captureService.pinImageToScreen(
+        pngBytes: bytes,
+        title: capture.title,
+      );
+      _showToast(
+        pinId != null ? 'Pinned capture to screen!' : 'Failed to pin capture',
+      );
+    });
+  }
+
   Future<void> _handleSaveAs() async {
     // Bound once, up front. The dialog opened below can outlive the selection
     // by minutes: deleting the last capture while it sits open used to make
@@ -4943,6 +4999,7 @@ class _MainScreenState extends State<MainScreen> {
                         onFlattenCanvas: _annotations.isNotEmpty
                             ? _handleFlattenCanvas
                             : null,
+                        onPinToScreen: _handlePinToScreen,
                         onToggleSidebar: () =>
                             setState(() => _isSidebarOpen = !_isSidebarOpen),
                         onToggleProperties: () => setState(

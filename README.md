@@ -28,6 +28,7 @@
   - Text labels, pixel ruler, flood fill, eyedropper color picker, and blur/pixelate/solid redaction
   - Cut-and-move image patches, crop and transparent canvas expansion, and pasting or inserting images onto the active canvas
 - **On-Device OCR (macOS and Windows)**: Extract text from a dragged region or the full screenshot using Apple Vision on macOS and `Windows.Media.Ocr` on Windows. Extracted text copies to the clipboard automatically and can be inserted as a text annotation.
+- **Floating Screen Pins (macOS and Windows)**: Pin the active capture into a borderless always-on-top reference window with `Cmd+Shift+T` / `Ctrl+Shift+T`. Adjust opacity, resize with locked aspect ratio, toggle Always on Top, reset size, or close pins from the hover controls or right-click menu.
 - **Local SQLite Capture Library**: Captures, videos, and annotations stay on your machine in a Drift/SQLite database. The bottom tray shows the last 7 days, and the Archive browser groups older items by date with title, date, and media-type filtering.
 - **Export & Save-As Framing**: Copy directly to the clipboard or save as PNG, JPEG (with quality slider), or single-page PDF (`Match Image`, `A4 Paper`, or `US Letter`). Optional framing inside Save As adds padding (`32px`/`64px`), rounded corners (`12px`/`24px`), drop shadows, and five gradient backgrounds.
 
@@ -79,6 +80,7 @@ On Windows and Linux, `Cmd` maps to `Ctrl`. Global capture hotkeys can be change
 | `Cmd+Shift+Z` / `Ctrl+Shift+Z` | Redo |
 | `Cmd+Shift+F` / `Ctrl+Shift+F` | Flatten Annotations |
 | `Cmd+Shift+K` / `Ctrl+Shift+K` | Clear All Annotations |
+| `Cmd+Shift+T` / `Ctrl+Shift+T` | Pin Active Capture to Screen |
 | `Cmd+H` / `Ctrl+H` | Toggle Screenshots Tray |
 | `F1` | User Guide & Manual |
 | `Delete` / `Backspace` | Delete Selected Annotation |

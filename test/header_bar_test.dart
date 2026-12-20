@@ -25,6 +25,8 @@ Widget _harness({
   bool isDarkMode = true,
   VoidCallback? onFlattenCanvas,
   VoidCallback? onSnipScrolling,
+  // Gene - Dec, 20, 2026: wire Pin to Screen callback in HeaderBar test harness
+  VoidCallback? onPinToScreen,
 }) {
   return SnipThemeScope(
     theme: SnipTheme.forMode(
@@ -46,6 +48,7 @@ Widget _harness({
             onCopyToClipboard: () {},
             onSaveAs: () {},
             onFlattenCanvas: onFlattenCanvas,
+            onPinToScreen: onPinToScreen,
             onToggleSidebar: () {},
             onToggleProperties: () {},
             onOpenShortcutSettings: () {},
@@ -74,7 +77,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      await tester.pumpWidget(_harness(width: width));
+      await tester.pumpWidget(_harness(width: width, onPinToScreen: () {}));
       expect(tester.takeException(), isNull);
     });
   }
@@ -402,4 +405,62 @@ void main() {
       expect(find.byTooltip('Undo (Cmd+Z)'), findsNothing);
     },
   );
+
+  // Gene - Dec, 20, 2026: cover Pin button enablement, callback, and platform shortcut tooltip
+  testWidgets('Pin button invokes callback when capture is loaded', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 700);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    HeaderBar.debugIsMacOSOverride = true;
+    addTearDown(() => HeaderBar.debugIsMacOSOverride = null);
+
+    var pinned = false;
+    await tester.pumpWidget(
+      _harness(
+        width: 1440,
+        hasCapture: true,
+        onPinToScreen: () => pinned = true,
+      ),
+    );
+
+    expect(find.text('Pin'), findsOneWidget);
+    expect(find.byIcon(Icons.push_pin_outlined), findsOneWidget);
+    expect(find.byTooltip('Pin to Screen (Cmd+Shift+T)'), findsOneWidget);
+
+    await tester.tap(find.text('Pin'));
+    await tester.pump();
+    expect(pinned, isTrue);
+  });
+
+  testWidgets('Pin button disables without capture or callback', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 700);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    HeaderBar.debugIsMacOSOverride = false;
+    addTearDown(() => HeaderBar.debugIsMacOSOverride = null);
+
+    ElevatedButton pinButton() => tester.widget<ElevatedButton>(
+      find.ancestor(
+        of: find.text('Pin'),
+        matching: find.byType(ElevatedButton),
+      ),
+    );
+
+    await tester.pumpWidget(
+      _harness(width: 1440, hasCapture: false, onPinToScreen: () {}),
+    );
+    expect(pinButton().onPressed, isNull);
+    expect(find.byTooltip('Pin to Screen (Ctrl+Shift+T)'), findsOneWidget);
+
+    await tester.pumpWidget(
+      _harness(width: 1440, hasCapture: true, onPinToScreen: null),
+    );
+    expect(pinButton().onPressed, isNull);
+  });
 }

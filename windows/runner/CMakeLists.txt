@@ -59,10 +59,26 @@ project(runner LANGUAGES CXX)
 #   "Runner.rc"
 #   "runner.exe.manifest"
 # )
+# Gene - Dec, 20, 2026: compile native floating pin window helper
+# add_executable(${BINARY_NAME} WIN32
+#   "capture_handler.cpp"
+#   "crash_reporter.cpp"
+#   "dxgi_capture.cpp"
+#   "scrolling_capture_engine.cpp"
+#   "flutter_window.cpp"
+#   "main.cpp"
+#   "ocr_handler.cpp"
+#   "utils.cpp"
+#   "win32_window.cpp"
+#   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
+#   "Runner.rc"
+#   "runner.exe.manifest"
+# )
 add_executable(${BINARY_NAME} WIN32
   "capture_handler.cpp"
   "crash_reporter.cpp"
   "dxgi_capture.cpp"
+  "pin_window.cpp"
   "scrolling_capture_engine.cpp"
   "flutter_window.cpp"
   "main.cpp"

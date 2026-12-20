@@ -158,6 +158,14 @@ void main() {
     test('Paste from Clipboard is the pasteImage default', () {
       expect(_parseChord('Cmd+V'), expectedFor(AppShortcutAction.pasteImage));
     });
+
+    // Gene - Dec, 20, 2026: keep manual Pin to Screen chord matched to ShortcutService
+    test('Pin to Screen is the pinToScreen default', () {
+      expect(
+        _parseChord('Cmd+Shift+T'),
+        expectedFor(AppShortcutAction.pinToScreen),
+      );
+    });
   });
 
   test('every chord the manual advertises is actually bound', () {

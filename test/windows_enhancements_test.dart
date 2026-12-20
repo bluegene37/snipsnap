@@ -912,5 +912,103 @@ void main() {
         );
       },
     );
+
+    // Gene - Dec, 20, 2026: verify Floating Screen Pin channel calls and native source guards
+    test(
+      'CaptureService.pinImageToScreen and closeAllPins gate by OS',
+      () async {
+        const channel = MethodChannel('snipsnap/capture');
+        final calls = <MethodCall>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              calls.add(call);
+              if (call.method == 'pinImage') return 'pin_1';
+              if (call.method == 'closeAllPins') return 2;
+              return null;
+            });
+        addTearDown(() {
+          CaptureService.debugIsWindowsOverride = null;
+          CaptureService.debugIsMacOSOverride = null;
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+
+        final service = CaptureService();
+        final bytes = Uint8List.fromList(<int>[137, 80, 78, 71]);
+
+        CaptureService.debugIsWindowsOverride = true;
+        CaptureService.debugIsMacOSOverride = false;
+        expect(
+          await service.pinImageToScreen(pngBytes: bytes, title: 'Ref'),
+          'pin_1',
+        );
+        expect(await service.closeAllPins(), 2);
+        expect(calls.length, 2);
+        expect(calls[0].method, 'pinImage');
+        final args = calls[0].arguments as Map<Object?, Object?>;
+        expect(args['title'], 'Ref');
+        expect(args['bytes'], bytes);
+        expect(calls[1].method, 'closeAllPins');
+
+        calls.clear();
+        CaptureService.debugIsWindowsOverride = false;
+        CaptureService.debugIsMacOSOverride = true;
+        expect(await service.pinImageToScreen(pngBytes: bytes), 'pin_1');
+        expect(await service.closeAllPins(), 2);
+        expect(calls.length, 2);
+
+        calls.clear();
+        CaptureService.debugIsWindowsOverride = false;
+        CaptureService.debugIsMacOSOverride = false;
+        expect(await service.pinImageToScreen(pngBytes: bytes), isNull);
+        expect(await service.closeAllPins(), 0);
+        expect(calls, isEmpty);
+      },
+    );
+
+    test(
+      'Windows and macOS runners wire floating pin window implementations',
+      () {
+        final root = findRepoRoot();
+        final pinHeader = readActiveRunnerSource('pin_window.h');
+        final pinCpp = readActiveRunnerSource('pin_window.cpp');
+        final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+        final cmake = File(
+          p.join(root.path, 'windows', 'runner', 'CMakeLists.txt'),
+        ).readAsStringSync();
+        final captureSwift = stripCppComments(
+          File(
+            p.join(root.path, 'macos', 'Runner', 'CapturePlugin.swift'),
+          ).readAsStringSync(),
+        );
+
+        expect(pinHeader.contains('CreateFloatingPinWindow('), isTrue);
+        expect(pinHeader.contains('CloseAllFloatingPinWindows()'), isTrue);
+        expect(pinCpp.contains('std::get<'), isFalse);
+        expect(pinCpp.contains('SnipSnapPinWindow'), isTrue);
+        expect(pinCpp.contains('WS_EX_TOPMOST'), isTrue);
+        expect(pinCpp.contains('WS_EX_LAYERED'), isTrue);
+        expect(pinCpp.contains('WM_NCHITTEST'), isTrue);
+        expect(pinCpp.contains('WM_SIZING'), isTrue);
+        expect(pinCpp.contains('WM_NCDESTROY'), isTrue);
+
+        expect(captureCpp.contains('#include "pin_window.h"'), isTrue);
+        expect(captureCpp.contains('method == "pinImage"'), isTrue);
+        expect(captureCpp.contains('method == "closeAllPins"'), isTrue);
+        expect(captureCpp.contains('CloseAllFloatingPinWindows();'), isTrue);
+        expect(cmake.contains('"pin_window.cpp"'), isTrue);
+
+        expect(captureSwift.contains('case "pinImage":'), isTrue);
+        expect(captureSwift.contains('case "closeAllPins":'), isTrue);
+        expect(
+          captureSwift.contains(
+            'private final class PinnedImagePanel: NSPanel',
+          ),
+          isTrue,
+        );
+        expect(captureSwift.contains('!inst.pinnedPanels.isEmpty'), isTrue);
+        expect(captureSwift.contains('panel.closeWithoutCallback()'), isTrue);
+      },
+    );
   });
 }
