@@ -13,7 +13,7 @@
   <a href="https://github.com/bluegene37/snipsnap/actions/workflows/ci.yml"><img src="https://github.com/bluegene37/snipsnap/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.50+-02569B.svg?logo=flutter" alt="Flutter" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License" /></a>
-  <a href="RELEASING.md"><img src="https://img.shields.io/badge/Version-1.0.18-orange.svg" alt="Version" /></a>
+  <a href="RELEASING.md"><img src="https://img.shields.io/badge/Version-1.0.19-orange.svg" alt="Version" /></a>
   <a href="#downloads--installation"><img src="https://img.shields.io/badge/Platforms-macOS%20|%20Windows%20|%20Linux-lightgrey.svg" alt="Platforms" /></a>
 </p>
 

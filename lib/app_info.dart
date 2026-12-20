@@ -31,6 +31,7 @@ class AppInfo {
   // Gene - Dec, 7, 2026: bump appVersion and appBuild to 1.0.16+15 in lockstep with pubspec.yaml
   // Gene - Dec, 8, 2026: bump appVersion and appBuild to 1.0.17+16 in lockstep with pubspec.yaml
   // Gene - Dec, 16, 2026: bump appVersion and appBuild to 1.0.18+17 in lockstep with pubspec.yaml
+  // Gene - Dec, 20, 2026: bump appVersion and appBuild to 1.0.19+18 in lockstep with pubspec.yaml
   // static const String appVersion = '1.0.8';
   // static const String appBuild = '7';
   // static const String appVersion = '1.0.9';
@@ -51,8 +52,10 @@ class AppInfo {
   // static const String appBuild = '15';
   // static const String appVersion = '1.0.17';
   // static const String appBuild = '16';
-  static const String appVersion = '1.0.18';
-  static const String appBuild = '17';
+  // static const String appVersion = '1.0.18';
+  // static const String appBuild = '17';
+  static const String appVersion = '1.0.19';
+  static const String appBuild = '18';
 
   // Gene - Oct, 14, 2026: Added Microsoft Store build flag. Store builds are
   // compiled with `--dart-define=SNIPSNAP_STORE=true` (see msix_config in
