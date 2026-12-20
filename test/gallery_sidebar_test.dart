@@ -706,4 +706,53 @@ void main() {
   for (final mode in SnipThemeMode.values) {
     _runStateTests(mode);
   }
+
+  // Gene - Dec, 20, 2026: verify tray toggle tooltip uses Ctrl+H off macOS and honors custom label
+  testWidgets(
+    'tray toggle tooltip uses Ctrl+H off macOS and honors custom label',
+    (tester) async {
+      GallerySidebar.debugIsMacOSOverride = false;
+      addTearDown(() => GallerySidebar.debugIsMacOSOverride = null);
+
+      await tester.pumpWidget(
+        SnipThemeScope(
+          theme: SnipTheme.forMode(SnipThemeMode.light),
+          child: MaterialApp(
+            home: Scaffold(
+              body: GallerySidebar(
+                items: const [],
+                activeItem: null,
+                onSelectItem: (_) {},
+                onDeleteItem: (_) {},
+                onClose: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byTooltip('Hide Screenshots Tray (Ctrl+H)'), findsOneWidget);
+
+      await tester.pumpWidget(
+        SnipThemeScope(
+          theme: SnipTheme.forMode(SnipThemeMode.light),
+          child: MaterialApp(
+            home: Scaffold(
+              body: GallerySidebar(
+                items: const [],
+                activeItem: null,
+                onSelectItem: (_) {},
+                onDeleteItem: (_) {},
+                onClose: () {},
+                toggleHistoryShortcutLabel: 'Ctrl+Alt+T',
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.byTooltip('Hide Screenshots Tray (Ctrl+Alt+T)'),
+        findsOneWidget,
+      );
+    },
+  );
 }

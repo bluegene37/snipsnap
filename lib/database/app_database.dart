@@ -102,8 +102,11 @@ class AppDatabase extends _$AppDatabase {
   // Gene - Oct, 27, 2026: Bumped schemaVersion to 6 for video recording fields on Captures table.
   // @override
   // int get schemaVersion => 5;
+  // Gene - Dec, 20, 2026: bump schemaVersion to 7 for capture and annotation indexes
+  // @override
+  // int get schemaVersion => 6;
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   // Gene - Nov, 09, 2026: Made schema migrations idempotent by checking PRAGMA table_info before calling m.addColumn, preventing "duplicate column name" crashes when a column already exists prior to user_version bump.
   // Old implementation:
@@ -152,9 +155,57 @@ class AppDatabase extends _$AppDatabase {
     }
   }
 
+  // Gene - Dec, 20, 2026: add indexes for date-ordered tray queries and per-capture annotation loads
+  Future<void> _ensureIndexes() async {
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_captures_created_at '
+      'ON captures (created_at DESC);',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_annotations_capture_id_order '
+      'ON annotations (capture_id, z_index, created_at);',
+    );
+  }
+
+  // Gene - Dec, 20, 2026: create indexes on fresh installs and when upgrading to v7
+  // @override
+  // MigrationStrategy get migration {
+  //   return MigrationStrategy(
+  //     onUpgrade: (m, from, to) async {
+  //       if (from < 2) {
+  //         await _addColumnIfNotExists(m, annotations, annotations.startX);
+  //         await _addColumnIfNotExists(m, annotations, annotations.startY);
+  //         await _addColumnIfNotExists(m, annotations, annotations.endX);
+  //         await _addColumnIfNotExists(m, annotations, annotations.endY);
+  //         await _addColumnIfNotExists(m, annotations, annotations.opacity);
+  //       }
+  //       if (from < 3) {
+  //         await _addColumnIfNotExists(m, annotations, annotations.propsJson);
+  //         await _addColumnIfNotExists(m, annotations, annotations.zIndex);
+  //       }
+  //       if (from < 4) {
+  //         await _addColumnIfNotExists(m, annotations, annotations.coordSpace);
+  //       }
+  //       if (from < 5) {
+  //         await _addColumnIfNotExists(m, annotations, annotations.patchBytes);
+  //       }
+  //       // Gene - Oct, 27, 2026: Added migration for v6 schema adding mediaType, durationMs, hasAudio, and thumbnailPath to captures.
+  //       if (from < 6) {
+  //         await _addColumnIfNotExists(m, captures, captures.mediaType);
+  //         await _addColumnIfNotExists(m, captures, captures.durationMs);
+  //         await _addColumnIfNotExists(m, captures, captures.hasAudio);
+  //         await _addColumnIfNotExists(m, captures, captures.thumbnailPath);
+  //       }
+  //     },
+  //   );
+  // }
   @override
   MigrationStrategy get migration {
     return MigrationStrategy(
+      onCreate: (m) async {
+        await m.createAll();
+        await _ensureIndexes();
+      },
       onUpgrade: (m, from, to) async {
         if (from < 2) {
           await _addColumnIfNotExists(m, annotations, annotations.startX);
@@ -179,6 +230,9 @@ class AppDatabase extends _$AppDatabase {
           await _addColumnIfNotExists(m, captures, captures.durationMs);
           await _addColumnIfNotExists(m, captures, captures.hasAudio);
           await _addColumnIfNotExists(m, captures, captures.thumbnailPath);
+        }
+        if (from < 7) {
+          await _ensureIndexes();
         }
       },
     );

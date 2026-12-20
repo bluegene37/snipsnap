@@ -377,4 +377,27 @@ void main() {
       expect(find.byIcon(Icons.unfold_more_rounded), findsNothing);
     },
   );
+
+  // Gene - Dec, 20, 2026: verify fallback shortcut tooltips use Ctrl+ off macOS when shortcuts map is null
+  testWidgets(
+    'uses Ctrl+ fallback shortcut tooltips off macOS when shortcuts are unset',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      HeaderBar.debugIsMacOSOverride = false;
+      addTearDown(() => HeaderBar.debugIsMacOSOverride = null);
+
+      await tester.pumpWidget(_harness(width: 1440));
+
+      expect(find.byTooltip('Undo (Ctrl+Z)'), findsOneWidget);
+      expect(
+        find.byTooltip('Copy Image to Clipboard (Ctrl+C)'),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Save Image to Disk (Ctrl+S)'), findsOneWidget);
+      expect(find.byTooltip('Undo (Cmd+Z)'), findsNothing);
+    },
+  );
 }

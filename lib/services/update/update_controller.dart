@@ -88,6 +88,12 @@ class UpdateController extends ChangeNotifier {
         platform == UpdatePlatform.macos;
   }
 
+  // Gene - Dec, 20, 2026: detect Windows non-Store releases where no .exe asset is published
+  bool get isWindowsMissingInstaller =>
+      platform == UpdatePlatform.windows &&
+      _availableUpdate != null &&
+      _availableUpdate!.asset == null;
+
   /// [canInstallDirectly]: download and hand off to the platform's detached
   /// install script (the app exits and relaunches updated). Otherwise: open
   /// the release page in the browser.

@@ -80,6 +80,29 @@ void _runStateTests(SnipThemeMode mode) {
     expect(find.text('Background Gradient:'), findsOneWidget);
   });
 
+  // Gene - Dec, 20, 2026: check default corner radius selects the 12px chip and emits 12.0 on Save
+  testWidgets(
+    '[$label] enabling framing padding selects the 12px corner radius chip',
+    (tester) async {
+      SaveOptions? result;
+      await _pump(tester, mode: mode, onConfirm: (o) => result = o);
+      await _expandFramingWithPadding(tester);
+
+      final radiusChip = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, '12px'),
+      );
+      expect(radiusChip.selected, isTrue);
+
+      await tester.ensureVisible(find.text('Save'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pump();
+
+      expect(result?.framingPadding, 32.0);
+      expect(result?.cornerRadius, 12.0);
+    },
+  );
+
   testWidgets(
     '[$label] every AppColors.framingGradients preview keeps its real gradient',
     (tester) async {

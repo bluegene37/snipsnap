@@ -5,120 +5,130 @@
 <h1 align="center">SnipSnap</h1>
 
 <p align="center">
-  <b>Fast, high-DPI desktop screen capture, rich vector annotations, on-device OCR, and local capture library.</b><br>
-  Built with Flutter for macOS, Windows, and Linux. 100% private, offline-first, and zero telemetry.
+  <b>Desktop screen capture, vector annotation, screen recording, and local OCR built with Flutter.</b><br>
+  Runs on macOS, Windows, and Linux. Local storage, no cloud uploads, no telemetry.
 </p>
 
 <p align="center">
   <a href="https://github.com/bluegene37/snipsnap/actions/workflows/ci.yml"><img src="https://github.com/bluegene37/snipsnap/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.47+-02569B.svg?logo=flutter" alt="Flutter" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License" /></a>
-  <a href="RELEASING.md"><img src="https://img.shields.io/badge/Version-1.0.0-orange.svg" alt="Version" /></a>
-  <a href="#-downloads--installation"><img src="https://img.shields.io/badge/Platforms-macOS%20|%20Windows%20|%20Linux-lightgrey.svg" alt="Platforms" /></a>
+  <a href="RELEASING.md"><img src="https://img.shields.io/badge/Version-1.0.18-orange.svg" alt="Version" /></a>
+  <a href="#downloads--installation"><img src="https://img.shields.io/badge/Platforms-macOS%20|%20Windows%20|%20Linux-lightgrey.svg" alt="Platforms" /></a>
 </p>
 
----
+## Features
 
-## ⚡ Key Features
+- **Screen Capture**: Area snip (`Ctrl+Shift+X`), full-screen capture, 3-second timer capture, and panoramic scrolling capture backed by a Rust stitcher. High-DPI scaling keeps captures and annotations aligned across displays.
+- **Screen Recording & Video Editing (macOS and Windows)**: Record an area or the full screen to H.264 MP4 with optional microphone audio, system audio, cursor capture, and click highlights. Play clips in the built-in native player, trim or cut segments, restore the original recording, save a trimmed copy, grab a frame into the image editor, or export animated GIFs.
+- **Vector Annotations & Image Editing**:
+  - Arrows (straight and curved) and lines with proportional arrowheads and direct endpoint handles
+  - Eight shapes (rectangle, ellipse, triangle, diamond, pentagon, hexagon, star, and speech bubble) with stroke, fill, and opacity controls
+  - Freehand pen, translucent highlighter, and numbered step counter badges
+  - Text labels, pixel ruler, flood fill, eyedropper color picker, and blur/pixelate/solid redaction
+  - Cut-and-move image patches, crop and transparent canvas expansion, and pasting or inserting images onto the active canvas
+- **On-Device OCR (macOS and Windows)**: Extract text from a dragged region or the full screenshot using Apple Vision on macOS and `Windows.Media.Ocr` on Windows. Extracted text copies to the clipboard automatically and can be inserted as a text annotation.
+- **Local SQLite Capture Library**: Captures, videos, and annotations stay on your machine in a Drift/SQLite database. The bottom tray shows the last 7 days, and the Archive browser groups older items by date with title, date, and media-type filtering.
+- **Export & Save-As Framing**: Copy directly to the clipboard or save as PNG, JPEG (with quality slider), or single-page PDF (`Match Image`, `A4 Paper`, or `US Letter`). Optional framing inside Save As adds padding (`32px`/`64px`), rounded corners (`12px`/`24px`), drop shadows, and five gradient backgrounds.
 
-- 📸 **High-DPI Region & Window Capture**: Multi-monitor global shortcut (`Cmd+Shift+X` / `Ctrl+Shift+X`) overlays seamlessly across full-screen apps and multiple displays with high-DPI coordinate scaling.
-- ✏️ **Rich Vector Annotations**:
-  - **Arrows & Double Arrows**: Precision arrows with customizable curve paths, line thickness, and arrowheads.
-  - **Geometric Shapes**: Rectangles, rounded boxes, ellipses, and speech callout bubbles with stroke, fill, and opacity control.
-  - **Highlighter & Freehand Pen**: Variable-width freehand ink and translucent highlight markers.
-  - **Step Counter Badges**: Auto-incrementing numbered badges to easily document workflows and tutorials.
-  - **Pixel Ruler**: Interactive on-screen measurement tool displaying physical pixel dimensions.
-  - **Privacy Redaction**: Solid blackout, mosaic pixelation, and Gaussian blur to conceal credentials and sensitive data.
-- 🔍 **On-Device OCR**: Instant text recognition powered by native Apple Vision Framework on macOS and `Windows.Media.Ocr` on Windows. Copy plain text or formatted table data in one click.
-- 🗄️ **Local SQLite Capture Library**: All captures and annotations are stored locally via Drift & SQLite. Search history by date, tags, or OCR content. Zero cloud telemetry.
-- 🎨 **Canvas Framing & Export**: Add background padding, drop shadows, window borders, or export to PNG, JPEG, and clipboard.
+## Downloads & Installation
 
----
+Release packages are published on [GitHub Releases](https://github.com/bluegene37/snipsnap/releases/latest) (macOS and Linux) and the Microsoft Store (Windows).
 
-## 📦 Downloads & Installation
+| Platform | Format | Where to Get It | Build Command |
+| --- | --- | --- | --- |
+| **macOS** (13.0+) | `.dmg` (signed & notarized) | [GitHub Releases](https://github.com/bluegene37/snipsnap/releases/latest) | `bash scripts/build_macos_dmg.sh` |
+| **Windows** (10/11) | Microsoft Store MSIX | Microsoft Store (`genexis.dev.SnipSnap`) | `dart run msix:create --store` |
+| **Linux** (x86_64) | `.deb` / `.tar.gz` | [GitHub Releases](https://github.com/bluegene37/snipsnap/releases/latest) | `bash scripts/build_linux_packages.sh` |
 
-Pre-built binaries and installers are available on the [GitHub Releases](https://github.com/bluegene37/snipsnap/releases/latest) page.
+Note: Linux builds support screenshots, annotation, clipboard (Wayland/X11 CLI fallbacks), and export. Screen recording and OCR are currently macOS and Windows only.
 
-| Platform | Format | Direct Download | Build Command |
-|---|---|---|---|
-| **macOS** (11+) | `.dmg` | [Download DMG](https://github.com/bluegene37/snipsnap/releases/latest/download/SnipSnap-1.0.0.dmg) | `bash scripts/build_macos_dmg.sh` |
-| **Windows** (10/11) | `.exe` (Setup) | [Download Setup](https://github.com/bluegene37/snipsnap/releases/latest/download/snipsnap-1.0.0-windows-installer.exe) | `dart run inno_bundle:build --release --no-app` |
-| **Linux** (x86_64) | `.deb` / `.tar.gz` | [Release Assets](https://github.com/bluegene37/snipsnap/releases/latest) | `bash scripts/build_linux_packages.sh` |
+Local non-Store Windows builds can still package an Inno Setup `.exe` installer with `dart run inno_bundle:build --release --no-app`, though automated releases publish the Store MSIX.
 
----
+## Default Keyboard Shortcuts
 
-## ⌨️ Default Keyboard Shortcuts
+On Windows and Linux, `Cmd` maps to `Ctrl`. Global capture hotkeys can be changed in the Keyboard Shortcuts dialog from the overflow menu.
 
 | Shortcut | Action |
-|---|---|
-| `Cmd+Shift+X` / `Ctrl+Shift+X` | Trigger Global Screen Capture Overlay |
-| `V` / `Escape` | Selection / Direct Pointer Tool |
-| `R` | Rectangle / Box Tool |
-| `O` | Oval / Ellipse Tool |
-| `A` | Arrow Tool |
-| `T` | Text Callout Tool |
-| `S` | Step Counter Badge Tool |
-| `H` | Highlighter Tool |
+| --- | --- |
+| `Ctrl+Shift+X` | Interactive Area Snip |
+| `Cmd+Shift+2` / `Ctrl+Shift+2` | Full Screen Snip |
+| `Cmd+Shift+6` / `Ctrl+Shift+6` | 3-Second Timer Snip |
+| `Cmd+Shift+P` / `Ctrl+Shift+P` | Panoramic Scrolling Capture |
+| `Cmd+Shift+R` / `Ctrl+Shift+R` | Record Area Video |
+| `Cmd+Shift+7` / `Ctrl+Shift+7` | Record Full Screen Video |
+| `V` / `S` | Select & Cut-and-Move Tool |
 | `P` | Freehand Pen Tool |
+| `L` | Line Tool |
+| `A` | Arrow Tool |
+| `R` / `U` | Shape Tool |
+| `H` | Highlighter Tool |
+| `T` | Text Tool |
+| `N` / `1` | Step Counter Badge Tool |
 | `B` | Blur / Pixelate Redaction Tool |
 | `M` | Pixel Ruler Tool |
-| `Cmd+C` / `Ctrl+C` | Copy Annotated Canvas to Clipboard |
-| `Cmd+Z` / `Ctrl+Z` | Undo Last Annotation Action |
-| `Cmd+Shift+Z` / `Ctrl+Y` | Redo Annotation Action |
-| `Delete` / `Backspace` | Delete Selected Annotation Item |
+| `G` | Flood Fill Tool |
+| `I` | Color Picker Eyedropper |
+| `C` | Crop & Expand Canvas Tool |
+| `E` | Extract Text (OCR) Tool |
+| `Cmd+O` / `Ctrl+O` | Open Image File |
+| `Cmd+V` / `Ctrl+V` | Paste Image (onto canvas or as new capture) |
+| `Cmd+C` / `Ctrl+C` | Copy Canvas to Clipboard |
+| `Cmd+S` / `Ctrl+S` | Save As (PNG / JPEG / PDF) |
+| `Cmd+Z` / `Ctrl+Z` | Undo |
+| `Cmd+Shift+Z` / `Ctrl+Shift+Z` | Redo |
+| `Cmd+Shift+F` / `Ctrl+Shift+F` | Flatten Annotations |
+| `Cmd+Shift+K` / `Ctrl+Shift+K` | Clear All Annotations |
+| `Cmd+H` / `Ctrl+H` | Toggle Screenshots Tray |
+| `F1` | User Guide & Manual |
+| `Delete` / `Backspace` | Delete Selected Annotation |
 
----
-
-## 🛠️ Local Development
+## Local Development
 
 ### Prerequisites
 
-- [Flutter SDK](https://flutter.dev/docs/get-started/install) (3.24+ / 3.47+)
-- **macOS**: Xcode & Command Line Tools
-- **Windows**: Visual Studio 2022 (with "Desktop development with C++" workload) & [Inno Setup 6](https://jrsoftware.org/isinfo.php)
-- **Linux**: `sudo apt-get install ninja-build libgtk-3-dev libkeybinder-3.0-dev`
+- [Flutter SDK](https://flutter.dev/docs/get-started/install) (3.47+ recommended)
+- Rust toolchain (`cargo`) for `native/snipsnap_core`
+- **macOS**: Xcode 14+ and Command Line Tools (deployment target 13.0 for ScreenCaptureKit)
+- **Windows**: Visual Studio 2022 (Desktop development with C++) and optionally Inno Setup 6
+- **Linux**: `sudo apt-get install clang cmake ninja-build pkg-config libgtk-3-dev libkeybinder-3.0-dev libsqlite3-dev`
 
 ### Setup & Run
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/bluegene37/snipsnap.git
 cd snipsnap
 
-# 2. Install dependencies
-flutter pub get
+# Build the Rust native core
+cargo build --manifest-path native/snipsnap_core/Cargo.toml --release
 
-# 3. Generate Drift DB code and model serializations
+# Install Dart dependencies and run Drift codegen
+flutter pub get
 dart run build_runner build --delete-conflicting-outputs
 
-# 4. Run on your desktop platform
+# Launch on your desktop platform
 flutter run
 
-# 5. Run static analysis & test suite
+# Format, analyze, and test
 dart format --output=none --set-exit-if-changed .
 flutter analyze --fatal-infos
 flutter test
+cargo test --manifest-path native/snipsnap_core/Cargo.toml --release
 ```
 
----
+## CI/CD & Releases
 
-## 🚀 CI/CD & Automated Releases
+Workflows live under `.github/workflows/`:
+- `ci.yml` runs Rust tests, formatting checks, static analysis, Flutter tests, and release builds on Windows, macOS, and Linux (Linux is currently non-blocking).
+- `release.yml` runs on `v*` tags or manual dispatch to produce the signed and notarized macOS `.dmg`, the Microsoft Store MSIX (with optional automated Partner Center publish), and optional Linux `.deb` and `.tar.gz` bundles.
 
-Automated workflows are configured under `.github/workflows/`:
-- **`ci.yml`**: Validates code formatting, strict static analysis (`--fatal-infos`), unit/widget tests, and release builds across macOS and Windows runners on every push and PR to `main`.
-- **`release.yml`**: Triggers on `v*` git tags or manual dispatch to build Windows `.exe` installers via Inno Setup and macOS `.dmg` disk images, publishing them directly to GitHub Releases.
+See [RELEASING.md](RELEASING.md) for version bumping and signing instructions.
 
-Refer to [RELEASING.md](RELEASING.md) for full version bumping procedures, Inno Setup AppId GUID guidelines, and pre-release checklists.
+## Security & Privacy
 
----
+Captures, recordings, annotations, and OCR stay on your machine. Update checks contact GitHub Releases only in direct-download builds; Microsoft Store builds disable the updater at compile time (`SNIPSNAP_STORE=true`). See [SECURITY.md](SECURITY.md) for details.
 
-## 🛡️ Security & Privacy
+## License
 
-SnipSnap is designed with strict offline-first principles. Screen captures, vector annotations, and OCR operations are executed 100% locally on your machine with zero external network transmission. See [SECURITY.md](SECURITY.md) for details.
-
----
-
-## 📄 License
-
-SnipSnap is licensed under the [MIT License](LICENSE).  
-Copyright © 2026 genexis.dev. All rights reserved.
+SnipSnap is licensed under the [MIT License](LICENSE).
+Copyright 2026 genexis.dev.

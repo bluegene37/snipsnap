@@ -168,6 +168,52 @@ void main() {
     },
   );
 
+  // Gene - Dec, 20, 2026: verify legacy Windows builds without an .exe asset show Microsoft Store guidance and View Release
+  testWidgets(
+    'shows Microsoft Store guidance and View Release CTA on Windows when no installer asset exists',
+    (tester) async {
+      final service = _FakeUpdateService(
+        platform: UpdatePlatform.windows,
+        fetchRelease: (_) async => _releaseJson(
+          'v1.1.0',
+          assetNames: const <String>[
+            'SnipSnap-1.1.0.dmg',
+            'snipsnap-1.1.0.deb',
+          ],
+        ),
+      );
+      final controller = UpdateController(service: service);
+      await controller.checkSilently();
+
+      await tester.pumpWidget(
+        _wrap(child: UpdateDialog(controller: controller)),
+      );
+
+      expect(
+        find.text(
+          'Windows updates now ship through the Microsoft Store. '
+          'Open the release page for details or switch to the '
+          'Microsoft Store app for automatic updates.',
+        ),
+        findsOneWidget,
+      );
+      final viewBtn = find.widgetWithText(ElevatedButton, 'View Release');
+      expect(viewBtn, findsOneWidget);
+      expect(find.widgetWithText(ElevatedButton, 'Download'), findsNothing);
+      expect(
+        find.widgetWithText(ElevatedButton, 'Install & Restart'),
+        findsNothing,
+      );
+
+      await tester.tap(viewBtn);
+      await tester.pump();
+
+      expect(service.openedUrls, <String>[
+        'https://example.com/releases/v1.1.0',
+      ]);
+    },
+  );
+
   testWidgets(
     'displays download progress and disables all action buttons while downloading',
     (tester) async {

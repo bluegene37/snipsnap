@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../utils/constants.dart';
 import '../../utils/snip_theme.dart';
@@ -71,12 +72,18 @@ class ToolSidebarItem {
 }
 
 class ToolSidebar extends StatelessWidget {
+  // Gene - Dec, 20, 2026: allow tests to override OS checks for the gallery shortcut tooltip
+  @visibleForTesting
+  static bool? debugIsMacOSOverride;
+
   final CanvasTool activeTool;
   final ValueChanged<CanvasTool> onToolSelected;
   final ShapeKind shapeKind;
   final ValueChanged<ShapeKind>? onShapeKindSelected;
   final bool isSidebarOpen;
   final VoidCallback? onToggleSidebar;
+  // Gene - Dec, 20, 2026: optional shortcut label for toggling the screenshots gallery
+  final String? toggleHistoryShortcutLabel;
   // Gene - Nov, 27, 2026: Optional action button to insert an image file onto the active canvas.
   final VoidCallback? onInsertImage;
 
@@ -88,6 +95,7 @@ class ToolSidebar extends StatelessWidget {
     this.onShapeKindSelected,
     this.isSidebarOpen = true,
     this.onToggleSidebar,
+    this.toggleHistoryShortcutLabel,
     this.onInsertImage,
   });
 
@@ -179,6 +187,10 @@ class ToolSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = SnipTheme.of(context);
+    // Gene - Dec, 20, 2026: use the active toggleHistory label or a platform-aware fallback
+    final historyShortcut =
+        toggleHistoryShortcutLabel ??
+        ((debugIsMacOSOverride ?? Platform.isMacOS) ? 'Cmd+H' : 'Ctrl+H');
 
     const dividerAfterTools = {
       CanvasTool.select,
@@ -388,9 +400,13 @@ class ToolSidebar extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Tooltip(
+                // Gene - Dec, 20, 2026: show Ctrl+H on Windows/Linux or the custom shortcut label
+                // message: isSidebarOpen
+                //     ? 'Hide Screenshots Gallery (Cmd+H)'
+                //     : 'Show Screenshots Gallery (Cmd+H)',
                 message: isSidebarOpen
-                    ? 'Hide Screenshots Gallery (Cmd+H)'
-                    : 'Show Screenshots Gallery (Cmd+H)',
+                    ? 'Hide Screenshots Gallery ($historyShortcut)'
+                    : 'Show Screenshots Gallery ($historyShortcut)',
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(

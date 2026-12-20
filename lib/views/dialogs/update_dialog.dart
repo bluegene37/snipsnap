@@ -24,6 +24,8 @@ class UpdateDialog extends StatelessWidget {
           return const SizedBox.shrink();
         }
         final silentInstall = controller.canInstallDirectly;
+        // Gene - Dec, 20, 2026: point legacy Windows .exe installs to Microsoft Store guidance when no installer asset is attached
+        final windowsStoreHandoff = controller.isWindowsMissingInstaller;
 
         return Dialog(
           backgroundColor: t.surface,
@@ -60,9 +62,18 @@ class UpdateDialog extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
+                  // Gene - Dec, 20, 2026: explain the Microsoft Store move for Windows builds with no .exe asset
+                  // silentInstall
+                  //     ? 'The update installs in the background and the app '
+                  //           'restarts automatically.'
+                  //     : 'The download page opens in your browser.',
                   silentInstall
                       ? 'The update installs in the background and the app '
                             'restarts automatically.'
+                      : windowsStoreHandoff
+                      ? 'Windows updates now ship through the Microsoft Store. '
+                            'Open the release page for details or switch to the '
+                            'Microsoft Store app for automatic updates.'
                       : 'The download page opens in your browser.',
                   style: TextStyle(color: t.inkMuted, fontSize: 12.5),
                 ),
@@ -144,7 +155,13 @@ class UpdateDialog extends StatelessWidget {
                           ? null
                           : () => controller.applyUpdate(),
                       child: Text(
-                        silentInstall ? 'Install & Restart' : 'Download',
+                        // Gene - Dec, 20, 2026: label button View Release when no Windows installer asset is published
+                        // silentInstall ? 'Install & Restart' : 'Download',
+                        silentInstall
+                            ? 'Install & Restart'
+                            : windowsStoreHandoff
+                            ? 'View Release'
+                            : 'Download',
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                     ),

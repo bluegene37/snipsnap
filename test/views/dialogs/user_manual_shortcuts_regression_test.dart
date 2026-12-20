@@ -132,6 +132,32 @@ void main() {
         expectedFor(AppShortcutAction.timerSnip),
       );
     });
+
+    // Gene - Dec, 20, 2026: cover scrolling, recording, and paste shortcuts added to the manual
+    test('Panoramic Scrolling Capture is the scrollingSnip default', () {
+      expect(
+        _parseChord('Cmd+Shift+P'),
+        expectedFor(AppShortcutAction.scrollingSnip),
+      );
+    });
+
+    test('Record Area Video is the recordArea default', () {
+      expect(
+        _parseChord('Cmd+Shift+R'),
+        expectedFor(AppShortcutAction.recordArea),
+      );
+    });
+
+    test('Record Full Screen Video is the recordFullScreen default', () {
+      expect(
+        _parseChord('Cmd+Shift+7'),
+        expectedFor(AppShortcutAction.recordFullScreen),
+      );
+    });
+
+    test('Paste from Clipboard is the pasteImage default', () {
+      expect(_parseChord('Cmd+V'), expectedFor(AppShortcutAction.pasteImage));
+    });
   });
 
   test('every chord the manual advertises is actually bound', () {
@@ -174,12 +200,12 @@ void main() {
   });
 
   test('the manual does not promise unimplemented actions', () {
-    // Cmd+V paste-from-clipboard and Cmd+P open-properties were both
-    // documented but never wired up.
+    // Gene - Dec, 20, 2026: Cmd+V / Ctrl+V is now wired to AppShortcutAction.pasteImage, keep Cmd+P / Ctrl+P banned
+    // for (final ghost in const ['cmd+v', 'ctrl+v', 'cmd+p', 'ctrl+p']) {
     final offenders = <String>[];
     for (final text in _allProse()) {
       final normalised = text.replaceAll(' ', '').toLowerCase();
-      for (final ghost in const ['cmd+v', 'ctrl+v', 'cmd+p', 'ctrl+p']) {
+      for (final ghost in const ['cmd+p', 'ctrl+p']) {
         if (normalised.contains(ghost)) offenders.add('$ghost in "$text"');
       }
     }

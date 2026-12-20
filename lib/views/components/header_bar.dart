@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../models/app_shortcut.dart';
 import '../../services/update/update_controller.dart';
@@ -16,6 +17,10 @@ import 'update_check_button.dart';
 /// action buttons drop their text labels, and below [_iconOnlyBreakpoint] the
 /// centre zone collapses so the export controls stay visible.
 class HeaderBar extends StatelessWidget {
+  // Gene - Dec, 20, 2026: allow tests to override OS checks for fallback shortcut labels
+  @visibleForTesting
+  static bool? debugIsMacOSOverride;
+
   static const double _compactBreakpoint = 1180;
   static const double _iconOnlyBreakpoint = 940;
 
@@ -144,9 +149,16 @@ class HeaderBar extends StatelessWidget {
     this.updateController,
   });
 
+  // Gene - Dec, 20, 2026: switch fallback Cmd+ labels to Ctrl+ on non-macOS hosts
+  // String _shortcut(AppShortcutAction action, String fallback) {
+  //   final custom = shortcuts?[action];
+  //   return custom?.toDisplayString() ?? fallback;
+  // }
   String _shortcut(AppShortcutAction action, String fallback) {
     final custom = shortcuts?[action];
-    return custom?.toDisplayString() ?? fallback;
+    if (custom != null) return custom.toDisplayString();
+    final isMac = debugIsMacOSOverride ?? Platform.isMacOS;
+    return isMac ? fallback : fallback.replaceAll('Cmd+', 'Ctrl+');
   }
 
   @override

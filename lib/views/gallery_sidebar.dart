@@ -18,6 +18,10 @@ enum GalleryMediaFilter { all, images, videos }
 // Old implementation:
 // class GallerySidebar extends StatelessWidget {
 class GallerySidebar extends StatefulWidget {
+  // Gene - Dec, 20, 2026: allow tests to override OS checks for the tray shortcut tooltip
+  @visibleForTesting
+  static bool? debugIsMacOSOverride;
+
   final List<CaptureItem> items;
   final CaptureItem? activeItem;
   final ValueChanged<CaptureItem> onSelectItem;
@@ -52,6 +56,8 @@ class GallerySidebar extends StatefulWidget {
   final VoidCallback? onBrowseArchive;
   // Gene - Nov, 27, 2026: Added optional onInsertItemOnCanvas callback to overlay a gallery image onto the active canvas.
   final ValueChanged<CaptureItem>? onInsertItemOnCanvas;
+  // Gene - Dec, 20, 2026: optional shortcut label for toggling the screenshots tray
+  final String? toggleHistoryShortcutLabel;
 
   @visibleForTesting
   final DateTime? nowOverride;
@@ -107,6 +113,7 @@ class GallerySidebar extends StatefulWidget {
     this.onBrowseArchive,
     // Gene - Nov, 27, 2026: Accept optional onInsertItemOnCanvas callback.
     this.onInsertItemOnCanvas,
+    this.toggleHistoryShortcutLabel,
     this.nowOverride,
   });
 
@@ -667,9 +674,21 @@ class _GallerySidebarState extends State<GallerySidebar> {
                   //   ),
                   // ),
                   Tooltip(
-                    message: widget.isOpen
-                        ? 'Hide Screenshots Tray (Cmd+H)'
-                        : 'Show Screenshots Tray (Cmd+H)',
+                    // Gene - Dec, 20, 2026: show Ctrl+H on Windows/Linux or the custom shortcut label
+                    // message: widget.isOpen
+                    //     ? 'Hide Screenshots Tray (Cmd+H)'
+                    //     : 'Show Screenshots Tray (Cmd+H)',
+                    message: () {
+                      final historyShortcut =
+                          widget.toggleHistoryShortcutLabel ??
+                          ((GallerySidebar.debugIsMacOSOverride ??
+                                  Platform.isMacOS)
+                              ? 'Cmd+H'
+                              : 'Ctrl+H');
+                      return widget.isOpen
+                          ? 'Hide Screenshots Tray ($historyShortcut)'
+                          : 'Show Screenshots Tray ($historyShortcut)';
+                    }(),
                     child: Material(
                       color: Colors.transparent,
                       child: InkWell(

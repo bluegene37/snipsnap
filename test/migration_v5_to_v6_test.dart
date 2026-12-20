@@ -104,8 +104,10 @@ void main() {
   test(
     'v5 to v6 migration adds mediaType, durationMs, hasAudio, and thumbnailPath',
     () async {
-      // 1. Verify schema version upgraded to 6
-      expect(db.schemaVersion, 6);
+      // 1. Verify schema version upgraded to 6 or newer
+      // Gene - Dec, 20, 2026: allow schema versions above 6 after the v7 index migration
+      // expect(db.schemaVersion, 6);
+      expect(db.schemaVersion, greaterThanOrEqualTo(6));
 
       // 2. Load existing legacy capture; verify default values are applied
       final items = await DatabaseService.loadCapturesFromDb();

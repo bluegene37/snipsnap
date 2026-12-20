@@ -79,4 +79,58 @@ void main() {
     expect(find.text('Extract'), findsOneWidget);
     expect(tester.getBottomLeft(find.text('Extract')).dy, lessThan(1300));
   });
+
+  // Gene - Dec, 20, 2026: verify gallery toggle tooltip falls back to Ctrl+H off macOS and accepts custom labels
+  testWidgets(
+    'gallery toggle tooltip uses Ctrl+H off macOS and honors custom label',
+    (tester) async {
+      ToolSidebar.debugIsMacOSOverride = false;
+      addTearDown(() => ToolSidebar.debugIsMacOSOverride = null);
+
+      await tester.pumpWidget(
+        SnipThemeScope(
+          theme: SnipTheme.forMode(SnipThemeMode.light),
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 1300,
+                child: ToolSidebar(
+                  activeTool: CanvasTool.select,
+                  onToolSelected: (_) {},
+                  onToggleSidebar: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.byTooltip('Hide Screenshots Gallery (Ctrl+H)'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(
+        SnipThemeScope(
+          theme: SnipTheme.forMode(SnipThemeMode.light),
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 1300,
+                child: ToolSidebar(
+                  activeTool: CanvasTool.select,
+                  onToolSelected: (_) {},
+                  onToggleSidebar: () {},
+                  toggleHistoryShortcutLabel: 'Ctrl+Alt+G',
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.byTooltip('Hide Screenshots Gallery (Ctrl+Alt+G)'),
+        findsOneWidget,
+      );
+    },
+  );
 }

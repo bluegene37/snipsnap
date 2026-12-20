@@ -4513,10 +4513,19 @@ class _MainScreenState extends State<MainScreen> {
             targetTop < 0 ||
             targetLeft + targetWidth > dims.width ||
             targetTop + targetHeight > dims.height;
+        // Gene - Dec, 20, 2026: show the active undo shortcut or Ctrl+Z off macOS
+        // _showToast(
+        //   isExpanded
+        //       ? 'Canvas expanded to $finalWidth × $finalHeight px (Cmd+Z to undo)'
+        //       : 'Cropped to $finalWidth × $finalHeight px (Cmd+Z to undo)',
+        // );
+        final undoLabel =
+            _shortcuts[AppShortcutAction.undo]?.toDisplayString() ??
+            (Platform.isMacOS ? 'Cmd+Z' : 'Ctrl+Z');
         _showToast(
           isExpanded
-              ? 'Canvas expanded to $finalWidth × $finalHeight px (Cmd+Z to undo)'
-              : 'Cropped to $finalWidth × $finalHeight px (Cmd+Z to undo)',
+              ? 'Canvas expanded to $finalWidth × $finalHeight px ($undoLabel to undo)'
+              : 'Cropped to $finalWidth × $finalHeight px ($undoLabel to undo)',
         );
       } catch (e) {
         debugPrint('SnipSnap crop error: $e');
@@ -5427,6 +5436,10 @@ class _MainScreenState extends State<MainScreen> {
                       onInsertItemOnCanvas: _canInsertImageOnActiveCanvas
                           ? _handleInsertCaptureItemOnCanvas
                           : null,
+                      // Gene - Dec, 20, 2026: pass current toggleHistory shortcut label to tray tooltip
+                      toggleHistoryShortcutLabel:
+                          _shortcuts[AppShortcutAction.toggleHistory]
+                              ?.toDisplayString(),
                       onOpenLibraryLocation: _openLibraryLocation,
                       onRevealItemInFolder: _revealCaptureInFolder,
                       onClose: () => setState(() => _isSidebarOpen = false),

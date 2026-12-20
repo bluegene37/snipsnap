@@ -95,14 +95,20 @@ void main() {
       find.byKey(const ValueKey('topic_annotation_tools')),
       findsOneWidget,
     );
-    expect(find.byKey(const ValueKey('topic_screen_pinning')), findsNothing);
+    // Gene - Dec, 20, 2026: screen_pinning topic was replaced by screen_recording
+    // expect(find.byKey(const ValueKey('topic_screen_pinning')), findsNothing);
+    expect(find.byKey(const ValueKey('topic_screen_recording')), findsNothing);
 
     // Clear search
     await tester.tap(find.byIcon(Icons.clear_rounded));
     await tester.pumpAndSettle();
 
     // All topics should reappear
-    expect(find.byKey(const ValueKey('topic_screen_pinning')), findsOneWidget);
+    // expect(find.byKey(const ValueKey('topic_screen_pinning')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('topic_screen_recording')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('displays empty state when search finds no match', (

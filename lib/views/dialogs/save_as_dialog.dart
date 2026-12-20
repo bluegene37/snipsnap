@@ -743,7 +743,9 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
                                     setState(() {
                                       _framingPadding = pVal;
                                       if (pVal > 0 && _cornerRadius == 0) {
-                                        _cornerRadius = 16.0;
+                                        // Gene - Dec, 20, 2026: pick 12px so it matches the chip options (0, 12, 24)
+                                        // _cornerRadius = 16.0;
+                                        _cornerRadius = 12.0;
                                       }
                                       if (pVal > 0) {
                                         _enableShadow = true;
