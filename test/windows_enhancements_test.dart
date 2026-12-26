@@ -715,6 +715,55 @@ void main() {
       return stripCppComments(file.readAsStringSync());
     }
 
+    // Gene - Dec, 26, 2026: read all split Windows capture files together
+    String readWindowsCaptureSources() {
+      const files = <String>[
+        'capture_handler.cpp',
+        'win_capture_internal.h',
+        'win_platform_clipboard.cpp',
+        'win_interactive_overlay.cpp',
+        'win_screen_recorder.cpp',
+        'win_video_player.cpp',
+      ];
+      return files.map(readActiveRunnerSource).join('\n');
+    }
+
+    // Gene - Dec, 26, 2026: read CapturePlugin.swift and all SnipSnapNative Swift sources
+    String readMacCaptureSources() {
+      final root = findRepoRoot();
+      final sources = <String>[];
+      final pluginFile = File(
+        p.join(root.path, 'macos', 'Runner', 'CapturePlugin.swift'),
+      );
+      expect(
+        pluginFile.existsSync(),
+        isTrue,
+        reason: 'Missing ${pluginFile.path}',
+      );
+      sources.add(stripCppComments(pluginFile.readAsStringSync()));
+
+      final nativeDir = Directory(
+        p.join(root.path, 'macos', 'NativeModules', 'Sources'),
+      );
+      expect(
+        nativeDir.existsSync(),
+        isTrue,
+        reason: 'Missing ${nativeDir.path}',
+      );
+      final swiftFiles =
+          nativeDir
+              .listSync()
+              .whereType<File>()
+              .where((f) => f.path.endsWith('.swift'))
+              .toList()
+            ..sort((a, b) => a.path.compareTo(b.path));
+      expect(swiftFiles, isNotEmpty);
+      for (final file in swiftFiles) {
+        sources.add(stripCppComments(file.readAsStringSync()));
+      }
+      return sources.join('\n');
+    }
+
     String sliceBetween(String text, String startMarker, String endMarker) {
       final start = text.indexOf(startMarker);
       expect(start, greaterThanOrEqualTo(0), reason: 'Missing $startMarker');
@@ -723,36 +772,46 @@ void main() {
       return text.substring(start, end);
     }
 
-    test(
-      'never calls Flutter PostPlatformThreadTask in active runner code',
-      () {
-        final captureHeader = readActiveRunnerSource('capture_handler.h');
-        final captureCpp = readActiveRunnerSource('capture_handler.cpp');
-        final ocrCpp = readActiveRunnerSource('ocr_handler.cpp');
+    test('never calls Flutter PostPlatformThreadTask in active runner code', () {
+      final captureHeader = readActiveRunnerSource('capture_handler.h');
+      // Gene - Dec, 26, 2026: check all split Windows capture files, not only capture_handler.cpp
+      // final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+      final windowsCapture = readWindowsCaptureSources();
+      final ocrCpp = readActiveRunnerSource('ocr_handler.cpp');
 
-        expect(
-          captureCpp.contains('PostPlatformThreadTask('),
-          isFalse,
-          reason: 'Flutter 3.47.1 PostPlatformThreadTask triggers #193411 UAF',
-        );
-        expect(
-          ocrCpp.contains('PostPlatformThreadTask('),
-          isFalse,
-          reason: 'OCR replies must not use Flutter PostPlatformThreadTask',
-        );
-        expect(captureHeader.contains('bool PostToPlatformThread('), isTrue);
-        expect(ocrCpp.contains('#include "capture_handler.h"'), isTrue);
-        expect(ocrCpp.contains('PostToPlatformThread('), isTrue);
-      },
-    );
+      // expect(
+      //   captureCpp.contains('PostPlatformThreadTask('),
+      //   isFalse,
+      //   reason: 'Flutter 3.47.1 PostPlatformThreadTask triggers #193411 UAF',
+      // );
+      expect(
+        windowsCapture.contains('PostPlatformThreadTask('),
+        isFalse,
+        reason: 'Flutter 3.47.1 PostPlatformThreadTask triggers #193411 UAF',
+      );
+      expect(
+        ocrCpp.contains('PostPlatformThreadTask('),
+        isFalse,
+        reason: 'OCR replies must not use Flutter PostPlatformThreadTask',
+      );
+      expect(captureHeader.contains('bool PostToPlatformThread('), isTrue);
+      expect(ocrCpp.contains('#include "capture_handler.h"'), isTrue);
+      expect(ocrCpp.contains('PostToPlatformThread('), isTrue);
+    });
 
     test('dispatches platform tasks through HWND_MESSAGE window lifecycle', () {
       final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+      // Gene - Dec, 26, 2026: check platform task queue usage across all Windows capture files
+      final windowsCapture = readWindowsCaptureSources();
 
-      expect(captureCpp.contains('HWND_MESSAGE'), isTrue);
-      expect(captureCpp.contains('kMsgRunPlatformTasks'), isTrue);
-      expect(captureCpp.contains('::PostMessageW('), isTrue);
-      expect(captureCpp.contains('DrainPlatformTaskQueue()'), isTrue);
+      // expect(captureCpp.contains('HWND_MESSAGE'), isTrue);
+      // expect(captureCpp.contains('kMsgRunPlatformTasks'), isTrue);
+      // expect(captureCpp.contains('::PostMessageW('), isTrue);
+      // expect(captureCpp.contains('DrainPlatformTaskQueue()'), isTrue);
+      expect(windowsCapture.contains('HWND_MESSAGE'), isTrue);
+      expect(windowsCapture.contains('kMsgRunPlatformTasks'), isTrue);
+      expect(windowsCapture.contains('::PostMessageW('), isTrue);
+      expect(windowsCapture.contains('DrainPlatformTaskQueue()'), isTrue);
 
       final registerBody = sliceBetween(
         captureCpp,
@@ -812,10 +871,22 @@ void main() {
     test(
       'releases COM and MF objects before shutdown and guards CreateAsync',
       () {
-        final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+        // Gene - Dec, 26, 2026: read split Windows runner units after extracting clipboard, recorder, and video player
+        // final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+        //
+        // final audioWorker = sliceBetween(
+        //   captureCpp,
+        //   'void EnumerateWindowsAudioDevicesWorker(',
+        //   'void InvokeDartMethod(',
+        // );
+        final clipboardCpp = readActiveRunnerSource(
+          'win_platform_clipboard.cpp',
+        );
+        final recorderCpp = readActiveRunnerSource('win_screen_recorder.cpp');
+        final videoPlayerCpp = readActiveRunnerSource('win_video_player.cpp');
 
         final audioWorker = sliceBetween(
-          captureCpp,
+          clipboardCpp,
           'void EnumerateWindowsAudioDevicesWorker(',
           'void InvokeDartMethod(',
         );
@@ -828,18 +899,28 @@ void main() {
           lessThan(audioWorker.indexOf('::CoUninitialize();')),
         );
 
+        // final recWorker = sliceBetween(
+        //   captureCpp,
+        //   'bool StartWinRecordingSession(',
+        //   'bool ExtractVideoFrameAtMs(',
+        // );
         final recWorker = sliceBetween(
-          captureCpp,
+          recorderCpp,
           'bool StartWinRecordingSession(',
-          'bool ExtractVideoFrameAtMs(',
+          'bool IsWinRecordingActive()',
         );
         final hwAttrsReset = recWorker.indexOf('hw_attrs.Reset();');
         final recMfShutdown = recWorker.lastIndexOf('::MFShutdown();');
         expect(hwAttrsReset, greaterThanOrEqualTo(0));
         expect(hwAttrsReset, lessThan(recMfShutdown));
 
+        // final extractBody = sliceBetween(
+        //   captureCpp,
+        //   'bool ExtractVideoFrameAtMs(',
+        //   'bool ExportVideoAsGifWic(',
+        // );
         final extractBody = sliceBetween(
-          captureCpp,
+          videoPlayerCpp,
           'bool ExtractVideoFrameAtMs(',
           'bool ExportVideoAsGifWic(',
         );
@@ -854,8 +935,13 @@ void main() {
           equals(-1),
         );
 
+        // final createAsyncBody = sliceBetween(
+        //   captureCpp,
+        //   'static void CreateAsync(',
+        //   'AcquireDecodeBuffer(',
+        // );
         final createAsyncBody = sliceBetween(
-          captureCpp,
+          videoPlayerCpp,
           'static void CreateAsync(',
           'AcquireDecodeBuffer(',
         );
@@ -867,8 +953,13 @@ void main() {
         expect(acceptedIdx, greaterThanOrEqualTo(0));
         expect(workerIdx, greaterThan(acceptedIdx));
 
+        // final runLoopBody = sliceBetween(
+        //   captureCpp,
+        //   'void RunLoop()',
+        //   'void Play()',
+        // );
         final runLoopBody = sliceBetween(
-          captureCpp,
+          videoPlayerCpp,
           'void RunLoop()',
           'void Play()',
         );
@@ -906,7 +997,9 @@ void main() {
           return stripCppComments(file.readAsStringSync());
         }
 
-        final captureSwift = readMac('CapturePlugin.swift');
+        // Gene - Dec, 26, 2026: scan CapturePlugin.swift and SnipSnapNative Swift sources
+        // final captureSwift = readMac('CapturePlugin.swift');
+        final captureSwift = readMacCaptureSources();
         final windowSwift = readMac('MainFlutterWindow.swift');
         final appDelegateSwift = readMac('AppDelegate.swift');
 
@@ -1009,48 +1102,137 @@ void main() {
       },
     );
 
+    test('Windows and macOS runners wire floating pin window implementations', () {
+      final root = findRepoRoot();
+      final pinHeader = readActiveRunnerSource('pin_window.h');
+      final pinCpp = readActiveRunnerSource('pin_window.cpp');
+      final captureCpp = readActiveRunnerSource('capture_handler.cpp');
+      final cmake = File(
+        p.join(root.path, 'windows', 'runner', 'CMakeLists.txt'),
+      ).readAsStringSync();
+      // Gene - Dec, 26, 2026: scan CapturePlugin.swift and SnipSnapNative Swift sources
+      // final captureSwift = stripCppComments(
+      //   File(
+      //     p.join(root.path, 'macos', 'Runner', 'CapturePlugin.swift'),
+      //   ).readAsStringSync(),
+      // );
+      final captureSwift = readMacCaptureSources();
+
+      expect(pinHeader.contains('CreateFloatingPinWindow('), isTrue);
+      expect(pinHeader.contains('CloseAllFloatingPinWindows()'), isTrue);
+      expect(pinCpp.contains('std::get<'), isFalse);
+      expect(pinCpp.contains('SnipSnapPinWindow'), isTrue);
+      expect(pinCpp.contains('WS_EX_TOPMOST'), isTrue);
+      expect(pinCpp.contains('WS_EX_LAYERED'), isTrue);
+      expect(pinCpp.contains('WM_NCHITTEST'), isTrue);
+      expect(pinCpp.contains('WM_SIZING'), isTrue);
+      expect(pinCpp.contains('WM_NCDESTROY'), isTrue);
+
+      expect(captureCpp.contains('#include "pin_window.h"'), isTrue);
+      expect(captureCpp.contains('method == "pinImage"'), isTrue);
+      expect(captureCpp.contains('method == "closeAllPins"'), isTrue);
+      expect(captureCpp.contains('CloseAllFloatingPinWindows();'), isTrue);
+      expect(cmake.contains('"pin_window.cpp"'), isTrue);
+
+      expect(captureSwift.contains('case "pinImage":'), isTrue);
+      expect(captureSwift.contains('case "closeAllPins":'), isTrue);
+      // Gene - Dec, 26, 2026: PinnedImagePanel is public inside SnipSnapNative
+      // expect(
+      //   captureSwift.contains(
+      //     'private final class PinnedImagePanel: NSPanel',
+      //   ),
+      //   isTrue,
+      // );
+      expect(
+        captureSwift.contains('final class PinnedImagePanel: NSPanel'),
+        isTrue,
+      );
+      expect(captureSwift.contains('!inst.pinnedPanels.isEmpty'), isTrue);
+      expect(captureSwift.contains('panel.closeWithoutCallback()'), isTrue);
+    });
+
+    // Gene - Dec, 26, 2026: guard macOS SnipSnapNative podspec/Podfile and Windows CMake module layout
     test(
-      'Windows and macOS runners wire floating pin window implementations',
+      'native macOS podspec/Podfile and Windows CMakeLists register split modules',
       () {
         final root = findRepoRoot();
-        final pinHeader = readActiveRunnerSource('pin_window.h');
-        final pinCpp = readActiveRunnerSource('pin_window.cpp');
-        final captureCpp = readActiveRunnerSource('capture_handler.cpp');
-        final cmake = File(
-          p.join(root.path, 'windows', 'runner', 'CMakeLists.txt'),
-        ).readAsStringSync();
-        final captureSwift = stripCppComments(
-          File(
-            p.join(root.path, 'macos', 'Runner', 'CapturePlugin.swift'),
-          ).readAsStringSync(),
+        String activeHashLines(String content) => content
+            .split('\n')
+            .where((line) => !line.trimLeft().startsWith('#'))
+            .join('\n');
+
+        final podspecFile = File(
+          p.join(root.path, 'macos', 'NativeModules', 'SnipSnapNative.podspec'),
         );
-
-        expect(pinHeader.contains('CreateFloatingPinWindow('), isTrue);
-        expect(pinHeader.contains('CloseAllFloatingPinWindows()'), isTrue);
-        expect(pinCpp.contains('std::get<'), isFalse);
-        expect(pinCpp.contains('SnipSnapPinWindow'), isTrue);
-        expect(pinCpp.contains('WS_EX_TOPMOST'), isTrue);
-        expect(pinCpp.contains('WS_EX_LAYERED'), isTrue);
-        expect(pinCpp.contains('WM_NCHITTEST'), isTrue);
-        expect(pinCpp.contains('WM_SIZING'), isTrue);
-        expect(pinCpp.contains('WM_NCDESTROY'), isTrue);
-
-        expect(captureCpp.contains('#include "pin_window.h"'), isTrue);
-        expect(captureCpp.contains('method == "pinImage"'), isTrue);
-        expect(captureCpp.contains('method == "closeAllPins"'), isTrue);
-        expect(captureCpp.contains('CloseAllFloatingPinWindows();'), isTrue);
-        expect(cmake.contains('"pin_window.cpp"'), isTrue);
-
-        expect(captureSwift.contains('case "pinImage":'), isTrue);
-        expect(captureSwift.contains('case "closeAllPins":'), isTrue);
         expect(
-          captureSwift.contains(
-            'private final class PinnedImagePanel: NSPanel',
-          ),
+          podspecFile.existsSync(),
+          isTrue,
+          reason: 'Missing ${podspecFile.path}',
+        );
+        final podspec = activeHashLines(podspecFile.readAsStringSync());
+        expect(podspec.contains('SnipSnapNative'), isTrue);
+        expect(podspec.contains('13.0'), isTrue);
+        expect(podspec.contains('FlutterMacOS'), isTrue);
+
+        const expectedSwiftFiles = <String>[
+          'SnipSnapNativeShared.swift',
+          'ScrollingCaptureHud.swift',
+          'VideoTexturePlayer.swift',
+          'PinnedImageOverlay.swift',
+          'QuickAccessOverlay.swift',
+          'CaptureOverlay.swift',
+          'ScreenRecordingEngine.swift',
+          'WebcamRecorder.swift',
+          'VideoStudioExporter.swift',
+        ];
+        final sourcesDir = Directory(
+          p.join(root.path, 'macos', 'NativeModules', 'Sources'),
+        );
+        expect(
+          sourcesDir.existsSync(),
+          isTrue,
+          reason: 'Missing ${sourcesDir.path}',
+        );
+        for (final swiftName in expectedSwiftFiles) {
+          final swiftFile = File(p.join(sourcesDir.path, swiftName));
+          expect(
+            swiftFile.existsSync(),
+            isTrue,
+            reason: 'Missing ${swiftFile.path}',
+          );
+        }
+
+        final podfileFile = File(p.join(root.path, 'macos', 'Podfile'));
+        expect(
+          podfileFile.existsSync(),
+          isTrue,
+          reason: 'Missing ${podfileFile.path}',
+        );
+        final podfile = activeHashLines(podfileFile.readAsStringSync());
+        expect(podfile.contains("pod 'SnipSnapNative'"), isTrue);
+        expect(
+          podfile.contains("next if target.name == 'SnipSnapNative'"),
           isTrue,
         );
-        expect(captureSwift.contains('!inst.pinnedPanels.isEmpty'), isTrue);
-        expect(captureSwift.contains('panel.closeWithoutCallback()'), isTrue);
+
+        final cmakeFile = File(
+          p.join(root.path, 'windows', 'runner', 'CMakeLists.txt'),
+        );
+        expect(
+          cmakeFile.existsSync(),
+          isTrue,
+          reason: 'Missing ${cmakeFile.path}',
+        );
+        final cmake = activeHashLines(cmakeFile.readAsStringSync());
+        for (final cppName in const <String>[
+          '"win_platform_clipboard.cpp"',
+          '"win_interactive_overlay.cpp"',
+          '"win_screen_recorder.cpp"',
+          '"win_video_player.cpp"',
+        ]) {
+          expect(cmake.contains(cppName), isTrue, reason: 'Missing $cppName');
+        }
+        expect(cmake.toLowerCase().contains('gdiplus'), isFalse);
       },
     );
   });

@@ -4,10 +4,13 @@ PODS:
   - hotkey_manager_macos (0.0.1):
     - FlutterMacOS
     - HotKey
+  - SnipSnapNative (1.0.0):
+    - FlutterMacOS
 
 DEPENDENCIES:
   - FlutterMacOS (from `Flutter/ephemeral`)
   - hotkey_manager_macos (from `Flutter/ephemeral/.symlinks/plugins/hotkey_manager_macos/macos`)
+  - SnipSnapNative (from `NativeModules`)
 
 SPEC REPOS:
   trunk:
@@ -18,12 +21,15 @@ EXTERNAL SOURCES:
     :path: Flutter/ephemeral
   hotkey_manager_macos:
     :path: Flutter/ephemeral/.symlinks/plugins/hotkey_manager_macos/macos
+  SnipSnapNative:
+    :path: NativeModules
 
 SPEC CHECKSUMS:
   FlutterMacOS: c232990155153907050900a2e175c7773903ba4e
   HotKey: 400beb7caa29054ea8d864c96f5ba7e5b4852277
   hotkey_manager_macos: a4317849af96d2430fa89944d3c58977ca089fbe
+  SnipSnapNative: 2e7bdc17521502380b94b15908f6d6e3befaab86
 
-PODFILE CHECKSUM: b2abb01976b0364dc2a1aaf6f3bf6c8315b6987c
+PODFILE CHECKSUM: 355c88696d4e01f54614c019fe8b6c0ee5c355fa
 
 COCOAPODS: 1.16.2
