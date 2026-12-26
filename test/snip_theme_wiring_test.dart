@@ -1,4 +1,6 @@
-import 'dart:io';
+// Gene - Dec, 26, 2026: switch from direct File read to readLibrarySource helper
+// import 'dart:io';
+import 'support/library_source.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -13,7 +15,17 @@ import 'package:flutter_test/flutter_test.dart';
 /// belongs here is only the handful of invariants that are genuinely
 /// textual — chiefly `lib/main.dart`, which no widget test can pump because
 /// its root is `MainScreen`.
-String _src(String path) => File(path).readAsStringSync();
+// Gene - Dec, 26, 2026: include part files and extracted snipColorScheme when reading main_screen.dart
+// String _src(String path) => File(path).readAsStringSync();
+String _src(String path) {
+  if (path == 'lib/views/main_screen.dart') {
+    return readLibrarySource(
+      path,
+      extraPaths: const ['lib/utils/snip_color_scheme.dart'],
+    );
+  }
+  return readLibrarySource(path);
+}
 
 /// [_src] with comment lines stripped.
 ///

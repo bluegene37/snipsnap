@@ -17,6 +17,8 @@ import 'package:snipsnap/utils/snip_theme.dart';
 import 'package:snipsnap/views/editor_canvas.dart';
 
 import 'support/base_image_settle.dart';
+// Gene - Dec, 26, 2026: import multi-file library reader for split views
+import 'support/library_source.dart';
 import 'tool_handlers_test.dart' show MockToolDelegate;
 
 DragStartDetails _dragStart(Offset p) =>
@@ -337,7 +339,9 @@ void main() {
     late String canvas;
 
     setUpAll(() {
-      canvas = File('lib/views/editor_canvas.dart').readAsStringSync();
+      // Gene - Dec, 26, 2026: read editor_canvas library including any part files
+      // canvas = File('lib/views/editor_canvas.dart').readAsStringSync();
+      canvas = readLibrarySource('lib/views/editor_canvas.dart');
     });
 
     test('every in-place bitmap rewrite notifies the parent', () {
@@ -405,9 +409,11 @@ void main() {
     setUpAll(() {
       // Gene - Nov, 27, 2026: Strip comment lines from main_screen.dart before checking source invariants.
       // source = File('lib/views/main_screen.dart').readAsStringSync();
-      source = _stripComments(
-        File('lib/views/main_screen.dart').readAsStringSync(),
-      );
+      // Gene - Dec, 26, 2026: read main_screen library including any part files
+      // source = _stripComments(
+      //   File('lib/views/main_screen.dart').readAsStringSync(),
+      // );
+      source = _stripComments(readLibrarySource('lib/views/main_screen.dart'));
     });
 
     test('the cache key tracks the bitmap, not just the capture', () {
@@ -486,7 +492,9 @@ void main() {
 
     test('the canvas callback is wired to the handler', () {
       expect(source, contains('onExtractText: _handleExtractText'));
-      final canvas = File('lib/views/editor_canvas.dart').readAsStringSync();
+      // Gene - Dec, 26, 2026: read editor_canvas library including any part files
+      // final canvas = File('lib/views/editor_canvas.dart').readAsStringSync();
+      final canvas = readLibrarySource('lib/views/editor_canvas.dart');
       expect(canvas, contains('widget.onExtractText?.call('));
     });
 

@@ -1,4 +1,6 @@
-import 'dart:io';
+// Gene - Dec, 26, 2026: switch from direct File read to readLibrarySource helper
+// import 'dart:io';
+import 'support/library_source.dart';
 
 import 'package:drift/native.dart';
 // Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
@@ -99,7 +101,9 @@ void main() {
     // Source-level, because the handler is an inline closure on `GallerySidebar`
     // inside `MainScreen.build` and cannot be reached without pumping the whole
     // app. What matters is that the call exists at all.
-    final source = File('lib/views/main_screen.dart').readAsStringSync();
+    // Gene - Dec, 26, 2026: read main_screen library including any part files
+    // final source = File('lib/views/main_screen.dart').readAsStringSync();
+    final source = readLibrarySource('lib/views/main_screen.dart');
     final start = source.indexOf('onDeleteItem:');
     expect(start, isNot(-1));
     final end = source.indexOf('onOpenLibraryLocation:', start);

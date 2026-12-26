@@ -27,10 +27,16 @@ const Size _imageSize = Size(1600, 900);
 
 /// The checkerboard's painter is private, so match it by name rather than
 /// widening the library's API just for a test.
+// Gene - Dec, 26, 2026: SteadyCheckerboardPainter moved to canvas_painters.dart
+// Finder _checkerboard() => find.byWidgetPredicate(
+//   (w) =>
+//       w is CustomPaint &&
+//       w.painter.runtimeType.toString() == '_SteadyCheckerboardPainter',
+// );
 Finder _checkerboard() => find.byWidgetPredicate(
   (w) =>
       w is CustomPaint &&
-      w.painter.runtimeType.toString() == '_SteadyCheckerboardPainter',
+      w.painter.runtimeType.toString() == 'SteadyCheckerboardPainter',
 );
 
 /// Where the checkerboard *should* sit: the fitted image rect for the canvas

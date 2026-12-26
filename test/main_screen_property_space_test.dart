@@ -1,4 +1,6 @@
-import 'dart:io';
+// Gene - Dec, 26, 2026: switch from direct File read to readLibrarySource helper
+// import 'dart:io';
+import 'support/library_source.dart';
 
 // Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
 // import 'package:flutter/material.dart';
@@ -159,8 +161,13 @@ void main() {
     late String body;
 
     setUpAll(() {
+      // Gene - Dec, 26, 2026: read main_screen library including any part files
+      // body = _bodyOf(
+      //   File('lib/views/main_screen.dart').readAsStringSync(),
+      //   'void _updateActiveToolProperty({',
+      // );
       body = _bodyOf(
-        File('lib/views/main_screen.dart').readAsStringSync(),
+        readLibrarySource('lib/views/main_screen.dart'),
         'void _updateActiveToolProperty({',
       );
     });
@@ -218,7 +225,9 @@ void main() {
     late String source;
 
     setUpAll(() {
-      source = File('lib/views/main_screen.dart').readAsStringSync();
+      // Gene - Dec, 26, 2026: read main_screen library including any part files
+      // source = File('lib/views/main_screen.dart').readAsStringSync();
+      source = readLibrarySource('lib/views/main_screen.dart');
     });
 
     test('_activeProjection does not read the recorded row dimensions', () {
@@ -252,7 +261,9 @@ void main() {
 
     test('the decoded size is wired from the editor canvas', () {
       expect(source, contains('onImageSizeResolved: _handleImageSizeResolved'));
-      final canvas = File('lib/views/editor_canvas.dart').readAsStringSync();
+      // Gene - Dec, 26, 2026: read editor_canvas library including any part files
+      // final canvas = File('lib/views/editor_canvas.dart').readAsStringSync();
+      final canvas = readLibrarySource('lib/views/editor_canvas.dart');
       expect(canvas, contains('widget.onImageSizeResolved?.call('));
     });
   });

@@ -1,4 +1,6 @@
-import 'dart:io';
+// Gene - Dec, 26, 2026: switch from direct File read to readLibrarySource helper
+// import 'dart:io';
+import 'support/library_source.dart';
 import 'dart:math' as math;
 
 // Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
@@ -122,7 +124,12 @@ void main() {
     // the opening paren) rather than the bare name, since the doc comment
     // above `snipColorScheme` legitimately names `ColorScheme.fromSeed` in
     // prose to explain why it is not used.
-    final source = File('lib/views/main_screen.dart').readAsStringSync();
+    // Gene - Dec, 26, 2026: include extracted snip_color_scheme.dart when scanning main_screen.dart
+    // final source = File('lib/views/main_screen.dart').readAsStringSync();
+    final source = readLibrarySource(
+      'lib/views/main_screen.dart',
+      extraPaths: const ['lib/utils/snip_color_scheme.dart'],
+    );
     expect(source, isNot(contains('ColorScheme.fromSeed(')));
   });
 }

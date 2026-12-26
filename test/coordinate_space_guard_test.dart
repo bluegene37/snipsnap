@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+// Gene - Dec, 26, 2026: import multi-file library reader for split main_screen
+import 'support/library_source.dart';
 
 /// Returns the body of a 2-space-indented method in [source], from its
 /// signature up to the line that closes it.
@@ -107,9 +109,11 @@ void main() {
     setUpAll(() {
       // Gene - Nov, 27, 2026: Strip comment lines from main_screen.dart before checking source invariants.
       // source = File('lib/views/main_screen.dart').readAsStringSync();
-      source = _stripComments(
-        File('lib/views/main_screen.dart').readAsStringSync(),
-      );
+      // Gene - Dec, 26, 2026: read main_screen library including any part files
+      // source = _stripComments(
+      //   File('lib/views/main_screen.dart').readAsStringSync(),
+      // );
+      source = _stripComments(readLibrarySource('lib/views/main_screen.dart'));
     });
 
     // Findings 4: crop, flatten and export burn markup into the bitmap. Flatten

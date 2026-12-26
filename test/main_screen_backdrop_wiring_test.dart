@@ -16,6 +16,8 @@ import 'package:snipsnap/views/components/header_bar.dart';
 import 'package:snipsnap/views/components/inspector_panel.dart';
 import 'package:snipsnap/views/editor_canvas.dart';
 import 'package:snipsnap/views/main_screen.dart';
+// Gene - Dec, 26, 2026: import multi-file library reader for split main_screen
+import 'support/library_source.dart';
 
 Future<({Directory dir, AppDatabase db, CaptureItem first, CaptureItem second})>
 _bootWithTwoCaptures(WidgetTester tester, List<String> capturedErrors) async {
@@ -329,7 +331,9 @@ void main() {
   test(
     'MainScreen copy/pin bypass raw fast path when framing is active and flatten renders unframed',
     () {
-      final rawSource = File('lib/views/main_screen.dart').readAsStringSync();
+      // Gene - Dec, 26, 2026: read main_screen library including any part files
+      // final rawSource = File('lib/views/main_screen.dart').readAsStringSync();
+      final rawSource = readLibrarySource('lib/views/main_screen.dart');
       final source = rawSource
           .split('\n')
           .where((l) => !l.trimLeft().startsWith('//'))

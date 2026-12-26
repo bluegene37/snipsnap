@@ -1,4 +1,6 @@
-import 'dart:io';
+// Gene - Dec, 26, 2026: switch from direct File read to readLibrarySource helper
+// import 'dart:io';
+import 'support/library_source.dart';
 
 // Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
 // import 'package:flutter/material.dart';
@@ -97,7 +99,9 @@ void main() {
     late String source;
 
     setUpAll(() {
-      source = File('lib/views/editor_canvas.dart').readAsStringSync();
+      // Gene - Dec, 26, 2026: read editor_canvas library with any part files
+      // source = File('lib/views/editor_canvas.dart').readAsStringSync();
+      source = readLibrarySource('lib/views/editor_canvas.dart');
     });
 
     test('every onAnnotationAdded call goes through _emitAnnotation', () {

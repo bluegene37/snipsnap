@@ -1,4 +1,6 @@
-import 'dart:io';
+// Gene - Dec, 26, 2026: switch from direct File read to readLibrarySource helper
+// import 'dart:io';
+import 'support/library_source.dart';
 
 // Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
 // import 'package:flutter/material.dart';
@@ -107,7 +109,9 @@ void main() {
     // Source-level, matching the convention the other canvas guards use: the
     // wiring lives inside a 2000-line build path that cannot be pumped without
     // a database and a platform channel.
-    final source = File('lib/views/main_screen.dart').readAsStringSync();
+    // Gene - Dec, 26, 2026: read main_screen library including any part files
+    // final source = File('lib/views/main_screen.dart').readAsStringSync();
+    final source = readLibrarySource('lib/views/main_screen.dart');
     final start = source.indexOf(
       'Map<ShortcutActivator, VoidCallback> _buildShortcutBindings()',
     );

@@ -14,6 +14,8 @@ import 'package:snipsnap/utils/snip_theme.dart';
 import 'package:snipsnap/views/capture/capture_overlay.dart';
 import 'package:snipsnap/views/components/header_bar.dart';
 import 'package:snipsnap/views/editor_canvas.dart';
+// Gene - Dec, 26, 2026: use readLibrarySource so part files are included in source checks
+import '../support/library_source.dart';
 
 class _OverlayHarness {
   final List<Rect> captured = [];
@@ -277,9 +279,11 @@ void main() {
   });
 
   group('MainScreen Scrolling Capture Wiring & Flow', () {
-    final mainScreenSource = File(
-      'lib/views/main_screen.dart',
-    ).readAsStringSync();
+    // Gene - Dec, 26, 2026: read main_screen library including part files
+    // final mainScreenSource = File(
+    //   'lib/views/main_screen.dart',
+    // ).readAsStringSync();
+    final mainScreenSource = readLibrarySource('lib/views/main_screen.dart');
 
     test('MainScreen imports ScrollingCaptureController and HUD', () {
       expect(
