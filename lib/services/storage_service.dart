@@ -539,6 +539,11 @@ class StorageService {
         //         f.path.endsWith('.jpeg') ||
         //         f.path.endsWith('.mp4'))) {
         final lowerPath = f.path.toLowerCase();
+        // Gene - Dec, 26, 2026: skip companion webcam mp4 and backup files during orphan scan
+        if (lowerPath.endsWith('.snipsnap.cam.mp4') ||
+            lowerPath.endsWith('.snipsnap.cam.mp4.bak')) {
+          continue;
+        }
         if (f is File &&
             (lowerPath.endsWith('.png') ||
                 lowerPath.endsWith('.jpg') ||

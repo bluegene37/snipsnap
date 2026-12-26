@@ -30,6 +30,27 @@ class AudioInputDevice {
   }
 }
 
+// Gene - Dec, 26, 2026: add VideoInputDevice model for webcam selection
+class VideoInputDevice {
+  final String id;
+  final String name;
+  final bool isDefault;
+
+  const VideoInputDevice({
+    required this.id,
+    required this.name,
+    this.isDefault = false,
+  });
+
+  factory VideoInputDevice.fromMap(Map<dynamic, dynamic> map) {
+    return VideoInputDevice(
+      id: (map['id'] as String?) ?? '',
+      name: (map['name'] as String?) ?? 'Camera',
+      isDefault: map['isDefault'] == true,
+    );
+  }
+}
+
 class OverlayRecordRequest {
   final double x;
   final double y;
@@ -1458,6 +1479,47 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     }
   }
 
+  // Gene - Dec, 26, 2026: add camera device listing and permission channel methods
+  Future<List<VideoInputDevice>> listVideoInputDevices() async {
+    if (!(_isMacOS || _isWindows)) return const [];
+    try {
+      final res = await _channel.invokeMethod<List<dynamic>>(
+        'listVideoInputDevices',
+      );
+      if (res == null) return const [];
+      return res
+          .whereType<Map<dynamic, dynamic>>()
+          .map(VideoInputDevice.fromMap)
+          .where((d) => d.id.isNotEmpty)
+          .toList();
+    } catch (e) {
+      debugPrint('SnipSnap listVideoInputDevices error: $e');
+      return const [];
+    }
+  }
+
+  Future<bool> cameraAuthorized() async {
+    if (!(_isMacOS || _isWindows)) return true;
+    try {
+      return await _channel.invokeMethod<bool>('cameraAuthorized') ?? true;
+    } on MissingPluginException catch (_) {
+      return true;
+    } catch (e) {
+      debugPrint('SnipSnap cameraAuthorized error: $e');
+      return false;
+    }
+  }
+
+  Future<bool> requestCameraAccess() async {
+    if (!(_isMacOS || _isWindows)) return true;
+    try {
+      return await _channel.invokeMethod<bool>('requestCameraAccess') ?? false;
+    } catch (e) {
+      debugPrint('SnipSnap requestCameraAccess error: $e');
+      return false;
+    }
+  }
+
   Future<bool> setRecordingMicrophoneMuted(bool muted) async {
     try {
       return await _channel.invokeMethod<bool>('setRecordingMicrophoneMuted', {
@@ -1536,6 +1598,45 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   //     return false;
   //   }
   // }
+  // Gene - Dec, 26, 2026: forward webcam options to native screen recording
+  // Future<bool> startScreenRecording({
+  //   required String targetPath,
+  //   required String thumbnailPath,
+  //   required bool fullScreen,
+  //   Rect? region,
+  //   int fps = 60,
+  //   bool recordAudio = false,
+  //   String? microphoneDeviceId,
+  //   bool recordSystemAudio = true,
+  //   bool recordCursor = true,
+  //   bool highlightClicks = true,
+  //   int countdownSeconds = 0,
+  //   bool recordKeystrokes = false,
+  // }) async {
+  //   try {
+  //     final ok = await _channel.invokeMethod<bool>('startScreenRecording', {
+  //       'targetPath': targetPath,
+  //       'thumbnailPath': thumbnailPath,
+  //       'fullScreen': fullScreen,
+  //       'x': region?.left ?? 0.0,
+  //       'y': region?.top ?? 0.0,
+  //       'width': region?.width ?? 0.0,
+  //       'height': region?.height ?? 0.0,
+  //       'fps': fps,
+  //       'recordAudio': recordAudio,
+  //       'microphoneDeviceId': ?microphoneDeviceId,
+  //       'recordSystemAudio': recordSystemAudio,
+  //       'recordCursor': recordCursor,
+  //       'highlightClicks': highlightClicks,
+  //       'countdownSeconds': countdownSeconds,
+  //       'recordKeystrokes': recordKeystrokes,
+  //     });
+  //     return ok ?? false;
+  //   } catch (e) {
+  //     debugPrint('SnipSnap startScreenRecording error: $e');
+  //     return false;
+  //   }
+  // }
   Future<bool> startScreenRecording({
     required String targetPath,
     required String thumbnailPath,
@@ -1549,6 +1650,10 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     bool highlightClicks = true,
     int countdownSeconds = 0,
     bool recordKeystrokes = false,
+    bool recordWebcam = false,
+    String? webcamDeviceId,
+    String? webcamTargetPath,
+    bool webcamMirrored = true,
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('startScreenRecording', {
@@ -1571,6 +1676,12 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
         'highlightClicks': highlightClicks,
         'countdownSeconds': countdownSeconds,
         'recordKeystrokes': recordKeystrokes,
+        'recordWebcam': recordWebcam,
+        if (webcamDeviceId != null && webcamDeviceId.isNotEmpty)
+          'webcamDeviceId': webcamDeviceId,
+        if (webcamTargetPath != null && webcamTargetPath.isNotEmpty)
+          'webcamTargetPath': webcamTargetPath,
+        'webcamMirrored': webcamMirrored,
       });
       return ok ?? false;
     } catch (e) {

@@ -6,9 +6,11 @@ import '../../utils/snip_theme.dart';
 import 'backdrop_panel.dart';
 import 'video_zoom_track.dart';
 
-enum _VideoStudioTab { backdrop, zoom, keys }
+// Gene - Dec, 26, 2026: add cam tab and hasWebcamTrack prop to VideoStudioPanel
+// enum _VideoStudioTab { backdrop, zoom, keys }
+enum _VideoStudioTab { backdrop, zoom, keys, cam }
 
-/// Monochrome right inspector panel for Video Studio Backdrop, Zoom, and Keys.
+/// Monochrome right inspector panel for Video Studio Backdrop, Zoom, Keys, and Cam.
 class VideoStudioPanel extends StatefulWidget {
   final double width;
   final CanvasFraming framing;
@@ -17,6 +19,7 @@ class VideoStudioPanel extends StatefulWidget {
   final ValueChanged<String>? onSavePreset;
   final ValueChanged<String>? onDeletePreset;
   final bool backdropImageMissing;
+  final bool hasWebcamTrack;
   final VideoStudioConfig studioConfig;
   final ValueChanged<VideoStudioConfig> onStudioConfigChanged;
   final int durationMs;
@@ -25,6 +28,23 @@ class VideoStudioPanel extends StatefulWidget {
   final ValueChanged<String?> onSelectZoomSegment;
   final VoidCallback? onClose;
 
+  // const VideoStudioPanel({
+  //   super.key,
+  //   this.width = 250.0,
+  //   required this.framing,
+  //   required this.onFramingChanged,
+  //   this.customPresets = const <FramingPreset>[],
+  //   this.onSavePreset,
+  //   this.onDeletePreset,
+  //   this.backdropImageMissing = false,
+  //   required this.studioConfig,
+  //   required this.onStudioConfigChanged,
+  //   required this.durationMs,
+  //   required this.positionMs,
+  //   required this.selectedZoomSegmentId,
+  //   required this.onSelectZoomSegment,
+  //   this.onClose,
+  // });
   const VideoStudioPanel({
     super.key,
     this.width = 250.0,
@@ -34,6 +54,7 @@ class VideoStudioPanel extends StatefulWidget {
     this.onSavePreset,
     this.onDeletePreset,
     this.backdropImageMissing = false,
+    this.hasWebcamTrack = false,
     required this.studioConfig,
     required this.onStudioConfigChanged,
     required this.durationMs,
@@ -107,9 +128,47 @@ class _VideoStudioPanelState extends State<VideoStudioPanel> {
                       borderRadius: BorderRadius.circular(t.radius),
                       border: Border.all(color: t.border, width: t.hairline),
                     ),
+                    // Gene - Dec, 26, 2026: expand tab bar to 4 compact tabs (Backdrop, Zoom, Keys, Cam)
+                    // child: Row(
+                    //   children: [
+                    //     Expanded(
+                    //       child: _StudioTabButton(
+                    //         key: const Key('video-studio-tab-backdrop'),
+                    //         label: 'Backdrop',
+                    //         isSelected: _activeTab == _VideoStudioTab.backdrop,
+                    //         onTap: () => setState(
+                    //           () => _activeTab = _VideoStudioTab.backdrop,
+                    //         ),
+                    //       ),
+                    //     ),
+                    //     const SizedBox(width: 2),
+                    //     Expanded(
+                    //       child: _StudioTabButton(
+                    //         key: const Key('video-studio-tab-zoom'),
+                    //         label: 'Zoom',
+                    //         isSelected: _activeTab == _VideoStudioTab.zoom,
+                    //         onTap: () => setState(
+                    //           () => _activeTab = _VideoStudioTab.zoom,
+                    //         ),
+                    //       ),
+                    //     ),
+                    //     const SizedBox(width: 2),
+                    //     Expanded(
+                    //       child: _StudioTabButton(
+                    //         key: const Key('video-studio-tab-keys'),
+                    //         label: 'Keys',
+                    //         isSelected: _activeTab == _VideoStudioTab.keys,
+                    //         onTap: () => setState(
+                    //           () => _activeTab = _VideoStudioTab.keys,
+                    //         ),
+                    //       ),
+                    //     ),
+                    //   ],
+                    // ),
                     child: Row(
                       children: [
                         Expanded(
+                          flex: 4,
                           child: _StudioTabButton(
                             key: const Key('video-studio-tab-backdrop'),
                             label: 'Backdrop',
@@ -121,6 +180,7 @@ class _VideoStudioPanelState extends State<VideoStudioPanel> {
                         ),
                         const SizedBox(width: 2),
                         Expanded(
+                          flex: 3,
                           child: _StudioTabButton(
                             key: const Key('video-studio-tab-zoom'),
                             label: 'Zoom',
@@ -132,12 +192,25 @@ class _VideoStudioPanelState extends State<VideoStudioPanel> {
                         ),
                         const SizedBox(width: 2),
                         Expanded(
+                          flex: 3,
                           child: _StudioTabButton(
                             key: const Key('video-studio-tab-keys'),
                             label: 'Keys',
                             isSelected: _activeTab == _VideoStudioTab.keys,
                             onTap: () => setState(
                               () => _activeTab = _VideoStudioTab.keys,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Expanded(
+                          flex: 3,
+                          child: _StudioTabButton(
+                            key: const Key('video-studio-tab-cam'),
+                            label: 'Cam',
+                            isSelected: _activeTab == _VideoStudioTab.cam,
+                            onTap: () => setState(
+                              () => _activeTab = _VideoStudioTab.cam,
                             ),
                           ),
                         ),
@@ -178,6 +251,7 @@ class _VideoStudioPanelState extends State<VideoStudioPanel> {
               ),
               _VideoStudioTab.zoom => _buildZoomTab(t),
               _VideoStudioTab.keys => _buildKeysTab(t),
+              _VideoStudioTab.cam => _buildCamTab(t),
             },
           ),
         ],
@@ -540,6 +614,240 @@ class _VideoStudioPanelState extends State<VideoStudioPanel> {
     );
   }
 
+  // Gene - Dec, 26, 2026: implement Cam inspector tab for webcam bubble controls
+  Widget _buildCamTab(SnipTheme t) {
+    if (!widget.hasWebcamTrack) {
+      return ColoredBox(
+        color: t.surface,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(14),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: t.surfaceRaised,
+              borderRadius: BorderRadius.circular(t.radius),
+              border: Border.all(color: t.border, width: t.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.videocam_off_outlined, size: 20, color: t.inkMuted),
+                const SizedBox(height: 8),
+                Text(
+                  'No webcam track on this recording. Enable Webcam PiP before recording to add one.',
+                  style: TextStyle(
+                    color: t.inkMuted,
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final config = widget.studioConfig;
+    final webcam = config.webcam;
+    void updateWebcam(WebcamPipConfig nextWebcam) {
+      widget.onStudioConfigChanged(config.copyWith(webcam: nextWebcam));
+    }
+
+    final sliderTheme = SliderThemeData(
+      activeTrackColor: t.ink,
+      inactiveTrackColor: t.border,
+      thumbColor: t.ink,
+      trackHeight: 3,
+    );
+
+    return ColoredBox(
+      color: t.surface,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildToggleRow(
+              t,
+              switchKey: const Key('video-studio-cam-toggle'),
+              label: 'Show Webcam',
+              value: webcam.enabled,
+              onChanged: (val) => updateWebcam(webcam.copyWith(enabled: val)),
+            ),
+            const SizedBox(height: 12),
+            Divider(color: t.border, height: 1),
+            const SizedBox(height: 12),
+            Text(
+              'SHAPE',
+              style: TextStyle(
+                color: t.inkMuted,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.8,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: t.surface,
+                borderRadius: BorderRadius.circular(t.radius),
+                border: Border.all(color: t.border, width: t.hairline),
+              ),
+              child: Row(
+                children: [
+                  for (final entry in const <(WebcamShape, String)>[
+                    (WebcamShape.circle, 'Circle'),
+                    (WebcamShape.roundedRect, 'Rounded'),
+                    (WebcamShape.square, 'Square'),
+                  ])
+                    Expanded(
+                      child: _StudioTabButton(
+                        key: Key('video-studio-cam-shape-${entry.$1.name}'),
+                        label: entry.$2,
+                        isSelected: webcam.shape == entry.$1,
+                        onTap: () =>
+                            updateWebcam(webcam.copyWith(shape: entry.$1)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'CORNER',
+              style: TextStyle(
+                color: t.inkMuted,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.8,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: t.surface,
+                borderRadius: BorderRadius.circular(t.radius),
+                border: Border.all(color: t.border, width: t.hairline),
+              ),
+              child: Column(
+                children: [
+                  for (final row in const <List<(WebcamCorner, String)>>[
+                    [
+                      (WebcamCorner.topLeft, 'Top Left'),
+                      (WebcamCorner.topRight, 'Top Right'),
+                    ],
+                    [
+                      (WebcamCorner.bottomLeft, 'Bottom Left'),
+                      (WebcamCorner.bottomRight, 'Bottom Right'),
+                    ],
+                  ]) ...[
+                    if (row.first.$1 == WebcamCorner.bottomLeft)
+                      const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        for (var i = 0; i < row.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 2),
+                          Expanded(
+                            child: _StudioTabButton(
+                              key: Key(
+                                'video-studio-cam-corner-${row[i].$1.name}',
+                              ),
+                              label: row[i].$2,
+                              isSelected: webcam.corner == row[i].$1,
+                              onTap: () => updateWebcam(
+                                webcam.copyWith(corner: row[i].$1),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            _sliderHeader(t, 'Size', '${(webcam.sizeRatio * 100).round()}%'),
+            SliderTheme(
+              data: sliderTheme,
+              child: Slider(
+                key: const Key('video-studio-cam-size-slider'),
+                value: webcam.sizeRatio.clamp(
+                  WebcamPipConfig.minSizeRatio,
+                  WebcamPipConfig.maxSizeRatio,
+                ),
+                min: WebcamPipConfig.minSizeRatio,
+                max: WebcamPipConfig.maxSizeRatio,
+                onChanged: (val) =>
+                    updateWebcam(webcam.copyWith(sizeRatio: val)),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Divider(color: t.border, height: 1),
+            const SizedBox(height: 8),
+            _buildToggleRow(
+              t,
+              switchKey: const Key('video-studio-cam-mirror'),
+              label: 'Mirror Horizontal',
+              value: webcam.mirrored,
+              onChanged: (val) => updateWebcam(webcam.copyWith(mirrored: val)),
+            ),
+            _buildToggleRow(
+              t,
+              switchKey: const Key('video-studio-cam-border'),
+              label: 'Border',
+              value: webcam.showBorder,
+              onChanged: (val) =>
+                  updateWebcam(webcam.copyWith(showBorder: val)),
+            ),
+            _buildToggleRow(
+              t,
+              switchKey: const Key('video-studio-cam-shrink'),
+              label: 'Shrink During Zoom',
+              value: webcam.shrinkDuringZoom,
+              onChanged: (val) =>
+                  updateWebcam(webcam.copyWith(shrinkDuringZoom: val)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildToggleRow(
+    SnipTheme t, {
+    required Key switchKey,
+    required String label,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: t.ink,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        Switch(
+          key: switchKey,
+          value: value,
+          activeTrackColor: t.activeFill,
+          onChanged: onChanged,
+        ),
+      ],
+    );
+  }
+
   Widget _sliderHeader(SnipTheme t, String label, String valueText) {
     return Row(
       children: [
@@ -614,14 +922,27 @@ class _StudioTabButton extends StatelessWidget {
             color: isSelected ? t.activeFill : Colors.transparent,
             borderRadius: BorderRadius.circular(t.radius - 2),
           ),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: fg,
-              fontSize: 10.5,
-              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+          // Gene - Dec, 26, 2026: scale down long tab labels instead of truncating at 250px width
+          // child: Text(
+          //   label,
+          //   maxLines: 1,
+          //   overflow: TextOverflow.ellipsis,
+          //   style: TextStyle(
+          //     color: fg,
+          //     fontSize: 10.5,
+          //     fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+          //   ),
+          // ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                color: fg,
+                fontSize: 10.5,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+              ),
             ),
           ),
         ),

@@ -3,6 +3,8 @@ import 'dart:io';
 // import 'package:flutter/material.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../models/app_shortcut.dart';
+// Gene - Dec, 26, 2026: import VideoInputDevice for webcam picker items in Capture Modes menu
+import '../../services/capture_service.dart';
 import '../../services/update/update_controller.dart';
 import '../../utils/snip_theme.dart';
 import 'update_check_button.dart';
@@ -63,6 +65,12 @@ class HeaderBar extends StatelessWidget {
   // Gene - Dec, 26, 2026: add opt-in shortcut keystroke toggle for screen recordings
   final bool recordKeystrokes;
   final ValueChanged<bool>? onToggleRecordKeystrokes;
+  // Gene - Dec, 26, 2026: add webcam PiP toggle and camera selection props
+  final bool recordWebcam;
+  final ValueChanged<bool>? onToggleRecordWebcam;
+  final List<VideoInputDevice> availableCameras;
+  final String? selectedCameraId;
+  final ValueChanged<String?>? onSelectCamera;
   final bool autoCopyAfterCapture;
   final ValueChanged<bool>? onToggleAutoCopy;
   final bool isRecording;
@@ -145,6 +153,12 @@ class HeaderBar extends StatelessWidget {
     this.onRestartRecording,
     this.recordKeystrokes = false,
     this.onToggleRecordKeystrokes,
+    // Gene - Dec, 26, 2026: accept webcam PiP toggle and camera list props
+    this.recordWebcam = false,
+    this.onToggleRecordWebcam,
+    this.availableCameras = const [],
+    this.selectedCameraId,
+    this.onSelectCamera,
     this.autoCopyAfterCapture = false,
     this.onToggleAutoCopy,
     this.isRecording = false,
@@ -579,30 +593,65 @@ class HeaderBar extends StatelessWidget {
                 //   'paste' => onPasteFromClipboard?.call(),
                 //   _ => null,
                 // },
-                onSelected: (val) => switch (val) {
-                  'area' => onSnipInteractive(),
-                  'repeat_last_region' => onRepeatLastRegion?.call(),
-                  'scroll' => onSnipScrolling?.call(),
-                  'full' => onSnipFullScreen?.call(),
-                  'timer' => onSnipTimer?.call(),
-                  'record_area' => onRecordArea?.call(),
-                  'record_full' => onRecordFullScreen?.call(),
-                  'toggle_mic' => onToggleRecordMicrophone?.call(
-                    !recordMicrophone,
-                  ),
-                  // Gene - Nov, 13, 2026: Handle System Audio toggle from Capture Modes dropdown.
-                  'toggle_sys_audio' => onToggleRecordSystemAudio?.call(
-                    !recordSystemAudio,
-                  ),
-                  // Gene - Dec, 26, 2026: toggle opt-in shortcut keystroke recording
-                  'toggle_keystrokes' => onToggleRecordKeystrokes?.call(
-                    !recordKeystrokes,
-                  ),
-                  // Gene - Nov, 27, 2026: Added paste_canvas and insert_image actions to Capture Modes dropdown.
-                  'paste_canvas' => onPasteOntoCanvas?.call(),
-                  'insert_image' => onInsertImageOnCanvas?.call(),
-                  'paste' => onPasteFromClipboard?.call(),
-                  _ => null,
+                // Gene - Dec, 26, 2026: handle webcam PiP toggle and camera selection in Capture Modes menu
+                // onSelected: (val) => switch (val) {
+                //   'area' => onSnipInteractive(),
+                //   'repeat_last_region' => onRepeatLastRegion?.call(),
+                //   'scroll' => onSnipScrolling?.call(),
+                //   'full' => onSnipFullScreen?.call(),
+                //   'timer' => onSnipTimer?.call(),
+                //   'record_area' => onRecordArea?.call(),
+                //   'record_full' => onRecordFullScreen?.call(),
+                //   'toggle_mic' => onToggleRecordMicrophone?.call(
+                //     !recordMicrophone,
+                //   ),
+                //   'toggle_sys_audio' => onToggleRecordSystemAudio?.call(
+                //     !recordSystemAudio,
+                //   ),
+                //   'toggle_keystrokes' => onToggleRecordKeystrokes?.call(
+                //     !recordKeystrokes,
+                //   ),
+                //   'paste_canvas' => onPasteOntoCanvas?.call(),
+                //   'insert_image' => onInsertImageOnCanvas?.call(),
+                //   'paste' => onPasteFromClipboard?.call(),
+                //   _ => null,
+                // },
+                onSelected: (val) {
+                  if (val.startsWith('select_camera:')) {
+                    final camId = val.substring('select_camera:'.length);
+                    onSelectCamera?.call(camId.isEmpty ? null : camId);
+                    return;
+                  }
+                  switch (val) {
+                    case 'area':
+                      onSnipInteractive();
+                    case 'repeat_last_region':
+                      onRepeatLastRegion?.call();
+                    case 'scroll':
+                      onSnipScrolling?.call();
+                    case 'full':
+                      onSnipFullScreen?.call();
+                    case 'timer':
+                      onSnipTimer?.call();
+                    case 'record_area':
+                      onRecordArea?.call();
+                    case 'record_full':
+                      onRecordFullScreen?.call();
+                    case 'toggle_mic':
+                      onToggleRecordMicrophone?.call(!recordMicrophone);
+                    case 'toggle_sys_audio':
+                      onToggleRecordSystemAudio?.call(!recordSystemAudio);
+                    case 'toggle_keystrokes':
+                      onToggleRecordKeystrokes?.call(!recordKeystrokes);
+                    case 'toggle_record_webcam':
+                      onToggleRecordWebcam?.call(!recordWebcam);
+                    case 'paste_canvas':
+                      onPasteOntoCanvas?.call();
+                    case 'insert_image':
+                      onInsertImageOnCanvas?.call();
+                    case 'paste':
+                      onPasteFromClipboard?.call();
+                  }
                 },
                 itemBuilder: (ctx) => [
                   _captureMenuItem(
@@ -734,6 +783,34 @@ class HeaderBar extends StatelessWidget {
                           : 'Show Keystrokes (Shortcuts Only): OFF',
                       subtitle: 'Show keyboard shortcuts during recording',
                     ),
+                  // Gene - Dec, 26, 2026: add Webcam PiP toggle and multi-camera picker items
+                  if (onToggleRecordWebcam != null)
+                    _captureMenuItem(
+                      t,
+                      value: 'toggle_record_webcam',
+                      icon: recordWebcam
+                          ? Icons.videocam_rounded
+                          : Icons.videocam_outlined,
+                      title: recordWebcam
+                          ? 'Webcam PiP: ON'
+                          : 'Webcam PiP: OFF',
+                      subtitle: 'Include camera bubble during recording',
+                    ),
+                  if (recordWebcam &&
+                      availableCameras.length > 1 &&
+                      onSelectCamera != null)
+                    for (final cam in availableCameras)
+                      _captureCameraItem(
+                        t,
+                        camera: cam,
+                        isSelected: selectedCameraId != null
+                            ? cam.id == selectedCameraId
+                            : (cam.isDefault ||
+                                  (availableCameras.every(
+                                        (c) => !c.isDefault,
+                                      ) &&
+                                      cam == availableCameras.first)),
+                      ),
                   // Gene - Nov, 27, 2026: Expose Paste onto Canvas and Insert Image onto Canvas alongside Paste as New Capture.
                   // Old implementation:
                   // if (onPasteFromClipboard != null) ...[
@@ -937,6 +1014,43 @@ class HeaderBar extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  // Gene - Dec, 26, 2026: compact camera selector item under Webcam PiP toggle
+  PopupMenuItem<String> _captureCameraItem(
+    SnipTheme t, {
+    required VideoInputDevice camera,
+    required bool isSelected,
+  }) {
+    return PopupMenuItem<String>(
+      value: 'select_camera:${camera.id}',
+      height: 36,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 16),
+        child: Row(
+          children: [
+            Icon(
+              isSelected ? Icons.check_rounded : Icons.videocam_outlined,
+              color: isSelected ? t.emphasis : t.inkMuted,
+              size: 16,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                camera.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  color: isSelected ? t.ink : t.inkMuted,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

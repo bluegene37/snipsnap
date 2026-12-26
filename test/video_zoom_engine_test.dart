@@ -359,4 +359,155 @@ void main() {
       },
     );
   });
+
+  group('VideoZoomEngine.computeWebcamRect', () {
+    test(
+      'computes circle, square, and roundedRect layouts with corner radius',
+      () {
+        const frame = Size(1920, 1080);
+
+        final circleLayout = VideoZoomEngine.computeWebcamRect(
+          frame,
+          const WebcamPipConfig(
+            shape: WebcamShape.circle,
+            corner: WebcamCorner.bottomLeft,
+            sizeRatio: 0.20,
+            marginRatio: 0.05,
+          ),
+        );
+        expect(circleLayout.isCircle, isTrue);
+        expect(circleLayout.rect.height, closeTo(216.0, 1e-9));
+        expect(circleLayout.rect.width, closeTo(216.0, 1e-9));
+        expect(circleLayout.cornerRadius, closeTo(108.0, 1e-9));
+        // margin = 1080 * 0.05 = 54
+        expect(circleLayout.rect.left, closeTo(54.0, 1e-9));
+        expect(circleLayout.rect.top, closeTo(1080.0 - 216.0 - 54.0, 1e-9));
+
+        final squareLayout = VideoZoomEngine.computeWebcamRect(
+          frame,
+          const WebcamPipConfig(
+            shape: WebcamShape.square,
+            corner: WebcamCorner.topLeft,
+            sizeRatio: 0.20,
+            marginRatio: 0.05,
+          ),
+        );
+        expect(squareLayout.isCircle, isFalse);
+        expect(squareLayout.rect.width, closeTo(216.0, 1e-9));
+        expect(squareLayout.rect.height, closeTo(216.0, 1e-9));
+        expect(squareLayout.cornerRadius, closeTo(216.0 * 0.16, 1e-9));
+        expect(squareLayout.rect.left, closeTo(54.0, 1e-9));
+        expect(squareLayout.rect.top, closeTo(54.0, 1e-9));
+
+        final wideLayout = VideoZoomEngine.computeWebcamRect(
+          frame,
+          const WebcamPipConfig(
+            shape: WebcamShape.roundedRect,
+            corner: WebcamCorner.topRight,
+            sizeRatio: 0.20,
+            marginRatio: 0.05,
+          ),
+        );
+        expect(wideLayout.isCircle, isFalse);
+        expect(wideLayout.rect.height, closeTo(216.0, 1e-9));
+        expect(wideLayout.rect.width, closeTo(216.0 * (16.0 / 9.0), 1e-9));
+        expect(wideLayout.cornerRadius, closeTo(216.0 * 0.16, 1e-9));
+        expect(
+          wideLayout.rect.left,
+          closeTo(1920.0 - wideLayout.rect.width - 54.0, 1e-9),
+        );
+        expect(wideLayout.rect.top, closeTo(54.0, 1e-9));
+
+        final bottomRightLayout = VideoZoomEngine.computeWebcamRect(
+          frame,
+          const WebcamPipConfig(
+            shape: WebcamShape.circle,
+            corner: WebcamCorner.bottomRight,
+            sizeRatio: 0.20,
+            marginRatio: 0.05,
+          ),
+        );
+        expect(
+          bottomRightLayout.rect.left,
+          closeTo(1920.0 - 216.0 - 54.0, 1e-9),
+        );
+        expect(
+          bottomRightLayout.rect.top,
+          closeTo(1080.0 - 216.0 - 54.0, 1e-9),
+        );
+      },
+    );
+
+    test('applies smoothstep zoom shrink when shrinkDuringZoom is enabled', () {
+      const frame = Size(1000, 1000);
+      const config = WebcamPipConfig(
+        shape: WebcamShape.circle,
+        sizeRatio: 0.20,
+        shrinkDuringZoom: true,
+      );
+
+      final atUnity = VideoZoomEngine.computeWebcamRect(
+        frame,
+        config,
+        zoomScale: 1.0,
+      );
+      expect(atUnity.rect.height, closeTo(200.0, 1e-9));
+
+      // t = (1.175 - 1.0) / 0.35 = 0.5 -> smoothstep(0.5) = 0.5 -> shrink = 0.85
+      final midZoom = VideoZoomEngine.computeWebcamRect(
+        frame,
+        config,
+        zoomScale: 1.175,
+      );
+      expect(midZoom.rect.height, closeTo(170.0, 1e-9));
+
+      // t >= 1.0 -> shrink = 0.70
+      final fullZoom = VideoZoomEngine.computeWebcamRect(
+        frame,
+        config,
+        zoomScale: 1.8,
+      );
+      expect(fullZoom.rect.height, closeTo(140.0, 1e-9));
+
+      final noShrink = VideoZoomEngine.computeWebcamRect(
+        frame,
+        config.copyWith(shrinkDuringZoom: false),
+        zoomScale: 1.8,
+      );
+      expect(noShrink.rect.height, closeTo(200.0, 1e-9));
+
+      final nanZoom = VideoZoomEngine.computeWebcamRect(
+        frame,
+        config,
+        zoomScale: double.nan,
+      );
+      expect(nanZoom.rect.height, closeTo(200.0, 1e-9));
+    });
+
+    test('guards zero/negative sizes and clamps narrow roundedRect width', () {
+      final zeroFrame = VideoZoomEngine.computeWebcamRect(
+        Size.zero,
+        WebcamPipConfig.defaults,
+      );
+      expect(zeroFrame.rect.width, closeTo(0.6, 1e-9));
+      expect(zeroFrame.rect.height, 1.0);
+      expect(zeroFrame.rect.left, closeTo(0.04, 1e-9));
+      expect(zeroFrame.rect.top, 0.0);
+
+      final negativeFrame = VideoZoomEngine.computeWebcamRect(
+        const Size(-100, -50),
+        WebcamPipConfig.defaults,
+      );
+      expect(negativeFrame, equals(zeroFrame));
+
+      // Narrow portrait frame: vw = 400, vh = 1000, sizeRatio = 0.30 -> h = 300
+      // 300 * 16/9 = 533.33, clamped to vw * 0.42 = 168
+      final portrait = VideoZoomEngine.computeWebcamRect(
+        const Size(400, 1000),
+        const WebcamPipConfig(shape: WebcamShape.roundedRect, sizeRatio: 0.30),
+      );
+      expect(portrait.rect.height, closeTo(300.0, 1e-9));
+      expect(portrait.rect.width, closeTo(168.0, 1e-9));
+    });
+  });
 }

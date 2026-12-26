@@ -150,10 +150,48 @@ std::pair<double, double> EvaluateFocusForSegment(
   return {fx, fy};
 }
 
-NormalizedRect EvaluateNormalizedCropRect(const StudioExportRecipe& recipe,
-                                          int64_t position_ms) {
+// Gene - Dec, 26, 2026: return zoom_scale alongside crop rect so webcam shrinkDuringZoom animates in lockstep
+// NormalizedRect EvaluateNormalizedCropRect(const StudioExportRecipe& recipe,
+//                                           int64_t position_ms) {
+//   if (!recipe.zoom_enabled || recipe.zoom_segments.empty()) {
+//     return NormalizedRect{0.0, 0.0, 1.0, 1.0};
+//   }
+//
+//   const StudioZoomSegment* active = nullptr;
+//   for (const auto& seg : recipe.zoom_segments) {
+//     if (position_ms >= seg.start_ms && position_ms <= seg.end_ms) {
+//       active = &seg;
+//       break;
+//     }
+//   }
+//   if (!active || active->end_ms <= active->start_ms) {
+//     return NormalizedRect{0.0, 0.0, 1.0, 1.0};
+//   }
+//
+//   double seg_dur = static_cast<double>(active->end_ms - active->start_ms);
+//   double half = seg_dur * 0.5;
+//   double e_in = (std::min)(kEaseInMs, half);
+//   double e_out = (std::min)(kEaseOutMs, half);
+//
+//   double factor = 1.0;
+//   double pos_d = static_cast<double>(position_ms);
+//   double start_d = static_cast<double>(active->start_ms);
+//   double end_d = static_cast<double>(active->end_ms);
+//
+//   if (e_in > 0.0 && pos_d < start_d + e_in) {
+//     factor = Smoothstep((pos_d - start_d) / e_in);
+//   } else if (e_out > 0.0 && pos_d > end_d - e_out) {
+//     factor = Smoothstep((end_d - pos_d) / e_out);
+//   }
+//
+//   double scale = 1.0 + (active->zoom_scale - 1.0) * factor;
+//   auto focus = EvaluateFocusForSegment(*active, recipe.click_events, position_ms);
+//   return ComputeClampedCropRect(scale, focus.first, focus.second);
+// }
+std::pair<double, NormalizedRect> EvaluateZoomAndCropRect(
+    const StudioExportRecipe& recipe, int64_t position_ms) {
   if (!recipe.zoom_enabled || recipe.zoom_segments.empty()) {
-    return NormalizedRect{0.0, 0.0, 1.0, 1.0};
+    return {1.0, NormalizedRect{0.0, 0.0, 1.0, 1.0}};
   }
 
   const StudioZoomSegment* active = nullptr;
@@ -164,7 +202,7 @@ NormalizedRect EvaluateNormalizedCropRect(const StudioExportRecipe& recipe,
     }
   }
   if (!active || active->end_ms <= active->start_ms) {
-    return NormalizedRect{0.0, 0.0, 1.0, 1.0};
+    return {1.0, NormalizedRect{0.0, 0.0, 1.0, 1.0}};
   }
 
   double seg_dur = static_cast<double>(active->end_ms - active->start_ms);
@@ -185,7 +223,72 @@ NormalizedRect EvaluateNormalizedCropRect(const StudioExportRecipe& recipe,
 
   double scale = 1.0 + (active->zoom_scale - 1.0) * factor;
   auto focus = EvaluateFocusForSegment(*active, recipe.click_events, position_ms);
-  return ComputeClampedCropRect(scale, focus.first, focus.second);
+  return {scale, ComputeClampedCropRect(scale, focus.first, focus.second)};
+}
+
+struct WebcamBubbleLayout {
+  double x = 0.0;
+  double y = 0.0;
+  double width = 0.0;
+  double height = 0.0;
+  double corner_radius = 0.0;
+};
+
+WebcamBubbleLayout ComputeWebcamBubble(const StudioVideoRect& video_rect,
+                                       const StudioWebcamConfig& cfg,
+                                       double zoom_scale) {
+  const double vw =
+      (!std::isfinite(video_rect.width) || video_rect.width <= 0.0)
+          ? 1.0
+          : video_rect.width;
+  const double vh =
+      (!std::isfinite(video_rect.height) || video_rect.height <= 0.0)
+          ? 1.0
+          : video_rect.height;
+
+  double shrink = 1.0;
+  if (cfg.shrink_during_zoom && std::isfinite(zoom_scale) && zoom_scale > 1.0) {
+    const double t = std::clamp((zoom_scale - 1.0) / 0.35, 0.0, 1.0);
+    shrink = 1.0 - 0.30 * Smoothstep(t);
+  }
+
+  const double max_h = (std::max)(1.0, vh * 0.6);
+  const double min_h = (std::min)(24.0, max_h);
+  const double h = std::clamp(vh * cfg.size_ratio * shrink, min_h, max_h);
+
+  double w = 0.0;
+  if (cfg.shape == "roundedRect") {
+    w = std::clamp(h * (16.0 / 9.0), min_h, (std::max)(min_h, vw * 0.42));
+  } else {
+    w = (std::min)(h, vw * 0.6);
+  }
+
+  const double radius = (cfg.shape == "circle")
+                            ? ((std::min)(w, h) / 2.0)
+                            : ((std::min)(w, h) * 0.16);
+  const double m = (std::min)(vw, vh) * cfg.margin_ratio;
+
+  const double max_left = (std::max)(0.0, vw - w);
+  const double max_top = (std::max)(0.0, vh - h);
+
+  double left = 0.0;
+  double top = 0.0;
+  if (cfg.corner == "bottomRight") {
+    left = std::clamp(vw - w - m, 0.0, max_left);
+    top = std::clamp(vh - h - m, 0.0, max_top);
+  } else if (cfg.corner == "topLeft") {
+    left = std::clamp(m, 0.0, max_left);
+    top = std::clamp(m, 0.0, max_top);
+  } else if (cfg.corner == "topRight") {
+    left = std::clamp(vw - w - m, 0.0, max_left);
+    top = std::clamp(m, 0.0, max_top);
+  } else {
+    left = std::clamp(m, 0.0, max_left);
+    top = std::clamp(vh - h - m, 0.0, max_top);
+  }
+
+  return WebcamBubbleLayout{video_rect.x + left, video_rect.y + top, w, h,
+                            radius};
 }
 
 std::vector<ActiveKeystrokeBadge> EvaluateActiveKeystrokes(
@@ -496,14 +599,29 @@ class StudioCompositor {
     }
   }
 
+  // Gene - Dec, 26, 2026: extend Composite to draw optional webcam PiP bubble before keystroke pills
+  // const std::vector<uint8_t>& Composite(const uint8_t* src_data, int src_w,
+  //                                       int src_h, int32_t src_stride,
+  //                                       const StudioExportRecipe& recipe,
+  //                                       int64_t source_ms) {
+  //   std::memcpy(work_bgra_.data(), backdrop_bgra_.data(), backdrop_bgra_.size());
+  //
+  //   if (src_data && src_w > 0 && src_h > 0 && mask_w_ > 0 && mask_h_ > 0) {
+  //     NormalizedRect crop = EvaluateNormalizedCropRect(recipe, source_ms);
   const std::vector<uint8_t>& Composite(const uint8_t* src_data, int src_w,
                                         int src_h, int32_t src_stride,
                                         const StudioExportRecipe& recipe,
-                                        int64_t source_ms) {
+                                        int64_t source_ms,
+                                        const uint8_t* cam_bgra = nullptr,
+                                        int cam_w = 0, int cam_h = 0,
+                                        int32_t cam_stride = 0) {
     std::memcpy(work_bgra_.data(), backdrop_bgra_.data(), backdrop_bgra_.size());
 
+    double zoom_scale = 1.0;
     if (src_data && src_w > 0 && src_h > 0 && mask_w_ > 0 && mask_h_ > 0) {
-      NormalizedRect crop = EvaluateNormalizedCropRect(recipe, source_ms);
+      auto zoom_and_crop = EvaluateZoomAndCropRect(recipe, source_ms);
+      zoom_scale = zoom_and_crop.first;
+      const NormalizedRect& crop = zoom_and_crop.second;
       UINT32 abs_stride = static_cast<UINT32>(
           src_stride >= 0 ? src_stride : -src_stride);
 
@@ -601,6 +719,12 @@ class StudioCompositor {
       }
     }
 
+    if (cam_bgra && cam_w > 0 && cam_h > 0 && recipe.webcam.enabled &&
+        mask_w_ > 0 && mask_h_ > 0) {
+      DrawWebcamBubble(cam_bgra, cam_w, cam_h, cam_stride, recipe.webcam,
+                       zoom_scale);
+    }
+
     if (!sorted_keys_.empty() && key_font_) {
       auto badges = EvaluateActiveKeystrokes(recipe, sorted_keys_, source_ms);
       if (!badges.empty()) {
@@ -612,6 +736,177 @@ class StudioCompositor {
   }
 
  private:
+  void DrawWebcamBubble(const uint8_t* cam_bgra, int cam_w, int cam_h,
+                        int32_t cam_stride, const StudioWebcamConfig& cfg,
+                        double zoom_scale) {
+    WebcamBubbleLayout bubble =
+        ComputeWebcamBubble(video_rect_, cfg, zoom_scale);
+    if (bubble.width < 2.0 || bubble.height < 2.0) return;
+
+    const UINT32 cam_abs_stride = static_cast<UINT32>(
+        cam_stride >= 0 ? cam_stride : -cam_stride);
+    if (cam_abs_stride < static_cast<UINT32>(cam_w) * 4U) return;
+
+    const double r = std::clamp(
+        bubble.corner_radius, 0.0,
+        0.5 * (std::min)(bubble.width, bubble.height));
+    const double mx = bubble.x + bubble.width * 0.5;
+    const double my = bubble.y + bubble.height * 0.5;
+    const double hx = bubble.width * 0.5 - r;
+    const double hy = bubble.height * 0.5 - r;
+
+    const double shadow_dy = (std::max)(2.0, bubble.height * 0.03);
+    const double shadow_blur = (std::max)(4.0, bubble.height * 0.09);
+    const int bx0 =
+        (std::max)(ix0_, static_cast<int>(std::floor(bubble.x - shadow_blur)));
+    const int by0 =
+        (std::max)(iy0_, static_cast<int>(std::floor(bubble.y - shadow_blur)));
+    const int bx1 = (std::min)(
+        ix1_,
+        static_cast<int>(std::ceil(bubble.x + bubble.width + shadow_blur)));
+    const int by1 = (std::min)(
+        iy1_, static_cast<int>(
+                  std::ceil(bubble.y + bubble.height + shadow_dy + shadow_blur)));
+    if (bx1 <= bx0 || by1 <= by0) return;
+
+    // Aspect-fill crop rectangle inside source webcam frame.
+    const double target_aspect = bubble.width / (std::max)(1.0, bubble.height);
+    const double img_aspect =
+        static_cast<double>(cam_w) / static_cast<double>(cam_h);
+    double crop_x = 0.0;
+    double crop_y = 0.0;
+    double crop_w = static_cast<double>(cam_w);
+    double crop_h = static_cast<double>(cam_h);
+    if (img_aspect > target_aspect) {
+      crop_w = (std::max)(1.0, crop_h * target_aspect);
+      crop_x = (static_cast<double>(cam_w) - crop_w) * 0.5;
+    } else {
+      crop_h = (std::max)(1.0, crop_w / (std::max)(0.001, target_aspect));
+      crop_y = (static_cast<double>(cam_h) - crop_h) * 0.5;
+    }
+
+    const size_t dst_stride = static_cast<size_t>(out_w_) * 4U;
+    for (int py = by0; py < by1; ++py) {
+      const double cy = static_cast<double>(py) + 0.5;
+      const double dy = std::abs(cy - my) - hy;
+      const double s_dy = std::abs((cy - shadow_dy) - my) - hy;
+
+      const uint8_t* video_mask_row =
+          corner_alpha_.data() +
+          static_cast<size_t>(py - iy0_) * static_cast<size_t>(mask_w_);
+      uint8_t* dst_row =
+          work_bgra_.data() + static_cast<size_t>(py) * dst_stride;
+
+      const double v =
+          std::clamp((cy - bubble.y) / bubble.height, 0.0, 1.0);
+      double sy = crop_y + v * crop_h - 0.5;
+      sy = std::clamp(sy, 0.0, static_cast<double>(cam_h - 1));
+      const int y0 = static_cast<int>(sy);
+      const int y1 = (std::min)(y0 + 1, cam_h - 1);
+      const int fy =
+          static_cast<int>(std::lround((sy - static_cast<double>(y0)) * 256.0));
+      const int inv_fy = 256 - fy;
+
+      const int mem_y0 = (cam_stride >= 0) ? y0 : (cam_h - 1 - y0);
+      const int mem_y1 = (cam_stride >= 0) ? y1 : (cam_h - 1 - y1);
+      const uint8_t* cam_row0 =
+          cam_bgra + static_cast<size_t>(mem_y0) * cam_abs_stride;
+      const uint8_t* cam_row1 =
+          cam_bgra + static_cast<size_t>(mem_y1) * cam_abs_stride;
+
+      for (int px = bx0; px < bx1; ++px) {
+        const uint8_t video_alpha = video_mask_row[px - ix0_];
+        if (video_alpha == 0) continue;
+        const double clip_cov = static_cast<double>(video_alpha) / 255.0;
+
+        const double cx = static_cast<double>(px) + 0.5;
+        const double dx = std::abs(cx - mx) - hx;
+        const double out_dist =
+            std::hypot((std::max)(dx, 0.0), (std::max)(dy, 0.0));
+        const double in_dist = (std::min)((std::max)(dx, dy), 0.0);
+        const double sdf = out_dist + in_dist - r;
+
+        uint8_t* dst = dst_row + static_cast<size_t>(px) * 4U;
+        double out_b = static_cast<double>(dst[0]);
+        double out_g = static_cast<double>(dst[1]);
+        double out_r = static_cast<double>(dst[2]);
+
+        const double fill_cov = std::clamp(0.5 - sdf, 0.0, 1.0);
+        if (fill_cov < 1.0) {
+          const double s_out =
+              std::hypot((std::max)(dx, 0.0), (std::max)(s_dy, 0.0));
+          const double s_in = (std::min)((std::max)(dx, s_dy), 0.0);
+          const double shadow_sdf = s_out + s_in - r;
+          if (shadow_sdf < shadow_blur) {
+            const double sc =
+                std::clamp((shadow_blur - shadow_sdf) / shadow_blur, 0.0, 1.0);
+            const double shadow_a = 0.28 * sc * sc * clip_cov;
+            out_b *= (1.0 - shadow_a);
+            out_g *= (1.0 - shadow_a);
+            out_r *= (1.0 - shadow_a);
+          }
+        }
+
+        if (fill_cov > 0.0) {
+          double u = std::clamp((cx - bubble.x) / bubble.width, 0.0, 1.0);
+          if (cfg.mirrored) {
+            u = 1.0 - u;
+          }
+          double sx = crop_x + u * crop_w - 0.5;
+          sx = std::clamp(sx, 0.0, static_cast<double>(cam_w - 1));
+          const int x0 = static_cast<int>(sx);
+          const int x1 = (std::min)(x0 + 1, cam_w - 1);
+          const int fx = static_cast<int>(
+              std::lround((sx - static_cast<double>(x0)) * 256.0));
+          const int inv_fx = 256 - fx;
+
+          const uint8_t* p00 = cam_row0 + static_cast<size_t>(x0) * 4U;
+          const uint8_t* p10 = cam_row0 + static_cast<size_t>(x1) * 4U;
+          const uint8_t* p01 = cam_row1 + static_cast<size_t>(x0) * 4U;
+          const uint8_t* p11 = cam_row1 + static_cast<size_t>(x1) * 4U;
+
+          const int w00 = inv_fx * inv_fy;
+          const int w10 = fx * inv_fy;
+          const int w01 = inv_fx * fy;
+          const int w11 = fx * fy;
+
+          const double cb = static_cast<double>(
+              (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 +
+               32768) >>
+              16);
+          const double cg = static_cast<double>(
+              (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 +
+               32768) >>
+              16);
+          const double cr = static_cast<double>(
+              (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 +
+               32768) >>
+              16);
+
+          const double fa = fill_cov * clip_cov;
+          out_b = cb * fa + out_b * (1.0 - fa);
+          out_g = cg * fa + out_g * (1.0 - fa);
+          out_r = cr * fa + out_r * (1.0 - fa);
+        }
+
+        if (cfg.show_border) {
+          const double rim_cov = std::clamp(0.5 - sdf, 0.0, 1.0) *
+                                 std::clamp(sdf + 2.5, 0.0, 1.0);
+          if (rim_cov > 0.0) {
+            const double ra = 0.85 * rim_cov * clip_cov;
+            out_b = 245.0 * ra + out_b * (1.0 - ra);
+            out_g = 245.0 * ra + out_g * (1.0 - ra);
+            out_r = 245.0 * ra + out_r * (1.0 - ra);
+          }
+        }
+
+        dst[0] = static_cast<uint8_t>(std::clamp(std::lround(out_b), 0L, 255L));
+        dst[1] = static_cast<uint8_t>(std::clamp(std::lround(out_g), 0L, 255L));
+        dst[2] = static_cast<uint8_t>(std::clamp(std::lround(out_r), 0L, 255L));
+        dst[3] = 0xFF;
+      }
+    }
+  }
   void DrawKeystrokeBadges(const std::vector<ActiveKeystrokeBadge>& badges) {
     double ui_scale = std::clamp(video_rect_.height / 720.0, 0.55, 1.85);
     int chip_h =
@@ -891,6 +1186,210 @@ class StudioCompositor {
   DibSectionBuffer dst_dib_;
 };
 
+class WebcamFrameReader {
+ public:
+  bool Open(const std::wstring& path, int64_t seek_ms) {
+    Reset();
+    if (path.empty()) return false;
+
+    auto hw_attrs = CreateStudioMfAttributes(true, true);
+    if (FAILED(::MFCreateSourceReaderFromURL(path.c_str(), hw_attrs.Get(),
+                                             &reader_)) ||
+        !reader_) {
+      auto sw_attrs = CreateStudioMfAttributes(true, false);
+      if (FAILED(::MFCreateSourceReaderFromURL(path.c_str(), sw_attrs.Get(),
+                                               &reader_)) ||
+          !reader_) {
+        return false;
+      }
+    }
+
+    ComPtr<IMFMediaType> rgb_type;
+    ::MFCreateMediaType(&rgb_type);
+    if (!rgb_type) {
+      Reset();
+      return false;
+    }
+    rgb_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    rgb_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    if (FAILED(reader_->SetCurrentMediaType(
+            static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr,
+            rgb_type.Get()))) {
+      Reset();
+      return false;
+    }
+
+    RefreshFormat();
+    if (width_ < 2 || height_ < 2) {
+      Reset();
+      return false;
+    }
+
+    if (seek_ms > 0) {
+      PROPVARIANT seek_var;
+      ::PropVariantInit(&seek_var);
+      seek_var.vt = VT_I8;
+      seek_var.hVal.QuadPart = seek_ms * 10000LL;
+      reader_->SetCurrentPosition(GUID_NULL, seek_var);
+      ::PropVariantClear(&seek_var);
+    }
+
+    eof_ = false;
+    return true;
+  }
+
+  void Reset() {
+    reader_.Reset();
+    width_ = 0;
+    height_ = 0;
+    stride_ = 0;
+    eof_ = true;
+    current_bgra_.clear();
+    current_w_ = 0;
+    current_h_ = 0;
+    current_stride_ = 0;
+    pending_bgra_.clear();
+    pending_w_ = 0;
+    pending_h_ = 0;
+    pending_stride_ = 0;
+    pending_ms_ = -1;
+  }
+
+  bool AdvanceTo(int64_t target_ms,
+                 const uint8_t** out_bgra,
+                 int* out_w,
+                 int* out_h,
+                 int32_t* out_stride) {
+    if (!reader_) return false;
+    if (!eof_ && pending_ms_ < 0) {
+      PullNext();
+    }
+    while (pending_ms_ >= 0 && pending_ms_ <= target_ms) {
+      current_bgra_.swap(pending_bgra_);
+      current_w_ = pending_w_;
+      current_h_ = pending_h_;
+      current_stride_ = pending_stride_;
+      pending_ms_ = -1;
+      if (!eof_) {
+        PullNext();
+      }
+    }
+
+    if (!current_bgra_.empty() && current_w_ > 0 && current_h_ > 0) {
+      *out_bgra = current_bgra_.data();
+      *out_w = current_w_;
+      *out_h = current_h_;
+      *out_stride = current_stride_;
+      return true;
+    }
+    if (!pending_bgra_.empty() && pending_ms_ >= 0 &&
+        (pending_ms_ - target_ms) <= 500 && pending_w_ > 0 &&
+        pending_h_ > 0) {
+      *out_bgra = pending_bgra_.data();
+      *out_w = pending_w_;
+      *out_h = pending_h_;
+      *out_stride = pending_stride_;
+      return true;
+    }
+    return false;
+  }
+
+ private:
+  void RefreshFormat() {
+    ComPtr<IMFMediaType> cur_mt;
+    if (SUCCEEDED(reader_->GetCurrentMediaType(
+            static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM),
+            &cur_mt)) &&
+        cur_mt) {
+      UINT32 w = 0;
+      UINT32 h = 0;
+      if (SUCCEEDED(::MFGetAttributeSize(cur_mt.Get(), MF_MT_FRAME_SIZE, &w,
+                                       &h)) &&
+          w >= 2 && h >= 2) {
+        width_ = w;
+        height_ = h;
+        stride_ = static_cast<INT32>(w * 4U);
+        UINT32 stride_u = 0;
+        if (SUCCEEDED(cur_mt->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride_u)) &&
+            stride_u != 0) {
+          stride_ = static_cast<INT32>(stride_u);
+        }
+      }
+    }
+  }
+
+  void PullNext() {
+    if (!reader_ || eof_) return;
+    for (int attempts = 0; attempts < 32; ++attempts) {
+      DWORD flags = 0;
+      LONGLONG ts = 0;
+      ComPtr<IMFSample> sample;
+      HRESULT hr = reader_->ReadSample(
+          static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr,
+          &flags, &ts, &sample);
+      if (FAILED(hr)) {
+        eof_ = true;
+        pending_ms_ = -1;
+        return;
+      }
+      if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+        RefreshFormat();
+      }
+      if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+        eof_ = true;
+        pending_ms_ = -1;
+        return;
+      }
+      if (!sample) continue;
+
+      UINT32 abs_stride =
+          static_cast<UINT32>(stride_ >= 0 ? stride_ : -stride_);
+      DWORD min_row_bytes = width_ * 4U;
+      DWORD req_bytes = abs_stride * height_;
+      if (width_ < 2 || height_ < 2 || abs_stride < min_row_bytes) {
+        continue;
+      }
+
+      ComPtr<IMFMediaBuffer> buf;
+      if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) {
+        continue;
+      }
+      BYTE* sdata = nullptr;
+      DWORD slen = 0;
+      if (FAILED(buf->Lock(&sdata, nullptr, &slen))) {
+        continue;
+      }
+      if (slen >= req_bytes) {
+        pending_bgra_.resize(static_cast<size_t>(req_bytes));
+        std::memcpy(pending_bgra_.data(), sdata, static_cast<size_t>(req_bytes));
+        pending_w_ = static_cast<int>(width_);
+        pending_h_ = static_cast<int>(height_);
+        pending_stride_ = stride_;
+        pending_ms_ = (std::max<int64_t>)(0, ts / 10000LL);
+        buf->Unlock();
+        return;
+      }
+      buf->Unlock();
+    }
+    pending_ms_ = -1;
+  }
+
+  ComPtr<IMFSourceReader> reader_;
+  UINT32 width_ = 0;
+  UINT32 height_ = 0;
+  INT32 stride_ = 0;
+  bool eof_ = true;
+  std::vector<uint8_t> current_bgra_;
+  int current_w_ = 0;
+  int current_h_ = 0;
+  int32_t current_stride_ = 0;
+  std::vector<uint8_t> pending_bgra_;
+  int pending_w_ = 0;
+  int pending_h_ = 0;
+  int32_t pending_stride_ = 0;
+  int64_t pending_ms_ = -1;
+};
+
 class ProgressThrottle {
  public:
   explicit ProgressThrottle(VideoStudioExporter::ProgressCallback cb)
@@ -1141,6 +1640,12 @@ bool VideoStudioExporter::ExportMp4(const StudioExportRecipe& recipe,
         break;
       }
 
+      WebcamFrameReader cam_reader;
+      bool has_webcam_reader = false;
+      if (!recipe.webcam_path.empty() && recipe.webcam.enabled) {
+        has_webcam_reader = cam_reader.Open(recipe.webcam_path, eff_start_ms);
+      }
+
       int64_t start_100ns = eff_start_ms * 10000LL;
       int64_t end_100ns = eff_end_ms * 10000LL;
       {
@@ -1241,9 +1746,22 @@ bool VideoStudioExporter::ExportMp4(const StudioExportRecipe& recipe,
             DWORD slen = 0;
             if (SUCCEEDED(src_buf->Lock(&sdata, nullptr, &slen))) {
               if (abs_stride >= min_row_bytes && slen >= req_src_bytes) {
+                const uint8_t* cam_ptr = nullptr;
+                int cam_w = 0;
+                int cam_h = 0;
+                int32_t cam_stride = 0;
+                if (has_webcam_reader) {
+                  cam_reader.AdvanceTo(source_ms, &cam_ptr, &cam_w, &cam_h,
+                                       &cam_stride);
+                }
+                // Gene - Dec, 26, 2026: composite optional companion webcam frame alongside screen frame
+                // const auto& comp_bgra = compositor.Composite(
+                //     sdata, static_cast<int>(vw), static_cast<int>(vh),
+                //     src_stride, recipe, source_ms);
                 const auto& comp_bgra = compositor.Composite(
                     sdata, static_cast<int>(vw), static_cast<int>(vh),
-                    src_stride, recipe, source_ms);
+                    src_stride, recipe, source_ms, cam_ptr, cam_w, cam_h,
+                    cam_stride);
 
                 ComPtr<IMFMediaBuffer> dst_buf;
                 if (SUCCEEDED(::MFCreateMemoryBuffer(out_bytes, &dst_buf)) &&
@@ -1314,6 +1832,7 @@ bool VideoStudioExporter::ExportMp4(const StudioExportRecipe& recipe,
         throttle.Report(1.0, true);
         success = true;
       }
+      cam_reader.Reset();
     } while (false);
   }
 
@@ -1495,6 +2014,12 @@ bool VideoStudioExporter::ExportGif(const StudioExportRecipe& recipe,
         break;
       }
 
+      WebcamFrameReader cam_reader;
+      bool has_webcam_reader = false;
+      if (!recipe.webcam_path.empty() && recipe.webcam.enabled) {
+        has_webcam_reader = cam_reader.Open(recipe.webcam_path, eff_start_ms);
+      }
+
       {
         PROPVARIANT seek_var;
         ::PropVariantInit(&seek_var);
@@ -1555,9 +2080,21 @@ bool VideoStudioExporter::ExportGif(const StudioExportRecipe& recipe,
         std::vector<uint8_t> comp_copy;
         if (valid_frame) {
           int64_t source_ms = (std::max<int64_t>)(eff_start_ms, ts / 10000LL);
+          const uint8_t* cam_ptr = nullptr;
+          int cam_w = 0;
+          int cam_h = 0;
+          int32_t cam_stride = 0;
+          if (has_webcam_reader) {
+            cam_reader.AdvanceTo(source_ms, &cam_ptr, &cam_w, &cam_h,
+                                 &cam_stride);
+          }
+          // Gene - Dec, 26, 2026: composite optional companion webcam frame into GIF output
+          // const auto& comp_bgra = compositor.Composite(
+          //     sdata, static_cast<int>(vw), static_cast<int>(vh), src_stride,
+          //     recipe, source_ms);
           const auto& comp_bgra = compositor.Composite(
               sdata, static_cast<int>(vw), static_cast<int>(vh), src_stride,
-              recipe, source_ms);
+              recipe, source_ms, cam_ptr, cam_w, cam_h, cam_stride);
           comp_copy = comp_bgra;
         }
         buf->Unlock();
@@ -1627,6 +2164,7 @@ bool VideoStudioExporter::ExportGif(const StudioExportRecipe& recipe,
         throttle.Report(1.0, true);
         success = true;
       }
+      cam_reader.Reset();
     } while (false);
   }
 

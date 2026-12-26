@@ -30,13 +30,24 @@ class VideoStudioExportService {
   const VideoStudioExportService({required this.captureService});
 
   /// Whether any framing, zoom, or keystroke HUD studio effects need baking.
+  // Gene - Dec, 26, 2026: include optional webcam track in studio effects check
+  // static bool hasStudioEffects(
+  //   CanvasFraming framing,
+  //   VideoStudioConfig studioConfig,
+  // ) {
+  //   return framing.enabled ||
+  //       studioConfig.hasActiveZoom ||
+  //       studioConfig.hasActiveKeystrokes;
+  // }
   static bool hasStudioEffects(
     CanvasFraming framing,
-    VideoStudioConfig studioConfig,
-  ) {
+    VideoStudioConfig studioConfig, {
+    bool hasWebcamTrack = false,
+  }) {
     return framing.enabled ||
         studioConfig.hasActiveZoom ||
-        studioConfig.hasActiveKeystrokes;
+        studioConfig.hasActiveKeystrokes ||
+        studioConfig.hasActiveWebcam(hasWebcamTrack);
   }
 
   /// Clamps [raw] to at least 16px per axis, caps the longest edge at
@@ -115,6 +126,20 @@ class VideoStudioExportService {
   }
 
   /// Builds the MethodChannel payload for native studio video or GIF export.
+  // Gene - Dec, 26, 2026: add optional webcamPath and webcamConfig fields to export recipe
+  // Future<Map<String, dynamic>> buildExportRecipe({
+  //   required String videoPath,
+  //   required String targetPath,
+  //   required int startMs,
+  //   required int endMs,
+  //   required Size sourceVideoSize,
+  //   required CanvasFraming framing,
+  //   required VideoStudioConfig studioConfig,
+  //   bool isDark = false,
+  //   ui.Image? backdropImage,
+  //   Color? autoEdgeColor,
+  //   int maxDimension = 3840,
+  // }) async {
   Future<Map<String, dynamic>> buildExportRecipe({
     required String videoPath,
     required String targetPath,
@@ -123,6 +148,7 @@ class VideoStudioExportService {
     required Size sourceVideoSize,
     required CanvasFraming framing,
     required VideoStudioConfig studioConfig,
+    String? webcamPath,
     bool isDark = false,
     ui.Image? backdropImage,
     Color? autoEdgeColor,
@@ -181,6 +207,31 @@ class VideoStudioExportService {
       decodedBackdrop?.dispose();
     }
 
+    // Gene - Dec, 26, 2026: forward webcamPath and webcamConfig when webcam pip is active
+    // return <String, dynamic>{
+    //   'videoPath': videoPath,
+    //   'targetPath': targetPath,
+    //   'startMs': startMs,
+    //   'endMs': endMs,
+    //   'outputWidth': outputSize.width.round(),
+    //   'outputHeight': outputSize.height.round(),
+    //   'videoRect': videoRectMap,
+    //   'backdropPngBytes': ?backdropPngBytes,
+    //   'zoomEnabled': studioConfig.hasActiveZoom,
+    //   'zoomSegments': studioConfig.zoomSegments.map((s) => s.toJson()).toList(),
+    //   'clickEvents': studioConfig.clickEvents.map((c) => c.toJson()).toList(),
+    //   'keystrokesEnabled': studioConfig.hasActiveKeystrokes,
+    //   'keystrokePosition': studioConfig.keystrokeHudPosition.name,
+    //   'keystrokeEvents': studioConfig.keystrokeEvents
+    //       .map((k) => k.toJson())
+    //       .toList(),
+    //   'isDark': isDark,
+    // };
+    final hasWebcam =
+        webcamPath != null &&
+        webcamPath.isNotEmpty &&
+        studioConfig.webcam.enabled;
+
     return <String, dynamic>{
       'videoPath': videoPath,
       'targetPath': targetPath,
@@ -198,11 +249,108 @@ class VideoStudioExportService {
       'keystrokeEvents': studioConfig.keystrokeEvents
           .map((k) => k.toJson())
           .toList(),
+      if (hasWebcam) 'webcamPath': webcamPath,
+      if (hasWebcam) 'webcamConfig': studioConfig.webcam.toJson(),
       'isDark': isDark,
     };
   }
 
-  /// Exports MP4 via fast passthrough trim or native studio compositing.
+  // Gene - Dec, 26, 2026: route webcam-enabled exports through studio compositing
+  // Future<String?> exportMp4({
+  //   required String videoPath,
+  //   required String targetPath,
+  //   required int startMs,
+  //   required int endMs,
+  //   required Size sourceVideoSize,
+  //   CanvasFraming framing = CanvasFraming.defaults,
+  //   VideoStudioConfig studioConfig = VideoStudioConfig.empty,
+  //   bool bakeStudio = true,
+  //   bool isDark = false,
+  //   Color? autoEdgeColor,
+  //   ValueChanged<double>? onProgress,
+  // }) async {
+  //   if (!bakeStudio || !hasStudioEffects(framing, studioConfig)) {
+  //     return captureService.trimVideo(
+  //       videoPath: videoPath,
+  //       startMs: startMs,
+  //       endMs: endMs,
+  //       targetPath: targetPath,
+  //     );
+  //   }
+  //
+  //   if (onProgress != null) {
+  //     captureService.setStudioExportProgressCallback(onProgress);
+  //   }
+  //   try {
+  //     final recipe = await buildExportRecipe(
+  //       videoPath: videoPath,
+  //       targetPath: targetPath,
+  //       startMs: startMs,
+  //       endMs: endMs,
+  //       sourceVideoSize: sourceVideoSize,
+  //       framing: framing,
+  //       studioConfig: studioConfig,
+  //       isDark: isDark,
+  //       autoEdgeColor: autoEdgeColor,
+  //     );
+  //     return await captureService.exportStudioVideo(recipe);
+  //   } finally {
+  //     if (onProgress != null) {
+  //       captureService.setStudioExportProgressCallback(null);
+  //     }
+  //   }
+  // }
+  //
+  // Future<String?> exportGif({
+  //   required String videoPath,
+  //   required String targetPath,
+  //   required int startMs,
+  //   required int endMs,
+  //   required Size sourceVideoSize,
+  //   CanvasFraming framing = CanvasFraming.defaults,
+  //   VideoStudioConfig studioConfig = VideoStudioConfig.empty,
+  //   int fps = 15,
+  //   int maxWidth = 720,
+  //   bool bakeStudio = true,
+  //   bool isDark = false,
+  //   Color? autoEdgeColor,
+  //   ValueChanged<double>? onProgress,
+  // }) async {
+  //   if (!bakeStudio || !hasStudioEffects(framing, studioConfig)) {
+  //     return captureService.exportVideoAsGif(
+  //       videoPath: videoPath,
+  //       targetPath: targetPath,
+  //       startMs: startMs,
+  //       endMs: endMs,
+  //       fps: fps,
+  //       maxWidth: maxWidth,
+  //     );
+  //   }
+  //
+  //   if (onProgress != null) {
+  //     captureService.setStudioExportProgressCallback(onProgress);
+  //   }
+  //   try {
+  //     final recipe = await buildExportRecipe(
+  //       videoPath: videoPath,
+  //       targetPath: targetPath,
+  //       startMs: startMs,
+  //       endMs: endMs,
+  //       sourceVideoSize: sourceVideoSize,
+  //       framing: framing,
+  //       studioConfig: studioConfig,
+  //       isDark: isDark,
+  //       autoEdgeColor: autoEdgeColor,
+  //     );
+  //     recipe['fps'] = fps.clamp(5, 30);
+  //     recipe['maxWidth'] = maxWidth;
+  //     return await captureService.exportStudioGif(recipe);
+  //   } finally {
+  //     if (onProgress != null) {
+  //       captureService.setStudioExportProgressCallback(null);
+  //     }
+  //   }
+  // }
   Future<String?> exportMp4({
     required String videoPath,
     required String targetPath,
@@ -211,12 +359,19 @@ class VideoStudioExportService {
     required Size sourceVideoSize,
     CanvasFraming framing = CanvasFraming.defaults,
     VideoStudioConfig studioConfig = VideoStudioConfig.empty,
+    String? webcamPath,
     bool bakeStudio = true,
     bool isDark = false,
     Color? autoEdgeColor,
     ValueChanged<double>? onProgress,
   }) async {
-    if (!bakeStudio || !hasStudioEffects(framing, studioConfig)) {
+    final hasWebcamTrack = webcamPath != null && webcamPath.isNotEmpty;
+    if (!bakeStudio ||
+        !hasStudioEffects(
+          framing,
+          studioConfig,
+          hasWebcamTrack: hasWebcamTrack,
+        )) {
       return captureService.trimVideo(
         videoPath: videoPath,
         startMs: startMs,
@@ -237,6 +392,7 @@ class VideoStudioExportService {
         sourceVideoSize: sourceVideoSize,
         framing: framing,
         studioConfig: studioConfig,
+        webcamPath: webcamPath,
         isDark: isDark,
         autoEdgeColor: autoEdgeColor,
       );
@@ -257,6 +413,7 @@ class VideoStudioExportService {
     required Size sourceVideoSize,
     CanvasFraming framing = CanvasFraming.defaults,
     VideoStudioConfig studioConfig = VideoStudioConfig.empty,
+    String? webcamPath,
     int fps = 15,
     int maxWidth = 720,
     bool bakeStudio = true,
@@ -264,7 +421,13 @@ class VideoStudioExportService {
     Color? autoEdgeColor,
     ValueChanged<double>? onProgress,
   }) async {
-    if (!bakeStudio || !hasStudioEffects(framing, studioConfig)) {
+    final hasWebcamTrack = webcamPath != null && webcamPath.isNotEmpty;
+    if (!bakeStudio ||
+        !hasStudioEffects(
+          framing,
+          studioConfig,
+          hasWebcamTrack: hasWebcamTrack,
+        )) {
       return captureService.exportVideoAsGif(
         videoPath: videoPath,
         targetPath: targetPath,
@@ -287,6 +450,7 @@ class VideoStudioExportService {
         sourceVideoSize: sourceVideoSize,
         framing: framing,
         studioConfig: studioConfig,
+        webcamPath: webcamPath,
         isDark: isDark,
         autoEdgeColor: autoEdgeColor,
       );

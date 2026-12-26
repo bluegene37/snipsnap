@@ -10,6 +10,9 @@ import '../models/video_studio_config.dart';
 class VideoStudioStorage {
   static const String sidecarSuffix = '.snipsnap.studio.json';
   static const String backupSidecarSuffix = '.snipsnap.studio.json.bak';
+  // Gene - Dec, 26, 2026: add companion webcam mp4 path helpers
+  static const String webcamSuffix = '.snipsnap.cam.mp4';
+  static const String webcamBackupSuffix = '.snipsnap.cam.mp4.bak';
   static const int _minRemappedSegmentMs = 300;
 
   static String sidecarPathForVideo(String videoPath) {
@@ -22,6 +25,31 @@ class VideoStudioStorage {
     final dir = p.dirname(videoPath);
     final stem = p.basenameWithoutExtension(videoPath);
     return p.join(dir, '$stem$backupSidecarSuffix');
+  }
+
+  static String webcamPathForVideo(String videoPath) {
+    final dir = p.dirname(videoPath);
+    final stem = p.basenameWithoutExtension(videoPath);
+    return p.join(dir, '$stem$webcamSuffix');
+  }
+
+  static String webcamBackupPathForVideo(String videoPath) {
+    final dir = p.dirname(videoPath);
+    final stem = p.basenameWithoutExtension(videoPath);
+    return p.join(dir, '$stem$webcamBackupSuffix');
+  }
+
+  static Future<String?> existingWebcamPath(String videoPath) async {
+    try {
+      final path = webcamPathForVideo(videoPath);
+      final file = File(path);
+      if (await file.exists() && await file.length() > 0) {
+        return path;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<VideoStudioConfig> load(String videoPath) async {
@@ -75,6 +103,52 @@ class VideoStudioStorage {
     });
   }
 
+  // Gene - Dec, 26, 2026: include companion webcam mp4 in undo backup, restore, and delete
+  // static Future<void> backupForUndo(String videoPath) async {
+  //   final sidecar = File(sidecarPathForVideo(videoPath));
+  //   final backup = File(backupSidecarPathForVideo(videoPath));
+  //   if (await sidecar.exists()) {
+  //     if (!await backup.parent.exists()) {
+  //       await backup.parent.create(recursive: true);
+  //     }
+  //     await sidecar.copy(backup.path);
+  //   } else if (await backup.exists()) {
+  //     await backup.delete();
+  //   }
+  // }
+  //
+  // static Future<VideoStudioConfig> restoreFromUndo(String videoPath) async {
+  //   final sidecar = File(sidecarPathForVideo(videoPath));
+  //   final backup = File(backupSidecarPathForVideo(videoPath));
+  //   if (await backup.exists()) {
+  //     try {
+  //       await backup.rename(sidecar.path);
+  //     } catch (_) {
+  //       await backup.copy(sidecar.path);
+  //       await backup.delete();
+  //     }
+  //     return load(videoPath);
+  //   }
+  //   if (await sidecar.exists()) {
+  //     await sidecar.delete();
+  //   }
+  //   return VideoStudioConfig.empty;
+  // }
+  //
+  // static Future<void> delete(String videoPath) async {
+  //   for (final path in <String>[
+  //     sidecarPathForVideo(videoPath),
+  //     backupSidecarPathForVideo(videoPath),
+  //     '${sidecarPathForVideo(videoPath)}.tmp',
+  //   ]) {
+  //     try {
+  //       final file = File(path);
+  //       if (await file.exists()) {
+  //         await file.delete();
+  //       }
+  //     } catch (_) {}
+  //   }
+  // }
   static Future<void> backupForUndo(String videoPath) async {
     final sidecar = File(sidecarPathForVideo(videoPath));
     final backup = File(backupSidecarPathForVideo(videoPath));
@@ -86,9 +160,31 @@ class VideoStudioStorage {
     } else if (await backup.exists()) {
       await backup.delete();
     }
+
+    final webcam = File(webcamPathForVideo(videoPath));
+    final webcamBackup = File(webcamBackupPathForVideo(videoPath));
+    if (await webcam.exists()) {
+      if (!await webcamBackup.parent.exists()) {
+        await webcamBackup.parent.create(recursive: true);
+      }
+      await webcam.copy(webcamBackup.path);
+    } else if (await webcamBackup.exists()) {
+      await webcamBackup.delete();
+    }
   }
 
   static Future<VideoStudioConfig> restoreFromUndo(String videoPath) async {
+    final webcam = File(webcamPathForVideo(videoPath));
+    final webcamBackup = File(webcamBackupPathForVideo(videoPath));
+    if (await webcamBackup.exists()) {
+      try {
+        await webcamBackup.rename(webcam.path);
+      } catch (_) {
+        await webcamBackup.copy(webcam.path);
+        await webcamBackup.delete();
+      }
+    }
+
     final sidecar = File(sidecarPathForVideo(videoPath));
     final backup = File(backupSidecarPathForVideo(videoPath));
     if (await backup.exists()) {
@@ -111,6 +207,8 @@ class VideoStudioStorage {
       sidecarPathForVideo(videoPath),
       backupSidecarPathForVideo(videoPath),
       '${sidecarPathForVideo(videoPath)}.tmp',
+      webcamPathForVideo(videoPath),
+      webcamBackupPathForVideo(videoPath),
     ]) {
       try {
         final file = File(path);

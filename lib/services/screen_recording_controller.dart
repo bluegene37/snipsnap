@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/capture_item.dart';
 import '../models/video_studio_config.dart';
 import 'capture_service.dart';
+import 'video_studio_storage.dart';
 
 enum ScreenRecordingState { idle, recording, paused, stopping }
 
@@ -27,6 +28,27 @@ enum ScreenRecordingState { idle, recording, paused, stopping }
 //     required this.height,
 //     required this.hasAudio,
 //   });
+// Gene - Dec, 26, 2026: add webcamPath to ScreenRecordingResult
+// class ScreenRecordingResult {
+//   final String filePath;
+//   final String? thumbnailPath;
+//   final int durationMs;
+//   final int width;
+//   final int height;
+//   final bool hasAudio;
+//   final List<VideoClickEvent> clickEvents;
+//   final List<VideoKeystrokeEvent> keystrokeEvents;
+//
+//   const ScreenRecordingResult({
+//     required this.filePath,
+//     this.thumbnailPath,
+//     required this.durationMs,
+//     required this.width,
+//     required this.height,
+//     required this.hasAudio,
+//     this.clickEvents = const <VideoClickEvent>[],
+//     this.keystrokeEvents = const <VideoKeystrokeEvent>[],
+//   });
 class ScreenRecordingResult {
   final String filePath;
   final String? thumbnailPath;
@@ -36,6 +58,7 @@ class ScreenRecordingResult {
   final bool hasAudio;
   final List<VideoClickEvent> clickEvents;
   final List<VideoKeystrokeEvent> keystrokeEvents;
+  final String? webcamPath;
 
   const ScreenRecordingResult({
     required this.filePath,
@@ -46,6 +69,7 @@ class ScreenRecordingResult {
     required this.hasAudio,
     this.clickEvents = const <VideoClickEvent>[],
     this.keystrokeEvents = const <VideoKeystrokeEvent>[],
+    this.webcamPath,
   });
 
   CaptureItem toCaptureItem({String? customTitle}) {
@@ -70,6 +94,9 @@ class ScreenRecordingResult {
 class ScreenRecordingController extends ChangeNotifier {
   // Gene - Dec, 26, 2026: preference key for opt-in keystroke recording
   static const String _prefRecordKeystrokes = 'record_keystrokes_enabled';
+  // Gene - Dec, 26, 2026: preference keys for webcam toggle and selected camera
+  static const String _prefRecordWebcam = 'record_webcam_enabled';
+  static const String _prefSelectedCamera = 'record_webcam_device_id';
 
   final CaptureService captureService;
   final ValueChanged<ScreenRecordingResult>? onRecordingCompleted;
@@ -92,6 +119,10 @@ class ScreenRecordingController extends ChangeNotifier {
   bool _highlightClicks = true;
   // Gene - Dec, 26, 2026: default keystroke capture off for privacy
   bool _recordKeystrokes = false;
+  // Gene - Dec, 26, 2026: track webcam toggle, selected camera, and available cameras
+  bool _recordWebcam = false;
+  String? _selectedCameraId;
+  List<VideoInputDevice> _availableCameras = const [];
   bool _isMicrophoneMuted = false;
   bool _isFullScreen = true;
   Rect? _activeRegion;
@@ -158,6 +189,10 @@ class ScreenRecordingController extends ChangeNotifier {
   bool get recordCursor => _recordCursor;
   bool get highlightClicks => _highlightClicks;
   bool get recordKeystrokes => _recordKeystrokes;
+  bool get recordWebcam => _recordWebcam;
+  String? get selectedCameraId => _selectedCameraId;
+  List<VideoInputDevice> get availableCameras =>
+      List.unmodifiable(_availableCameras);
   bool get isMicrophoneMuted => _isMicrophoneMuted;
   bool get isFullScreen => _isFullScreen;
   Rect? get activeRegion => _activeRegion;
@@ -207,17 +242,86 @@ class ScreenRecordingController extends ChangeNotifier {
   }
 
   // Gene - Dec, 26, 2026: load and persist opt-in keystroke recording preference
+  // Gene - Dec, 26, 2026: load webcam preferences alongside keystroke preference
+  // Future<void> loadPreferences() async {
+  //   try {
+  //     final prefs = await SharedPreferences.getInstance();
+  //     final saved = prefs.getBool(_prefRecordKeystrokes);
+  //     if (saved != null && _recordKeystrokes != saved) {
+  //       _recordKeystrokes = saved;
+  //       notifyListeners();
+  //     }
+  //   } catch (_) {
+  //     // Keep default false when preferences are unavailable.
+  //   }
+  // }
   Future<void> loadPreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getBool(_prefRecordKeystrokes);
-      if (saved != null && _recordKeystrokes != saved) {
-        _recordKeystrokes = saved;
+      var changed = false;
+      final savedKeystrokes = prefs.getBool(_prefRecordKeystrokes);
+      if (savedKeystrokes != null && _recordKeystrokes != savedKeystrokes) {
+        _recordKeystrokes = savedKeystrokes;
+        changed = true;
+      }
+      final savedWebcam = prefs.getBool(_prefRecordWebcam);
+      if (savedWebcam != null && _recordWebcam != savedWebcam) {
+        _recordWebcam = savedWebcam;
+        changed = true;
+      }
+      final savedCamera = prefs.getString(_prefSelectedCamera);
+      final normalizedCamera = (savedCamera != null && savedCamera.isNotEmpty)
+          ? savedCamera
+          : null;
+      if (normalizedCamera != null && _selectedCameraId != normalizedCamera) {
+        _selectedCameraId = normalizedCamera;
+        changed = true;
+      }
+      if (changed) {
         notifyListeners();
       }
     } catch (_) {
       // Keep default false when preferences are unavailable.
     }
+  }
+
+  Future<void> refreshVideoDevices() async {
+    final devices = await captureService.listVideoInputDevices();
+    _availableCameras = devices;
+    if (_selectedCameraId != null &&
+        devices.every((d) => d.id != _selectedCameraId)) {
+      _selectedCameraId = null;
+    }
+    notifyListeners();
+  }
+
+  Future<void> setRecordWebcam(bool value) async {
+    if (_recordWebcam != value) {
+      _recordWebcam = value;
+      notifyListeners();
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefRecordWebcam, value);
+    } catch (_) {}
+  }
+
+  Future<void> setSelectedCamera(String? deviceId) async {
+    final normalized = (deviceId != null && deviceId.isNotEmpty)
+        ? deviceId
+        : null;
+    if (_selectedCameraId != normalized) {
+      _selectedCameraId = normalized;
+      notifyListeners();
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (normalized == null) {
+        await prefs.remove(_prefSelectedCamera);
+      } else {
+        await prefs.setString(_prefSelectedCamera, normalized);
+      }
+    } catch (_) {}
   }
 
   Future<void> setRecordKeystrokes(bool value) async {
@@ -373,6 +477,24 @@ class ScreenRecordingController extends ChangeNotifier {
     //   highlightClicks: _highlightClicks,
     //   countdownSeconds: countdownSeconds,
     // );
+    // Gene - Dec, 26, 2026: pass webcam settings and companion path on full-screen start
+    // final ok = await captureService.startScreenRecording(
+    //   targetPath: targetPath,
+    //   thumbnailPath: thumbnailPath,
+    //   fullScreen: true,
+    //   region: displayRegion,
+    //   fps: effectiveFps,
+    //   recordAudio: _recordMicrophone,
+    //   microphoneDeviceId: _selectedMicrophoneId,
+    //   recordSystemAudio: _recordSystemAudio,
+    //   recordCursor: _recordCursor,
+    //   highlightClicks: _highlightClicks,
+    //   countdownSeconds: countdownSeconds,
+    //   recordKeystrokes: _recordKeystrokes,
+    // );
+    final camTargetPath = _recordWebcam
+        ? VideoStudioStorage.webcamPathForVideo(targetPath)
+        : null;
     final ok = await captureService.startScreenRecording(
       targetPath: targetPath,
       thumbnailPath: thumbnailPath,
@@ -386,6 +508,10 @@ class ScreenRecordingController extends ChangeNotifier {
       highlightClicks: _highlightClicks,
       countdownSeconds: countdownSeconds,
       recordKeystrokes: _recordKeystrokes,
+      recordWebcam: _recordWebcam,
+      webcamDeviceId: _selectedCameraId,
+      webcamTargetPath: camTargetPath,
+      webcamMirrored: true,
     );
     if (!ok) return false;
 
@@ -426,6 +552,24 @@ class ScreenRecordingController extends ChangeNotifier {
     //   highlightClicks: _highlightClicks,
     //   countdownSeconds: countdownSeconds,
     // );
+    // Gene - Dec, 26, 2026: pass webcam settings and companion path on area start
+    // final ok = await captureService.startScreenRecording(
+    //   targetPath: targetPath,
+    //   thumbnailPath: thumbnailPath,
+    //   fullScreen: false,
+    //   region: region,
+    //   fps: effectiveFps,
+    //   recordAudio: _recordMicrophone,
+    //   microphoneDeviceId: _selectedMicrophoneId,
+    //   recordSystemAudio: _recordSystemAudio,
+    //   recordCursor: _recordCursor,
+    //   highlightClicks: _highlightClicks,
+    //   countdownSeconds: countdownSeconds,
+    //   recordKeystrokes: _recordKeystrokes,
+    // );
+    final camTargetPath = _recordWebcam
+        ? VideoStudioStorage.webcamPathForVideo(targetPath)
+        : null;
     final ok = await captureService.startScreenRecording(
       targetPath: targetPath,
       thumbnailPath: thumbnailPath,
@@ -439,6 +583,10 @@ class ScreenRecordingController extends ChangeNotifier {
       highlightClicks: _highlightClicks,
       countdownSeconds: countdownSeconds,
       recordKeystrokes: _recordKeystrokes,
+      recordWebcam: _recordWebcam,
+      webcamDeviceId: _selectedCameraId,
+      webcamTargetPath: camTargetPath,
+      webcamMirrored: true,
     );
     if (!ok) return false;
 
@@ -670,6 +818,37 @@ class ScreenRecordingController extends ChangeNotifier {
   //     hasAudio: hasAudio,
   //   );
   // }
+  // Gene - Dec, 26, 2026: parse optional webcamPath from native recording payload
+  // ScreenRecordingResult? _parseRecordingInfo(Map<String, dynamic> info) {
+  //   final filePath = info['filePath'] as String?;
+  //   if (filePath == null || filePath.isEmpty) return null;
+  //   final thumbnailPath = info['thumbnailPath'] as String?;
+  //   final durationMs =
+  //       (info['durationMs'] as num?)?.toInt() ??
+  //       _elapsed.inMilliseconds.clamp(100, 36000000);
+  //   final width = (info['width'] as num?)?.toInt() ?? 1920;
+  //   final height = (info['height'] as num?)?.toInt() ?? 1080;
+  //   final hasAudio = info['hasAudio'] == true;
+  //   final clickEvents = _parseEventList(
+  //     info['clickEvents'],
+  //     VideoClickEvent.fromJson,
+  //   );
+  //   final keystrokeEvents = _parseEventList(
+  //     info['keystrokeEvents'],
+  //     VideoKeystrokeEvent.fromJson,
+  //   );
+  //
+  //   return ScreenRecordingResult(
+  //     filePath: filePath,
+  //     thumbnailPath: thumbnailPath,
+  //     durationMs: durationMs,
+  //     width: width,
+  //     height: height,
+  //     hasAudio: hasAudio,
+  //     clickEvents: clickEvents,
+  //     keystrokeEvents: keystrokeEvents,
+  //   );
+  // }
   ScreenRecordingResult? _parseRecordingInfo(Map<String, dynamic> info) {
     final filePath = info['filePath'] as String?;
     if (filePath == null || filePath.isEmpty) return null;
@@ -688,6 +867,10 @@ class ScreenRecordingController extends ChangeNotifier {
       info['keystrokeEvents'],
       VideoKeystrokeEvent.fromJson,
     );
+    final rawWebcamPath = (info['webcamPath'] as String?)?.trim();
+    final webcamPath = (rawWebcamPath != null && rawWebcamPath.isNotEmpty)
+        ? rawWebcamPath
+        : null;
 
     return ScreenRecordingResult(
       filePath: filePath,
@@ -698,6 +881,7 @@ class ScreenRecordingController extends ChangeNotifier {
       hasAudio: hasAudio,
       clickEvents: clickEvents,
       keystrokeEvents: keystrokeEvents,
+      webcamPath: webcamPath,
     );
   }
 

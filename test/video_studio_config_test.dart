@@ -655,4 +655,244 @@ void main() {
       expect(paths, equals(<String>{finalizedMp4.path}));
     },
   );
+
+  group('WebcamPipConfig', () {
+    test(
+      'WebcamShape and WebcamCorner parse values and fall back to defaults',
+      () {
+        expect(WebcamShape.parse('circle'), WebcamShape.circle);
+        expect(WebcamShape.parse('roundedRect'), WebcamShape.roundedRect);
+        expect(WebcamShape.parse('square'), WebcamShape.square);
+        expect(WebcamShape.parse(null), WebcamShape.circle);
+        expect(WebcamShape.parse('hexagon'), WebcamShape.circle);
+
+        expect(WebcamCorner.parse('bottomLeft'), WebcamCorner.bottomLeft);
+        expect(WebcamCorner.parse('bottomRight'), WebcamCorner.bottomRight);
+        expect(WebcamCorner.parse('topLeft'), WebcamCorner.topLeft);
+        expect(WebcamCorner.parse('topRight'), WebcamCorner.topRight);
+        expect(WebcamCorner.parse(null), WebcamCorner.bottomLeft);
+        expect(WebcamCorner.parse('center'), WebcamCorner.bottomLeft);
+      },
+    );
+
+    test(
+      'round-trips JSON, supports copyWith, and clamps/handles corrupt values',
+      () {
+        expect(
+          WebcamPipConfig.fromJson(null),
+          equals(WebcamPipConfig.defaults),
+        );
+
+        const custom = WebcamPipConfig(
+          enabled: false,
+          shape: WebcamShape.roundedRect,
+          corner: WebcamCorner.topRight,
+          sizeRatio: 0.28,
+          mirrored: false,
+          showBorder: false,
+          shrinkDuringZoom: false,
+          marginRatio: 0.08,
+        );
+        final roundTrip = WebcamPipConfig.fromJson(custom.toJson());
+        expect(roundTrip, equals(custom));
+        expect(roundTrip.hashCode, equals(custom.hashCode));
+        expect(
+          custom.copyWith(shape: WebcamShape.square).shape,
+          WebcamShape.square,
+        );
+
+        final clamped = WebcamPipConfig.fromJson(<String, dynamic>{
+          'enabled': true,
+          'shape': 'square',
+          'corner': 'bottomRight',
+          'sizeRatio': 0.95,
+          'marginRatio': -0.5,
+        });
+        expect(clamped.sizeRatio, WebcamPipConfig.maxSizeRatio);
+        expect(clamped.marginRatio, 0.0);
+
+        final clampedLow = WebcamPipConfig.fromJson(<String, dynamic>{
+          'sizeRatio': 0.01,
+          'marginRatio': 0.5,
+        });
+        expect(clampedLow.sizeRatio, WebcamPipConfig.minSizeRatio);
+        expect(clampedLow.marginRatio, 0.12);
+
+        final corrupt = WebcamPipConfig.fromJson(<String, dynamic>{
+          'enabled': 'yes',
+          'shape': 123,
+          'corner': false,
+          'sizeRatio': double.nan,
+          'mirrored': 1,
+          'showBorder': 'no',
+          'shrinkDuringZoom': null,
+          'marginRatio': double.infinity,
+        });
+        expect(corrupt, equals(WebcamPipConfig.defaults));
+      },
+    );
+
+    test(
+      'VideoStudioConfig preserves Phase 3A compatibility and hasActiveWebcam',
+      () {
+        final legacy = VideoStudioConfig.fromJson(<String, dynamic>{
+          'schemaVersion': 1,
+          'autoZoomEnabled': true,
+          'defaultZoomScale': 1.8,
+          'keystrokeHudEnabled': false,
+          'keystrokeHudPosition': 'bottomCenter',
+          'clickEvents': <dynamic>[],
+          'keystrokeEvents': <dynamic>[],
+          'zoomSegments': <dynamic>[],
+        });
+        expect(legacy.webcam, equals(WebcamPipConfig.defaults));
+        expect(legacy.hasActiveWebcam(false), isFalse);
+        expect(legacy.hasActiveWebcam(true), isTrue);
+
+        final disabledCam = legacy.copyWith(
+          webcam: legacy.webcam.copyWith(enabled: false),
+        );
+        expect(disabledCam.hasActiveWebcam(true), isFalse);
+        expect(disabledCam, isNot(equals(legacy)));
+
+        final decoded = VideoStudioConfig.fromJson(disabledCam.toJson());
+        expect(decoded, equals(disabledCam));
+        expect(decoded.hashCode, equals(disabledCam.hashCode));
+      },
+    );
+  });
+
+  group('VideoStudioStorage webcam companion', () {
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('snipsnap_webcam_storage_');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test(
+      'computes webcam paths, checks existence, backs up, restores, and deletes',
+      () async {
+        final videoPath = p.join(tempDir.path, 'rec_700.mp4');
+        final expectedCam = p.join(tempDir.path, 'rec_700.snipsnap.cam.mp4');
+        final expectedBak = p.join(
+          tempDir.path,
+          'rec_700.snipsnap.cam.mp4.bak',
+        );
+
+        expect(VideoStudioStorage.webcamPathForVideo(videoPath), expectedCam);
+        expect(
+          VideoStudioStorage.webcamBackupPathForVideo(videoPath),
+          expectedBak,
+        );
+        expect(await VideoStudioStorage.existingWebcamPath(videoPath), isNull);
+
+        final camFile = File(expectedCam)..writeAsBytesSync(<int>[]);
+        expect(await VideoStudioStorage.existingWebcamPath(videoPath), isNull);
+
+        camFile.writeAsBytesSync(<int>[1, 2, 3, 4]);
+        expect(
+          await VideoStudioStorage.existingWebcamPath(videoPath),
+          expectedCam,
+        );
+
+        await VideoStudioStorage.save(
+          videoPath,
+          const VideoStudioConfig(autoZoomEnabled: true),
+        );
+        await VideoStudioStorage.backupForUndo(videoPath);
+        expect(File(expectedBak).existsSync(), isTrue);
+        expect(File(expectedBak).readAsBytesSync(), <int>[1, 2, 3, 4]);
+
+        // Mutate cam file and verify restoreFromUndo brings back backup bytes.
+        camFile.writeAsBytesSync(<int>[9, 9]);
+        final restored = await VideoStudioStorage.restoreFromUndo(videoPath);
+        expect(restored.autoZoomEnabled, isTrue);
+        expect(camFile.readAsBytesSync(), <int>[1, 2, 3, 4]);
+        expect(File(expectedBak).existsSync(), isFalse);
+
+        // Stale webcam backup is removed when webcam file is missing during backupForUndo.
+        await File(expectedBak).writeAsBytes(<int>[7, 8]);
+        await camFile.delete();
+        await VideoStudioStorage.backupForUndo(videoPath);
+        expect(File(expectedBak).existsSync(), isFalse);
+
+        // Delete cleans up both webcam file and webcam backup.
+        await camFile.writeAsBytes(<int>[5, 6]);
+        await File(expectedBak).writeAsBytes(<int>[7, 8]);
+        await VideoStudioStorage.delete(videoPath);
+        expect(camFile.existsSync(), isFalse);
+        expect(File(expectedBak).existsSync(), isFalse);
+      },
+    );
+  });
+
+  test(
+    'StorageService.loadHistory ignores .snipsnap.cam.mp4 and .snipsnap.cam.mp4.bak',
+    () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'snipsnap_webcam_isolation_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (call) async => tempDir.path,
+          );
+
+      final db = AppDatabase(NativeDatabase.memory());
+      DatabaseService.db = db;
+      addTearDown(() async {
+        await db.close();
+      });
+
+      final capturesDir = Directory(
+        p.join(tempDir.path, 'SnipSnap', 'Captures'),
+      )..createSync(recursive: true);
+
+      final finalizedBytes = <int>[
+        0,
+        0,
+        0,
+        28,
+        ...'ftyp'.codeUnits,
+        ...List<int>.filled(20, 0),
+        0,
+        0,
+        0,
+        24,
+        ...'mdat'.codeUnits,
+        ...List<int>.filled(16, 0xAA),
+        0,
+        0,
+        0,
+        16,
+        ...'moov'.codeUnits,
+        ...List<int>.filled(8, 0),
+      ];
+
+      final mainMp4 = File(p.join(capturesDir.path, 'rec_901.mp4'))
+        ..writeAsBytesSync(finalizedBytes);
+      File(
+        VideoStudioStorage.webcamPathForVideo(mainMp4.path),
+      ).writeAsBytesSync(finalizedBytes);
+      File(
+        VideoStudioStorage.webcamBackupPathForVideo(mainMp4.path),
+      ).writeAsBytesSync(finalizedBytes);
+
+      final history = await StorageService.loadHistory();
+      final paths = history.map((e) => e.filePath).toSet();
+      expect(paths, equals(<String>{mainMp4.path}));
+    },
+  );
 }

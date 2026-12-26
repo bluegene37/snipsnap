@@ -39,6 +39,37 @@ struct StudioVideoRect {
   double corner_radius = 0.0;
 };
 
+// Gene - Dec, 26, 2026: add webcam PiP overlay config and webcam_path to StudioExportRecipe
+// struct StudioExportRecipe {
+//   std::wstring video_path;
+//   std::wstring target_path;
+//   int64_t start_ms = 0;
+//   int64_t end_ms = 0;
+//   int output_width = 0;
+//   int output_height = 0;
+//   StudioVideoRect video_rect;
+//   std::vector<uint8_t> backdrop_png_bytes;
+//   bool zoom_enabled = false;
+//   std::vector<StudioZoomSegment> zoom_segments;
+//   std::vector<StudioClickEvent> click_events;
+//   bool keystrokes_enabled = false;
+//   std::string keystroke_position = "bottomCenter";
+//   std::vector<StudioKeystrokeEvent> keystroke_events;
+//   bool is_dark = false;
+//   int gif_fps = 15;
+//   int gif_max_width = 720;
+// };
+struct StudioWebcamConfig {
+  bool enabled = false;
+  std::string shape = "circle";
+  std::string corner = "bottomLeft";
+  double size_ratio = 0.22;
+  bool mirrored = true;
+  bool show_border = true;
+  bool shrink_during_zoom = true;
+  double margin_ratio = 0.04;
+};
+
 struct StudioExportRecipe {
   std::wstring video_path;
   std::wstring target_path;
@@ -54,6 +85,8 @@ struct StudioExportRecipe {
   bool keystrokes_enabled = false;
   std::string keystroke_position = "bottomCenter";
   std::vector<StudioKeystrokeEvent> keystroke_events;
+  std::wstring webcam_path;
+  StudioWebcamConfig webcam;
   bool is_dark = false;
   int gif_fps = 15;
   int gif_max_width = 720;

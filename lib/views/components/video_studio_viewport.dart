@@ -20,7 +20,23 @@ class VideoStudioViewport extends StatelessWidget {
   final int positionMs;
   final String? selectedZoomSegmentId;
   final ValueChanged<Offset>? onRefocusSelectedZoom;
+  // Gene - Dec, 26, 2026: add optional webcam texture widget and aspect ratio hint
+  final Widget? webcamChild;
+  final Size? webcamSize;
 
+  // Gene - Dec, 26, 2026: keep previous constructor commented while adding webcam props
+  // const VideoStudioViewport({
+  //   super.key,
+  //   required this.videoChild,
+  //   required this.videoSize,
+  //   required this.framing,
+  //   this.backdropImage,
+  //   this.autoEdgeColor,
+  //   required this.studioConfig,
+  //   required this.positionMs,
+  //   this.selectedZoomSegmentId,
+  //   this.onRefocusSelectedZoom,
+  // });
   const VideoStudioViewport({
     super.key,
     required this.videoChild,
@@ -32,6 +48,8 @@ class VideoStudioViewport extends StatelessWidget {
     required this.positionMs,
     this.selectedZoomSegmentId,
     this.onRefocusSelectedZoom,
+    this.webcamChild,
+    this.webcamSize,
   });
 
   @override
@@ -163,6 +181,13 @@ class VideoStudioViewport extends StatelessWidget {
                                     crop.height) *
                                 vh,
                           ),
+                        // Gene - Dec, 26, 2026: render webcam pip bubble above zoomed video and reticle, below keystroke pills
+                        if (webcamChild != null && studioConfig.webcam.enabled)
+                          _buildWebcamBubble(
+                            t: t,
+                            frameSize: Size(vw, vh),
+                            zoomScale: camera.scale,
+                          ),
                         if (badges.isNotEmpty)
                           Positioned.fill(
                             child: IgnorePointer(
@@ -249,6 +274,63 @@ class VideoStudioViewport extends StatelessWidget {
       if (seg.id == targetId) return seg;
     }
     return null;
+  }
+
+  // Gene - Dec, 26, 2026: position and clip companion webcam bubble with mirror, border, and shadow
+  Widget _buildWebcamBubble({
+    required SnipTheme t,
+    required Size frameSize,
+    required double zoomScale,
+  }) {
+    final webcam = studioConfig.webcam;
+    final bubble = VideoZoomEngine.computeWebcamRect(
+      frameSize,
+      webcam,
+      zoomScale: zoomScale,
+    );
+    final borderRadius = BorderRadius.circular(bubble.cornerRadius);
+    final rawW = webcamSize?.width ?? 16.0;
+    final rawH = webcamSize?.height ?? 9.0;
+    final camW = (rawW.isFinite && rawW > 0) ? rawW : 16.0;
+    final camH = (rawH.isFinite && rawH > 0) ? rawH : 9.0;
+
+    return Positioned(
+      key: const ValueKey('video-studio-webcam-bubble'),
+      left: bubble.rect.left,
+      top: bubble.rect.top,
+      width: bubble.rect.width,
+      height: bubble.rect.height,
+      child: IgnorePointer(
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: borderRadius,
+            border: webcam.showBorder
+                ? Border.all(
+                    color: t.surfaceRaised.withValues(alpha: 0.9),
+                    width: 2.0,
+                  )
+                : null,
+            boxShadow: [
+              BoxShadow(
+                color: SnipTheme.scrim.withValues(alpha: 0.45),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: borderRadius,
+            child: Transform.flip(
+              flipX: webcam.mirrored,
+              child: FittedBox(
+                fit: BoxFit.cover,
+                child: SizedBox(width: camW, height: camH, child: webcamChild!),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildFocusReticle({

@@ -779,6 +779,8 @@ class _MainScreenState extends State<MainScreen> {
   late final VideoStudioExportService _videoStudioExportService =
       VideoStudioExportService(captureService: _captureService);
   VideoStudioConfig _activeVideoStudioConfig = VideoStudioConfig.empty;
+  // Gene - Dec, 26, 2026: track active video companion webcam file path
+  String? _activeVideoWebcamPath;
   String? _selectedZoomSegmentId;
   int _activeVideoPositionMs = 0;
   double? _videoExportProgress;
@@ -842,8 +844,9 @@ class _MainScreenState extends State<MainScreen> {
       },
     );
     unawaited(_recordingController.refreshAudioDevices());
-    // Gene - Dec, 26, 2026: load saved opt-in keystroke recording setting
-    unawaited(_recordingController.loadPreferences());
+    // Gene - Dec, 26, 2026: load saved recording preferences and refresh cameras when webcam PiP is enabled
+    // unawaited(_recordingController.loadPreferences());
+    unawaited(_initRecordingPreferences());
     // Gene - Dec, 26, 2026: wire native callbacks for last capture region and quick-access overlay actions
     _captureService.setLastCaptureRegionCallback(
       _handleLastCaptureRegionRecorded,
@@ -3973,8 +3976,32 @@ class _MainScreenState extends State<MainScreen> {
     await _flushPendingVideoStudioSave();
     if (!mounted) return;
 
+    // Gene - Dec, 26, 2026: preserve webcam PiP defaults on recording stop when a companion cam file is present
+    // var initialConfig = VideoStudioConfig.empty;
+    // if (result.clickEvents.isNotEmpty || result.keystrokeEvents.isNotEmpty) {
+    //   final segments = VideoZoomEngine.generateAutoZoomSegments(
+    //     result.clickEvents,
+    //     durationMs: result.durationMs,
+    //   );
+    //   initialConfig = VideoStudioConfig(
+    //     autoZoomEnabled: segments.isNotEmpty,
+    //     keystrokeHudEnabled: result.keystrokeEvents.isNotEmpty,
+    //     clickEvents: result.clickEvents,
+    //     keystrokeEvents: result.keystrokeEvents,
+    //     zoomSegments: segments,
+    //   );
+    //   await VideoStudioStorage.save(result.filePath, initialConfig);
+    //   if (!mounted) return;
+    // }
+    final camPath = (result.webcamPath != null && result.webcamPath!.isNotEmpty)
+        ? result.webcamPath
+        : await VideoStudioStorage.existingWebcamPath(result.filePath);
+    if (!mounted) return;
+
     var initialConfig = VideoStudioConfig.empty;
-    if (result.clickEvents.isNotEmpty || result.keystrokeEvents.isNotEmpty) {
+    if (result.clickEvents.isNotEmpty ||
+        result.keystrokeEvents.isNotEmpty ||
+        camPath != null) {
       final segments = VideoZoomEngine.generateAutoZoomSegments(
         result.clickEvents,
         durationMs: result.durationMs,
@@ -3985,6 +4012,9 @@ class _MainScreenState extends State<MainScreen> {
         clickEvents: result.clickEvents,
         keystrokeEvents: result.keystrokeEvents,
         zoomSegments: segments,
+        webcam: camPath != null
+            ? WebcamPipConfig.defaults.copyWith(enabled: true)
+            : WebcamPipConfig.defaults,
       );
       await VideoStudioStorage.save(result.filePath, initialConfig);
       if (!mounted) return;
@@ -4003,6 +4033,7 @@ class _MainScreenState extends State<MainScreen> {
       _selectedAnnotationId = null;
       _selectedAnnotationIds = <String>{};
       _activeVideoStudioConfig = initialConfig;
+      _activeVideoWebcamPath = camPath;
       _selectedZoomSegmentId = null;
       _activeVideoPositionMs = 0;
       _captures.insert(0, newItem);
@@ -4559,12 +4590,77 @@ class _MainScreenState extends State<MainScreen> {
     unawaited(StorageService.saveCaptureItem(updated));
   }
 
+  // Gene - Dec, 26, 2026: load recording prefs and refresh camera devices when webcam PiP is enabled
+  Future<void> _initRecordingPreferences() async {
+    await _recordingController.loadPreferences();
+    if (!mounted) return;
+    if (_recordingController.recordWebcam) {
+      unawaited(_recordingController.refreshVideoDevices());
+    }
+  }
+
+  // Gene - Dec, 26, 2026: check/request camera access before enabling Webcam PiP
+  Future<void> _handleToggleRecordWebcam(bool enabled) async {
+    if (!enabled) {
+      await _recordingController.setRecordWebcam(false);
+      return;
+    }
+    var authorized = await _captureService.cameraAuthorized();
+    if (!authorized) {
+      authorized = await _captureService.requestCameraAccess();
+    }
+    if (!mounted) return;
+    if (!authorized) {
+      _showToast('Camera access is required for Webcam PiP.');
+      return;
+    }
+    await _recordingController.setRecordWebcam(true);
+    unawaited(_recordingController.refreshVideoDevices());
+  }
+
+  Future<void> _replaceFileSafely(File tempFile, String destPath) async {
+    final destFile = File(destPath);
+    if (!await destFile.parent.exists()) {
+      await destFile.parent.create(recursive: true);
+    }
+    try {
+      await tempFile.rename(destPath);
+    } on FileSystemException {
+      if (await destFile.exists()) {
+        await destFile.delete();
+      }
+      try {
+        await tempFile.rename(destPath);
+      } on FileSystemException {
+        await tempFile.copy(destPath);
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+      }
+    }
+  }
+
   // Gene - Dec, 26, 2026: sync sidecar timestamps on trim/cut/undo and wire Video Studio exports
+  // Gene - Dec, 26, 2026: load companion webcam path alongside studio sidecar
+  // Future<void> _loadVideoStudioForCapture(CaptureItem capture) async {
+  //   final loaded = await VideoStudioStorage.load(capture.filePath);
+  //   if (!mounted || _activeCapture?.id != capture.id) return;
+  //   setState(() {
+  //     _activeVideoStudioConfig = loaded;
+  //     _selectedZoomSegmentId = null;
+  //   });
+  // }
   Future<void> _loadVideoStudioForCapture(CaptureItem capture) async {
-    final loaded = await VideoStudioStorage.load(capture.filePath);
+    final loadedFuture = VideoStudioStorage.load(capture.filePath);
+    final webcamFuture = VideoStudioStorage.existingWebcamPath(
+      capture.filePath,
+    );
+    final loaded = await loadedFuture;
+    final camPath = await webcamFuture;
     if (!mounted || _activeCapture?.id != capture.id) return;
     setState(() {
       _activeVideoStudioConfig = loaded;
+      _activeVideoWebcamPath = camPath;
       _selectedZoomSegmentId = null;
     });
   }
@@ -4740,6 +4836,8 @@ class _MainScreenState extends State<MainScreen> {
         sourceVideoSize: sourceSize,
         framing: _activeFraming,
         studioConfig: _activeVideoStudioConfig,
+        // Gene - Dec, 26, 2026: include companion webcam track in studio MP4 export
+        webcamPath: _activeVideoWebcamPath,
         bakeStudio: bakeStudio,
         isDark: _theme.isDark,
         autoEdgeColor: _activeSampledEdgeColor,
@@ -4833,6 +4931,8 @@ class _MainScreenState extends State<MainScreen> {
         sourceVideoSize: sourceSize,
         framing: _activeFraming,
         studioConfig: _activeVideoStudioConfig,
+        // Gene - Dec, 26, 2026: include companion webcam track in studio GIF export
+        webcamPath: _activeVideoWebcamPath,
         fps: fps,
         maxWidth: maxWidth,
         bakeStudio: bakeStudio,
@@ -4961,6 +5061,110 @@ class _MainScreenState extends State<MainScreen> {
   //     }
   //   });
   // }
+  // Gene - Dec, 26, 2026: trim/cut companion webcam track in sync after backup and player release
+  // Future<void> _handleTrimVideo(int startMs, int endMs) async {
+  //   final capture = _activeCapture;
+  //   if (capture == null || !capture.isVideo) return;
+  //   if (endMs <= startMs + 200) {
+  //     _showToast('Trimmed range must be at least 0.2 seconds');
+  //     return;
+  //   }
+  //   await _runBusy('Trimming video\u2026', () async {
+  //     await _flushPendingVideoStudioSave();
+  //     await VideoStudioStorage.backupForUndo(capture.filePath);
+  //     final targetPath = await _captureService.generateNewMediaPath(
+  //       prefix: 'rec_trim',
+  //       extension: 'mp4',
+  //     );
+  //     final savedPath = await _captureService.trimVideo(
+  //       videoPath: capture.filePath,
+  //       targetPath: targetPath,
+  //       startMs: startMs,
+  //       endMs: endMs,
+  //     );
+  //     if (savedPath != null && File(savedPath).existsSync()) {
+  //       final remapped = VideoStudioStorage.remapAfterTrim(
+  //         _activeVideoStudioConfig,
+  //         startMs: startMs,
+  //         endMs: endMs,
+  //       );
+  //       await VideoStudioStorage.save(savedPath, remapped);
+  //       await _applyInPlaceVideoEdit(
+  //         capture: capture,
+  //         newFilePath: savedPath,
+  //         newDurationMs: endMs - startMs,
+  //       );
+  //       if (!mounted) return;
+  //       if (_activeCapture?.id == capture.id) {
+  //         setState(() {
+  //           _activeVideoStudioConfig = remapped;
+  //           _selectedZoomSegmentId = null;
+  //           _activeVideoPositionMs = 0;
+  //         });
+  //       }
+  //       _showToast('Trimmed clip in-place (Undo available)');
+  //     } else {
+  //       _showToast('Failed to trim video clip');
+  //     }
+  //   });
+  // }
+  //
+  // Future<void> _handleCutVideo(int cutStartMs, int cutEndMs) async {
+  //   final capture = _activeCapture;
+  //   if (capture == null || !capture.isVideo) return;
+  //   if (cutEndMs <= cutStartMs + 200) {
+  //     _showToast('Cut selection must be at least 0.2 seconds');
+  //     return;
+  //   }
+  //   if (capture.durationMs - (cutEndMs - cutStartMs) < 200) {
+  //     _showToast('Remaining video must be at least 0.2 seconds');
+  //     return;
+  //   }
+  //   await _runBusy('Cutting selection\u2026', () async {
+  //     await _flushPendingVideoStudioSave();
+  //     await VideoStudioStorage.backupForUndo(capture.filePath);
+  //     final targetPath = await _captureService.generateNewMediaPath(
+  //       prefix: 'rec_cut',
+  //       extension: 'mp4',
+  //     );
+  //     final res = await _captureService.cutVideo(
+  //       videoPath: capture.filePath,
+  //       cutStartMs: cutStartMs,
+  //       cutEndMs: cutEndMs,
+  //       targetPath: targetPath,
+  //     );
+  //     if (res != null && File(res.filePath).existsSync()) {
+  //       final nextDur = res.durationMs > 0
+  //           ? res.durationMs
+  //           : (capture.durationMs - (cutEndMs - cutStartMs)).clamp(
+  //               200,
+  //               36000000,
+  //             );
+  //       final remapped = VideoStudioStorage.remapAfterCut(
+  //         _activeVideoStudioConfig,
+  //         cutStartMs: cutStartMs,
+  //         cutEndMs: cutEndMs,
+  //       );
+  //       await VideoStudioStorage.save(res.filePath, remapped);
+  //       await _applyInPlaceVideoEdit(
+  //         capture: capture,
+  //         newFilePath: res.filePath,
+  //         newDurationMs: nextDur,
+  //       );
+  //       if (!mounted) return;
+  //       if (_activeCapture?.id == capture.id) {
+  //         setState(() {
+  //           _activeVideoStudioConfig = remapped;
+  //           _selectedZoomSegmentId = null;
+  //           _activeVideoPositionMs = 0;
+  //         });
+  //       }
+  //       _showToast('Removed selected segment (Undo available)');
+  //     } else {
+  //       _showToast('Could not cut selected segment');
+  //     }
+  //   });
+  // }
   Future<void> _handleTrimVideo(int startMs, int endMs) async {
     final capture = _activeCapture;
     if (capture == null || !capture.isVideo) return;
@@ -4970,7 +5174,14 @@ class _MainScreenState extends State<MainScreen> {
     }
     await _runBusy('Trimming video\u2026', () async {
       await _flushPendingVideoStudioSave();
+      final camPath =
+          _activeVideoWebcamPath ??
+          await VideoStudioStorage.existingWebcamPath(capture.filePath);
       await VideoStudioStorage.backupForUndo(capture.filePath);
+      await _captureService.releaseVideoPlayersForPath(capture.filePath);
+      if (camPath != null) {
+        await _captureService.releaseVideoPlayersForPath(camPath);
+      }
       final targetPath = await _captureService.generateNewMediaPath(
         prefix: 'rec_trim',
         extension: 'mp4',
@@ -4982,6 +5193,35 @@ class _MainScreenState extends State<MainScreen> {
         endMs: endMs,
       );
       if (savedPath != null && File(savedPath).existsSync()) {
+        String? nextWebcamPath = camPath;
+        if (camPath != null && File(camPath).existsSync()) {
+          final tempCamPath = '$camPath.tmp.mp4';
+          try {
+            final trimmedCam = await _captureService.trimVideo(
+              videoPath: camPath,
+              targetPath: tempCamPath,
+              startMs: startMs,
+              endMs: endMs,
+            );
+            if (trimmedCam != null && File(trimmedCam).existsSync()) {
+              await _replaceFileSafely(File(trimmedCam), camPath);
+              if (savedPath != capture.filePath) {
+                final companionForSaved = VideoStudioStorage.webcamPathForVideo(
+                  savedPath,
+                );
+                await File(camPath).copy(companionForSaved);
+                nextWebcamPath = companionForSaved;
+              }
+            }
+          } finally {
+            try {
+              final leftover = File(tempCamPath);
+              if (await leftover.exists()) {
+                await leftover.delete();
+              }
+            } catch (_) {}
+          }
+        }
         final remapped = VideoStudioStorage.remapAfterTrim(
           _activeVideoStudioConfig,
           startMs: startMs,
@@ -4997,6 +5237,7 @@ class _MainScreenState extends State<MainScreen> {
         if (_activeCapture?.id == capture.id) {
           setState(() {
             _activeVideoStudioConfig = remapped;
+            _activeVideoWebcamPath = nextWebcamPath;
             _selectedZoomSegmentId = null;
             _activeVideoPositionMs = 0;
           });
@@ -5021,7 +5262,14 @@ class _MainScreenState extends State<MainScreen> {
     }
     await _runBusy('Cutting selection\u2026', () async {
       await _flushPendingVideoStudioSave();
+      final camPath =
+          _activeVideoWebcamPath ??
+          await VideoStudioStorage.existingWebcamPath(capture.filePath);
       await VideoStudioStorage.backupForUndo(capture.filePath);
+      await _captureService.releaseVideoPlayersForPath(capture.filePath);
+      if (camPath != null) {
+        await _captureService.releaseVideoPlayersForPath(camPath);
+      }
       final targetPath = await _captureService.generateNewMediaPath(
         prefix: 'rec_cut',
         extension: 'mp4',
@@ -5033,6 +5281,35 @@ class _MainScreenState extends State<MainScreen> {
         targetPath: targetPath,
       );
       if (res != null && File(res.filePath).existsSync()) {
+        String? nextWebcamPath = camPath;
+        if (camPath != null && File(camPath).existsSync()) {
+          final tempCamPath = '$camPath.tmp.mp4';
+          try {
+            final cutCam = await _captureService.cutVideo(
+              videoPath: camPath,
+              cutStartMs: cutStartMs,
+              cutEndMs: cutEndMs,
+              targetPath: tempCamPath,
+            );
+            if (cutCam != null && File(cutCam.filePath).existsSync()) {
+              await _replaceFileSafely(File(cutCam.filePath), camPath);
+              if (res.filePath != capture.filePath) {
+                final companionForSaved = VideoStudioStorage.webcamPathForVideo(
+                  res.filePath,
+                );
+                await File(camPath).copy(companionForSaved);
+                nextWebcamPath = companionForSaved;
+              }
+            }
+          } finally {
+            try {
+              final leftover = File(tempCamPath);
+              if (await leftover.exists()) {
+                await leftover.delete();
+              }
+            } catch (_) {}
+          }
+        }
         final nextDur = res.durationMs > 0
             ? res.durationMs
             : (capture.durationMs - (cutEndMs - cutStartMs)).clamp(
@@ -5054,6 +5331,7 @@ class _MainScreenState extends State<MainScreen> {
         if (_activeCapture?.id == capture.id) {
           setState(() {
             _activeVideoStudioConfig = remapped;
+            _activeVideoWebcamPath = nextWebcamPath;
             _selectedZoomSegmentId = null;
             _activeVideoPositionMs = 0;
           });
@@ -5163,6 +5441,69 @@ class _MainScreenState extends State<MainScreen> {
   //   unawaited(StorageService.saveCaptureItem(updated));
   //   _showToast('Restored previous video version');
   // }
+  // Gene - Dec, 26, 2026: release webcam players and restore companion webcam path on video undo
+  // Future<void> _handleUndoOrRestoreVideo() async {
+  //   final capture = _activeCapture;
+  //   if (capture == null || !capture.isVideo) return;
+  //   _videoStudioSaveDebounce?.cancel();
+  //   final stack = _videoEditUndoStacks[capture.id];
+  //   String? restorePath;
+  //   int restoreDuration = capture.durationMs;
+  //   if (stack != null && stack.isNotEmpty) {
+  //     final prev = stack.removeLast();
+  //     if (File(prev.filePath).existsSync()) {
+  //       restorePath = prev.filePath;
+  //       restoreDuration = prev.durationMs;
+  //     }
+  //   }
+  //   if (restorePath == null) {
+  //     final backup = await _captureService.getOriginalBackupPath(capture.id);
+  //     if (File(backup).existsSync()) {
+  //       final target = await _captureService.generateNewMediaPath(
+  //         prefix: 'rec_restored',
+  //         extension: 'mp4',
+  //       );
+  //       await File(backup).copy(target);
+  //       restorePath = target;
+  //     }
+  //   }
+  //   if (restorePath == null) {
+  //     _showToast('No previous version available to restore');
+  //     return;
+  //   }
+  //   final restoredStudio = await VideoStudioStorage.restoreFromUndo(
+  //     restorePath,
+  //   );
+  //   if (!mounted) return;
+  //   final thumbPath = await _captureService.generateNewThumbnailPath(
+  //     prefix: 'rec_thumb',
+  //   );
+  //   await _captureService.extractVideoFrame(
+  //     videoPath: restorePath,
+  //     targetPath: thumbPath,
+  //     timestampMs: 0,
+  //   );
+  //   final updated = capture.copyWith(
+  //     filePath: restorePath,
+  //     durationMs: restoreDuration,
+  //     thumbnailPath: File(thumbPath).existsSync()
+  //         ? thumbPath
+  //         : capture.thumbnailPath,
+  //   );
+  //   if (!mounted) return;
+  //   setState(() {
+  //     final idx = _captures.indexWhere((c) => c.id == capture.id);
+  //     if (idx != -1) _captures[idx] = updated;
+  //     if (_activeCapture?.id == capture.id) {
+  //       _activeCapture = updated;
+  //       _activeVideoStudioConfig = restoredStudio;
+  //       _selectedZoomSegmentId = null;
+  //       _activeVideoPositionMs = 0;
+  //     }
+  //   });
+  //   unawaited(StorageService.saveCaptureItem(updated));
+  //   _showToast('Restored previous video version');
+  // }
   Future<void> _handleUndoOrRestoreVideo() async {
     final capture = _activeCapture;
     if (capture == null || !capture.isVideo) return;
@@ -5192,7 +5533,21 @@ class _MainScreenState extends State<MainScreen> {
       _showToast('No previous version available to restore');
       return;
     }
+    await _captureService.releaseVideoPlayersForPath(capture.filePath);
+    if (_activeVideoWebcamPath != null) {
+      await _captureService.releaseVideoPlayersForPath(_activeVideoWebcamPath!);
+    }
+    await _captureService.releaseVideoPlayersForPath(restorePath);
+    await _captureService.releaseVideoPlayersForPath(
+      VideoStudioStorage.webcamPathForVideo(restorePath),
+    );
     final restoredStudio = await VideoStudioStorage.restoreFromUndo(
+      restorePath,
+    );
+    if (capture.filePath != restorePath) {
+      await VideoStudioStorage.delete(capture.filePath);
+    }
+    final restoredCamPath = await VideoStudioStorage.existingWebcamPath(
       restorePath,
     );
     if (!mounted) return;
@@ -5218,6 +5573,7 @@ class _MainScreenState extends State<MainScreen> {
       if (_activeCapture?.id == capture.id) {
         _activeCapture = updated;
         _activeVideoStudioConfig = restoredStudio;
+        _activeVideoWebcamPath = restoredCamPath;
         _selectedZoomSegmentId = null;
         _activeVideoPositionMs = 0;
       }
@@ -5999,6 +6355,8 @@ class _MainScreenState extends State<MainScreen> {
         _selectedAnnotationId = null;
         _selectedAnnotationIds = <String>{};
         _activeVideoStudioConfig = VideoStudioConfig.empty;
+        // Gene - Dec, 26, 2026: clear companion webcam path when opening a new image capture
+        _activeVideoWebcamPath = null;
         _selectedZoomSegmentId = null;
         _activeVideoPositionMs = 0;
         _activeCapture = newItem;
@@ -7238,6 +7596,8 @@ class _MainScreenState extends State<MainScreen> {
         _selectedAnnotationId = null;
         _selectedAnnotationIds = <String>{};
         _activeVideoStudioConfig = VideoStudioConfig.empty;
+        // Gene - Dec, 26, 2026: clear companion webcam path synchronously on capture switch
+        _activeVideoWebcamPath = null;
         _selectedZoomSegmentId = null;
         _activeVideoPositionMs = 0;
       }
@@ -7297,6 +7657,8 @@ class _MainScreenState extends State<MainScreen> {
         _selectedAnnotationId = null;
         _selectedAnnotationIds = <String>{};
         _activeVideoStudioConfig = VideoStudioConfig.empty;
+        // Gene - Dec, 26, 2026: clear companion webcam path when active capture is removed
+        _activeVideoWebcamPath = null;
         _selectedZoomSegmentId = null;
         _activeVideoPositionMs = 0;
         _activeCapture = _captures.isNotEmpty ? _captures.first : null;
@@ -7334,8 +7696,15 @@ class _MainScreenState extends State<MainScreen> {
     }
     try {
       // Gene - Nov, 24, 2026: Release open Windows Media Foundation player file handles before deleting MP4 captures.
-      if (Platform.isWindows && item.isVideo) {
+      // Gene - Dec, 26, 2026: also release companion webcam video players before deleting
+      // if (Platform.isWindows && item.isVideo) {
+      //   await _captureService.releaseVideoPlayersForPath(item.filePath);
+      // }
+      if (item.isVideo) {
         await _captureService.releaseVideoPlayersForPath(item.filePath);
+        await _captureService.releaseVideoPlayersForPath(
+          VideoStudioStorage.webcamPathForVideo(item.filePath),
+        );
       }
       final file = File(item.filePath);
       if (file.existsSync()) {
@@ -7357,6 +7726,10 @@ class _MainScreenState extends State<MainScreen> {
         }
         final undoEntries = _videoEditUndoStacks.remove(item.id) ?? const [];
         for (final entry in undoEntries) {
+          await _captureService.releaseVideoPlayersForPath(entry.filePath);
+          await _captureService.releaseVideoPlayersForPath(
+            VideoStudioStorage.webcamPathForVideo(entry.filePath),
+          );
           await VideoStudioStorage.delete(entry.filePath);
           final f = File(entry.filePath);
           if (f.existsSync()) {
@@ -7769,6 +8142,15 @@ class _MainScreenState extends State<MainScreen> {
                         onToggleRecordKeystrokes: (val) => unawaited(
                           _recordingController.setRecordKeystrokes(val),
                         ),
+                        // Gene - Dec, 26, 2026: wire Webcam PiP toggle and camera picker into HeaderBar
+                        recordWebcam: _recordingController.recordWebcam,
+                        onToggleRecordWebcam: (val) =>
+                            unawaited(_handleToggleRecordWebcam(val)),
+                        availableCameras: _recordingController.availableCameras,
+                        selectedCameraId: _recordingController.selectedCameraId,
+                        onSelectCamera: (camId) => unawaited(
+                          _recordingController.setSelectedCamera(camId),
+                        ),
                         autoCopyAfterCapture: _autoCopyAfterCapture,
                         onToggleAutoCopy: (_) => _toggleAutoCopyAfterCapture(),
                         onUndo: _undo,
@@ -7958,6 +8340,9 @@ class _MainScreenState extends State<MainScreen> {
                                               () => _isVideoStudioPanelOpen =
                                                   !_isVideoStudioPanelOpen,
                                             ),
+                                            // Gene - Dec, 26, 2026: pass companion webcam path to player view
+                                            webcamFilePath:
+                                                _activeVideoWebcamPath,
                                             onPositionChanged: (ms) {
                                               if (_activeVideoPositionMs ==
                                                   ms) {
@@ -8004,6 +8389,10 @@ class _MainScreenState extends State<MainScreen> {
                                                       _handleDeleteCustomFramingPreset,
                                                   backdropImageMissing:
                                                       _backdropImageMissing,
+                                                  // Gene - Dec, 26, 2026: expose Cam controls when a companion webcam track exists
+                                                  hasWebcamTrack:
+                                                      _activeVideoWebcamPath !=
+                                                      null,
                                                   studioConfig:
                                                       _activeVideoStudioConfig,
                                                   onStudioConfigChanged:

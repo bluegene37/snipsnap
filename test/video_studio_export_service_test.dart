@@ -3,10 +3,13 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:snipsnap/models/canvas_framing.dart';
 import 'package:snipsnap/models/video_studio_config.dart';
 import 'package:snipsnap/services/capture_service.dart';
+import 'package:snipsnap/services/screen_recording_controller.dart';
 import 'package:snipsnap/services/video_studio_export_service.dart';
+import 'package:snipsnap/services/video_studio_storage.dart';
 import 'package:snipsnap/utils/framing_layout.dart';
 
 void main() {
@@ -104,6 +107,34 @@ void main() {
           ),
         ),
         isTrue,
+      );
+    });
+
+    // Gene - Dec, 26, 2026: check hasWebcamTrack gating in hasStudioEffects
+    test('gates webcam effect on hasWebcamTrack and webcam.enabled', () {
+      expect(
+        VideoStudioExportService.hasStudioEffects(
+          CanvasFraming.defaults,
+          VideoStudioConfig.empty,
+          hasWebcamTrack: false,
+        ),
+        isFalse,
+      );
+      expect(
+        VideoStudioExportService.hasStudioEffects(
+          CanvasFraming.defaults,
+          VideoStudioConfig.empty,
+          hasWebcamTrack: true,
+        ),
+        isTrue,
+      );
+      expect(
+        VideoStudioExportService.hasStudioEffects(
+          CanvasFraming.defaults,
+          const VideoStudioConfig(webcam: WebcamPipConfig(enabled: false)),
+          hasWebcamTrack: true,
+        ),
+        isFalse,
       );
     });
   });
@@ -559,6 +590,331 @@ void main() {
           methodCalls.single.arguments as Map<dynamic, dynamic>,
         );
         expect(args['recordKeystrokes'], isTrue);
+      },
+    );
+
+    // Gene - Dec, 26, 2026: tests for camera channel methods, webcam export recipe, and controller webcam state
+    test(
+      'VideoInputDevice and camera MethodChannel helpers parse devices and permissions',
+      () async {
+        final defaultDevice = VideoInputDevice.fromMap(<String, dynamic>{
+          'id': 'cam_1',
+          'name': 'FaceTime HD',
+          'isDefault': true,
+        });
+        expect(defaultDevice.id, 'cam_1');
+        expect(defaultDevice.name, 'FaceTime HD');
+        expect(defaultDevice.isDefault, isTrue);
+
+        final fallbackDevice = VideoInputDevice.fromMap(<String, dynamic>{});
+        expect(fallbackDevice.id, '');
+        expect(fallbackDevice.name, 'Camera');
+        expect(fallbackDevice.isDefault, isFalse);
+
+        var authReturn = false;
+        var requestReturn = true;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(captureChannel, (call) async {
+              methodCalls.add(call);
+              if (call.method == 'listVideoInputDevices') {
+                return <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'id': 'cam_built_in',
+                    'name': 'Built-in Camera',
+                    'isDefault': true,
+                  },
+                  <String, dynamic>{'id': '', 'name': 'Ignored'},
+                ];
+              }
+              if (call.method == 'cameraAuthorized') return authReturn;
+              if (call.method == 'requestCameraAccess') return requestReturn;
+              return null;
+            });
+
+        final captureService = CaptureService();
+        final devices = await captureService.listVideoInputDevices();
+        expect(devices, hasLength(1));
+        expect(devices.single.id, 'cam_built_in');
+        expect(devices.single.isDefault, isTrue);
+
+        expect(await captureService.cameraAuthorized(), isFalse);
+        authReturn = true;
+        expect(await captureService.cameraAuthorized(), isTrue);
+        expect(await captureService.requestCameraAccess(), isTrue);
+        requestReturn = false;
+        expect(await captureService.requestCameraAccess(), isFalse);
+
+        // MissingPluginException defaults: cameraAuthorized -> true, requestCameraAccess -> false.
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(captureChannel, null);
+        expect(await captureService.cameraAuthorized(), isTrue);
+        expect(await captureService.requestCameraAccess(), isFalse);
+
+        // Unsupported platforms return empty devices and true for permission helpers.
+        CaptureService.debugIsMacOSOverride = false;
+        CaptureService.debugIsWindowsOverride = false;
+        expect(await captureService.listVideoInputDevices(), isEmpty);
+        expect(await captureService.cameraAuthorized(), isTrue);
+        expect(await captureService.requestCameraAccess(), isTrue);
+      },
+    );
+
+    test(
+      'CaptureService.startScreenRecording forwards webcam arguments',
+      () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(captureChannel, (call) async {
+              methodCalls.add(call);
+              if (call.method == 'startScreenRecording') return true;
+              return null;
+            });
+
+        final captureService = CaptureService();
+        final ok = await captureService.startScreenRecording(
+          targetPath: '/tmp/rec.mp4',
+          thumbnailPath: '/tmp/thumb.png',
+          fullScreen: true,
+          recordWebcam: true,
+          webcamDeviceId: 'cam_usb',
+          webcamTargetPath: '/tmp/rec.snipsnap.cam.mp4',
+          webcamMirrored: false,
+        );
+
+        expect(ok, isTrue);
+        final args = Map<String, dynamic>.from(
+          methodCalls.single.arguments as Map<dynamic, dynamic>,
+        );
+        expect(args['recordWebcam'], isTrue);
+        expect(args['webcamDeviceId'], 'cam_usb');
+        expect(args['webcamTargetPath'], '/tmp/rec.snipsnap.cam.mp4');
+        expect(args['webcamMirrored'], isFalse);
+      },
+    );
+
+    test(
+      'buildExportRecipe, exportMp4, and exportGif include webcamPath and webcamConfig when active',
+      () async {
+        final mp4Out = '${tempDir.path}/webcam.mp4';
+        final gifOut = '${tempDir.path}/webcam.gif';
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(captureChannel, (call) async {
+              methodCalls.add(call);
+              if (call.method == 'exportStudioVideo') return mp4Out;
+              if (call.method == 'exportStudioGif') return gifOut;
+              if (call.method == 'trimVideo') return mp4Out;
+              return null;
+            });
+
+        final service = VideoStudioExportService(
+          captureService: CaptureService(),
+        );
+        const camPip = WebcamPipConfig(
+          enabled: true,
+          shape: WebcamShape.roundedRect,
+          corner: WebcamCorner.topRight,
+          sizeRatio: 0.25,
+          mirrored: false,
+          showBorder: false,
+          shrinkDuringZoom: false,
+          marginRatio: 0.05,
+        );
+        const studioConfig = VideoStudioConfig(webcam: camPip);
+
+        final recipe = await service.buildExportRecipe(
+          videoPath: '/tmp/rec.mp4',
+          targetPath: mp4Out,
+          startMs: 0,
+          endMs: 2500,
+          sourceVideoSize: const Size(1280, 720),
+          framing: CanvasFraming.defaults,
+          studioConfig: studioConfig,
+          webcamPath: '/tmp/rec.snipsnap.cam.mp4',
+        );
+        expect(recipe['webcamPath'], '/tmp/rec.snipsnap.cam.mp4');
+        expect(recipe['webcamConfig'], camPip.toJson());
+
+        final mp4Res = await service.exportMp4(
+          videoPath: '/tmp/rec.mp4',
+          targetPath: mp4Out,
+          startMs: 0,
+          endMs: 2500,
+          sourceVideoSize: const Size(1280, 720),
+          framing: CanvasFraming.defaults,
+          studioConfig: studioConfig,
+          webcamPath: '/tmp/rec.snipsnap.cam.mp4',
+        );
+        expect(mp4Res, mp4Out);
+        expect(methodCalls.last.method, 'exportStudioVideo');
+        final mp4Args = Map<String, dynamic>.from(
+          methodCalls.last.arguments as Map<dynamic, dynamic>,
+        );
+        expect(mp4Args['webcamPath'], '/tmp/rec.snipsnap.cam.mp4');
+        expect(mp4Args['webcamConfig'], camPip.toJson());
+
+        final gifRes = await service.exportGif(
+          videoPath: '/tmp/rec.mp4',
+          targetPath: gifOut,
+          startMs: 0,
+          endMs: 2500,
+          sourceVideoSize: const Size(1280, 720),
+          framing: CanvasFraming.defaults,
+          studioConfig: studioConfig,
+          webcamPath: '/tmp/rec.snipsnap.cam.mp4',
+        );
+        expect(gifRes, gifOut);
+        expect(methodCalls.last.method, 'exportStudioGif');
+        final gifArgs = Map<String, dynamic>.from(
+          methodCalls.last.arguments as Map<dynamic, dynamic>,
+        );
+        expect(gifArgs['webcamPath'], '/tmp/rec.snipsnap.cam.mp4');
+        expect(gifArgs['webcamConfig'], camPip.toJson());
+
+        // Disabled webcam PiP skips studio export and omits webcam keys from recipe.
+        methodCalls.clear();
+        const disabledCamConfig = VideoStudioConfig(
+          webcam: WebcamPipConfig(enabled: false),
+        );
+        final omittedRecipe = await service.buildExportRecipe(
+          videoPath: '/tmp/rec.mp4',
+          targetPath: mp4Out,
+          startMs: 0,
+          endMs: 2500,
+          sourceVideoSize: const Size(1280, 720),
+          framing: CanvasFraming.defaults,
+          studioConfig: disabledCamConfig,
+          webcamPath: '/tmp/rec.snipsnap.cam.mp4',
+        );
+        expect(omittedRecipe.containsKey('webcamPath'), isFalse);
+        expect(omittedRecipe.containsKey('webcamConfig'), isFalse);
+
+        await service.exportMp4(
+          videoPath: '/tmp/rec.mp4',
+          targetPath: mp4Out,
+          startMs: 0,
+          endMs: 2500,
+          sourceVideoSize: const Size(1280, 720),
+          framing: CanvasFraming.defaults,
+          studioConfig: disabledCamConfig,
+          webcamPath: '/tmp/rec.snipsnap.cam.mp4',
+        );
+        expect(methodCalls.single.method, 'trimVideo');
+      },
+    );
+
+    test(
+      'ScreenRecordingController manages webcam prefs, camera refresh, start args, and webcamPath result',
+      () async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              pathChannel,
+              (call) async => tempDir.path,
+            );
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(pathChannel, null);
+        });
+
+        var availableCameras = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'cam_1',
+            'name': 'Built-in Camera',
+            'isDefault': true,
+          },
+          <String, dynamic>{
+            'id': 'cam_2',
+            'name': 'USB Webcam',
+            'isDefault': false,
+          },
+        ];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(captureChannel, (call) async {
+              methodCalls.add(call);
+              if (call.method == 'listVideoInputDevices') {
+                return availableCameras;
+              }
+              if (call.method == 'startScreenRecording') return true;
+              return null;
+            });
+
+        ScreenRecordingResult? completed;
+        final controller = ScreenRecordingController(
+          captureService: CaptureService(),
+          onRecordingCompleted: (res) => completed = res,
+        );
+        addTearDown(controller.dispose);
+
+        expect(controller.recordWebcam, isFalse);
+        expect(controller.selectedCameraId, isNull);
+        expect(controller.availableCameras, isEmpty);
+
+        await controller.refreshVideoDevices();
+        expect(controller.availableCameras, hasLength(2));
+        expect(controller.selectedCameraId, isNull);
+
+        await controller.setRecordWebcam(true);
+        await controller.setSelectedCamera('cam_2');
+        expect(controller.recordWebcam, isTrue);
+        expect(controller.selectedCameraId, 'cam_2');
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('record_webcam_enabled'), isTrue);
+        expect(prefs.getString('record_webcam_device_id'), 'cam_2');
+
+        // Refreshing when selected camera disappears resets selectedCameraId to null.
+        availableCameras = <Map<String, dynamic>>[availableCameras.first];
+        await controller.refreshVideoDevices();
+        expect(controller.availableCameras, hasLength(1));
+        expect(controller.selectedCameraId, isNull);
+
+        // Select a camera, start recording, and check start arguments + native stop payload.
+        await controller.setSelectedCamera('cam_1');
+        await controller.startFullScreenRecording();
+        final startCall = methodCalls.lastWhere(
+          (c) => c.method == 'startScreenRecording',
+        );
+        final startArgs = Map<String, dynamic>.from(
+          startCall.arguments as Map<dynamic, dynamic>,
+        );
+        final expectedCamPath = VideoStudioStorage.webcamPathForVideo(
+          startArgs['targetPath'] as String,
+        );
+        expect(startArgs['recordWebcam'], isTrue);
+        expect(startArgs['webcamDeviceId'], 'cam_1');
+        expect(startArgs['webcamTargetPath'], expectedCamPath);
+        expect(startArgs['webcamMirrored'], isTrue);
+
+        // Native onRecordingStopped parses webcamPath and trims whitespace.
+        final bytes = const StandardMethodCodec().encodeMethodCall(
+          MethodCall('onRecordingStopped', <String, dynamic>{
+            'filePath': startArgs['targetPath'],
+            'durationMs': 3200,
+            'width': 1920,
+            'height': 1080,
+            'hasAudio': false,
+            'webcamPath': '  $expectedCamPath  ',
+          }),
+        );
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage('snipsnap/capture', bytes, (_) {});
+
+        expect(completed, isNotNull);
+        expect(completed!.webcamPath, expectedCamPath);
+
+        // Reloading preferences on a fresh controller restores saved webcam settings.
+        final reloaded = ScreenRecordingController(
+          captureService: CaptureService(),
+        );
+        addTearDown(reloaded.dispose);
+        await reloaded.loadPreferences();
+        expect(reloaded.recordWebcam, isTrue);
+        expect(reloaded.selectedCameraId, 'cam_1');
+
+        // Clearing selected camera removes persisted key.
+        await controller.setSelectedCamera(null);
+        expect(controller.selectedCameraId, isNull);
+        expect(prefs.containsKey('record_webcam_device_id'), isFalse);
       },
     );
   });

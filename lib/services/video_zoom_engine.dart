@@ -57,6 +57,32 @@ class ActiveKeystrokeBadge {
   int get hashCode => Object.hash(event, opacity);
 }
 
+// Gene - Dec, 26, 2026: add webcam pip bubble layout model
+/// Computed pixel layout for the webcam picture-in-picture overlay.
+class WebcamBubbleLayout {
+  final Rect rect;
+  final double cornerRadius;
+  final bool isCircle;
+
+  const WebcamBubbleLayout({
+    required this.rect,
+    required this.cornerRadius,
+    required this.isCircle,
+  });
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is WebcamBubbleLayout &&
+        other.rect == rect &&
+        other.cornerRadius == cornerRadius &&
+        other.isCircle == isCircle;
+  }
+
+  @override
+  int get hashCode => Object.hash(rect, cornerRadius, isCircle);
+}
+
 /// Computes auto-zoom segments, smooth camera interpolation, and active keystrokes.
 class VideoZoomEngine {
   static const int clusterGapMs = 1400;
@@ -316,5 +342,71 @@ class VideoZoomEngine {
           return ActiveKeystrokeBadge(event: event, opacity: opacity);
         })
         .toList(growable: false);
+  }
+
+  // Gene - Dec, 26, 2026: add webcam pip rect layout calculation
+  static WebcamBubbleLayout computeWebcamRect(
+    Size videoFrameSize,
+    WebcamPipConfig config, {
+    double zoomScale = 1.0,
+  }) {
+    final vw = (!videoFrameSize.width.isFinite || videoFrameSize.width <= 0)
+        ? 1.0
+        : videoFrameSize.width;
+    final vh = (!videoFrameSize.height.isFinite || videoFrameSize.height <= 0)
+        ? 1.0
+        : videoFrameSize.height;
+
+    final double shrink;
+    if (config.shrinkDuringZoom && zoomScale.isFinite && zoomScale > 1.0) {
+      final t = ((zoomScale - 1.0) / 0.35).clamp(0.0, 1.0);
+      shrink = 1.0 - 0.30 * smoothstep(t);
+    } else {
+      shrink = 1.0;
+    }
+
+    final maxH = math.max(1.0, vh * 0.6);
+    final minH = math.min(24.0, maxH);
+    final h = (vh * config.sizeRatio * shrink).clamp(minH, maxH);
+
+    final double w;
+    switch (config.shape) {
+      case WebcamShape.circle:
+      case WebcamShape.square:
+        w = math.min(h, vw * 0.6);
+      case WebcamShape.roundedRect:
+        w = (h * (16.0 / 9.0)).clamp(minH, math.max(minH, vw * 0.42));
+    }
+
+    final double radius = config.shape == WebcamShape.circle
+        ? (math.min(w, h) / 2.0)
+        : (math.min(w, h) * 0.16);
+    final double m = math.min(vw, vh) * config.marginRatio;
+
+    final maxLeft = math.max(0.0, vw - w);
+    final maxTop = math.max(0.0, vh - h);
+
+    final double left;
+    final double top;
+    switch (config.corner) {
+      case WebcamCorner.bottomLeft:
+        left = m.clamp(0.0, maxLeft);
+        top = (vh - h - m).clamp(0.0, maxTop);
+      case WebcamCorner.bottomRight:
+        left = (vw - w - m).clamp(0.0, maxLeft);
+        top = (vh - h - m).clamp(0.0, maxTop);
+      case WebcamCorner.topLeft:
+        left = m.clamp(0.0, maxLeft);
+        top = m.clamp(0.0, maxTop);
+      case WebcamCorner.topRight:
+        left = (vw - w - m).clamp(0.0, maxLeft);
+        top = m.clamp(0.0, maxTop);
+    }
+
+    return WebcamBubbleLayout(
+      rect: Rect.fromLTWH(left, top, w, h),
+      cornerRadius: radius,
+      isCircle: config.shape == WebcamShape.circle,
+    );
   }
 }

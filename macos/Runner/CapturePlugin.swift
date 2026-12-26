@@ -131,6 +131,10 @@ class CapturePlugin: NSObject {
     // Gene - Dec, 26, 2026: cancel any active studio export on quit
     inst.studioExporter?.cancel()
     inst.studioExporter = nil
+    // Gene - Dec, 26, 2026: close webcam preview panel and stop camera session on quit
+    inst.closeWebcamPreviewPanelInternal()
+    inst.webcamRecorder?.stop(cancel: true) { _ in }
+    inst.webcamRecorder = nil
     // Gene - Dec, 20, 2026: close floating pin panels on quit without firing removal callbacks
     // Gene - Dec, 26, 2026: dismiss quick-access floating cards on quit
     inst.quickAccessController.dismissAll(notifyDart: false)
@@ -162,6 +166,20 @@ class CapturePlugin: NSObject {
   deinit {
     studioExporter?.cancel()
     studioExporter = nil
+    // Gene - Dec, 26, 2026: release webcam preview panel and camera session if plugin is torn down
+    // closeWebcamPreviewPanelInternal()
+    // Gene - Dec, 26, 2026: capture panel before main-thread dispatch since weak self is nil in deinit
+    let panel = webcamPreviewPanel
+    webcamPreviewPanel = nil
+    if let panel {
+      if Thread.isMainThread {
+        panel.closeAndDetach()
+      } else {
+        DispatchQueue.main.async { panel.closeAndDetach() }
+      }
+    }
+    webcamRecorder?.stop(cancel: true) { _ in }
+    webcamRecorder = nil
     quickAccessController.dismissAll(notifyDart: false)
   }
 
@@ -335,6 +353,9 @@ class CapturePlugin: NSObject {
   private var recordingSession: MacScreenRecordingSession?
   // Gene - Nov, 13, 2026: Retain session strongly in stoppingSession until AVAssetWriter.finishWriting completes.
   private var stoppingSession: MacScreenRecordingSession?
+  // Gene - Dec, 26, 2026: track optional companion webcam recorder and floating preview panel
+  private var webcamRecorder: MacWebcamRecorder?
+  private var webcamPreviewPanel: WebcamPreviewPanel?
   // Gene - Dec, 26, 2026: track active studio exporter for cancellation and quit cleanup
   private var studioExporter: VideoStudioExporter?
   private var videoPlayers: [Int64: MacVideoTexturePlayer] = [:]
@@ -1035,6 +1056,28 @@ class CapturePlugin: NSObject {
         }
       }
 
+    // Gene - Dec, 26, 2026: add camera device listing and video permission handlers
+    case "listVideoInputDevices":
+      let devices = CapturePlugin.enumerateVideoInputDevices()
+      result(devices)
+
+    case "cameraAuthorized":
+      result(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+
+    case "requestCameraAccess":
+      let status = AVCaptureDevice.authorizationStatus(for: .video)
+      if status == .authorized {
+        result(true)
+      } else if status == .notDetermined {
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+          DispatchQueue.main.async {
+            result(granted)
+          }
+        }
+      } else {
+        result(false)
+      }
+
     case "setRecordingMicrophoneMuted":
       let muted = ((call.arguments as? [String: Any])?["muted"] as? Bool) ?? false
       recordingSession?.setMicrophoneMuted(muted)
@@ -1063,6 +1106,11 @@ class CapturePlugin: NSObject {
       let highlightClicks = (args["highlightClicks"] as? Bool) ?? true
       // Gene - Dec, 26, 2026: parse opt-in recordKeystrokes flag for studio keystroke capture
       let recordKeystrokes = (args["recordKeystrokes"] as? Bool) ?? false
+      // Gene - Dec, 26, 2026: parse optional webcam recording settings
+      let recordWebcam = (args["recordWebcam"] as? Bool) ?? false
+      let webcamDeviceId = args["webcamDeviceId"] as? String
+      let webcamTargetPath = args["webcamTargetPath"] as? String
+      let webcamMirrored = (args["webcamMirrored"] as? Bool) ?? true
       let countdownSeconds = (args["countdownSeconds"] as? NSNumber)?.intValue ?? (args["countdownSeconds"] as? Int) ?? 0
 
       // Gene - Dec, 26, 2026: forward recordKeystrokes flag to startNativeScreenRecording
@@ -1080,6 +1128,22 @@ class CapturePlugin: NSObject {
       //   countdownSeconds: countdownSeconds,
       //   result: result
       // )
+      // Gene - Dec, 26, 2026: pass optional webcam recording arguments to startNativeScreenRecording
+      // startNativeScreenRecording(
+      //   targetPath: targetPath,
+      //   thumbnailPath: thumbnailPath,
+      //   fullScreen: fullScreen,
+      //   rect: CGRect(x: xVal, y: yVal, width: wVal, height: hVal),
+      //   fps: fps,
+      //   recordAudio: recordAudio,
+      //   microphoneDeviceId: micDeviceId,
+      //   recordSystemAudio: recordSystemAudio,
+      //   recordCursor: recordCursor,
+      //   highlightClicks: highlightClicks,
+      //   recordKeystrokes: recordKeystrokes,
+      //   countdownSeconds: countdownSeconds,
+      //   result: result
+      // )
       startNativeScreenRecording(
         targetPath: targetPath,
         thumbnailPath: thumbnailPath,
@@ -1092,6 +1156,10 @@ class CapturePlugin: NSObject {
         recordCursor: recordCursor,
         highlightClicks: highlightClicks,
         recordKeystrokes: recordKeystrokes,
+        recordWebcam: recordWebcam,
+        webcamDeviceId: webcamDeviceId,
+        webcamTargetPath: webcamTargetPath,
+        webcamMirrored: webcamMirrored,
         countdownSeconds: countdownSeconds,
         result: result
       )
@@ -2123,6 +2191,31 @@ class CapturePlugin: NSObject {
     return list
   }
 
+  // Gene - Dec, 26, 2026: enumerate video input cameras with macOS 14+ device type support
+  static func enumerateVideoInputDevices() -> [[String: Any]] {
+    let deviceTypes: [AVCaptureDevice.DeviceType]
+    if #available(macOS 14.0, *) {
+      deviceTypes = [.builtInWideAngleCamera, .external]
+    } else {
+      deviceTypes = [.builtInWideAngleCamera, .externalUnknown]
+    }
+    let discovery = AVCaptureDevice.DiscoverySession(
+      deviceTypes: deviceTypes,
+      mediaType: .video,
+      position: .unspecified
+    )
+    let defaultUID = AVCaptureDevice.default(for: .video)?.uniqueID
+    var list: [[String: Any]] = []
+    for dev in discovery.devices {
+      list.append([
+        "id": dev.uniqueID,
+        "name": dev.localizedName,
+        "isDefault": (dev.uniqueID == defaultUID)
+      ])
+    }
+    return list
+  }
+
   private func screenForQuartzPoint(_ quartzPt: CGPoint) -> NSScreen {
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 1080.0
     let appKitPt = NSPoint(x: quartzPt.x, y: primaryHeight - quartzPt.y)
@@ -2196,6 +2289,22 @@ class CapturePlugin: NSObject {
   //   countdownSeconds: Int,
   //   result: @escaping FlutterResult
   // ) {
+  // Gene - Dec, 26, 2026: accept optional webcam recording params and start MacWebcamRecorder alongside SCStream
+  // private func startNativeScreenRecording(
+  //   targetPath: String,
+  //   thumbnailPath: String,
+  //   fullScreen: Bool,
+  //   rect: CGRect,
+  //   fps: Int,
+  //   recordAudio: Bool,
+  //   microphoneDeviceId: String?,
+  //   recordSystemAudio: Bool,
+  //   recordCursor: Bool,
+  //   highlightClicks: Bool,
+  //   recordKeystrokes: Bool,
+  //   countdownSeconds: Int,
+  //   result: @escaping FlutterResult
+  // ) {
   private func startNativeScreenRecording(
     targetPath: String,
     thumbnailPath: String,
@@ -2208,6 +2317,10 @@ class CapturePlugin: NSObject {
     recordCursor: Bool,
     highlightClicks: Bool,
     recordKeystrokes: Bool,
+    recordWebcam: Bool,
+    webcamDeviceId: String?,
+    webcamTargetPath: String?,
+    webcamMirrored: Bool,
     countdownSeconds: Int,
     result: @escaping FlutterResult
   ) {
@@ -2323,6 +2436,39 @@ class CapturePlugin: NSObject {
               fullScreen: fullScreen || (rect.width < 10 || rect.height < 10)
             )
             innerSelf.installMenuBarStatusItem()
+            // Gene - Dec, 26, 2026: start companion webcam recorder and preview bubble if authorized
+            if recordWebcam,
+               let camPath = webcamTargetPath,
+               !camPath.isEmpty,
+               AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+            {
+              // Gene - Dec, 26, 2026: wrap session weakly via WeakSendableBox to avoid ImplicitStrongCapture warnings
+              // let camRecorder = MacWebcamRecorder(
+              //   targetPath: camPath,
+              //   deviceId: webcamDeviceId,
+              //   elapsedMsProvider: { [weak session] in session?.currentElapsedMs() ?? 0 },
+              //   isPausedProvider: { [weak session] in session?.isPaused ?? false }
+              // )
+              let weakSessionBox = WeakSendableBox(session)
+              let camRecorder = MacWebcamRecorder(
+                targetPath: camPath,
+                deviceId: webcamDeviceId,
+                elapsedMsProvider: { weakSessionBox.value?.currentElapsedMs() ?? 0 },
+                isPausedProvider: { weakSessionBox.value?.isPaused ?? false }
+              )
+              if let captureSession = camRecorder.prepareAndStart() {
+                innerSelf.webcamRecorder = camRecorder
+                let panel = WebcamPreviewPanel(
+                  captureSession: captureSession,
+                  on: targetScreen,
+                  mirrored: webcamMirrored
+                )
+                innerSelf.webcamPreviewPanel = panel
+                panel.orderFrontRegardless()
+              } else {
+                NSLog("SnipSnap webcam capture could not start; continuing screen recording without webcam")
+              }
+            }
             done(true)
           }
         }
@@ -2805,8 +2951,22 @@ class CapturePlugin: NSObject {
     }
   }
 
+  private func closeWebcamPreviewPanelInternal() {
+    let closeBlock = { [weak self] in
+      guard let self = self else { return }
+      self.webcamPreviewPanel?.closeAndDetach()
+      self.webcamPreviewPanel = nil
+    }
+    if Thread.isMainThread {
+      closeBlock()
+    } else {
+      DispatchQueue.main.async(execute: closeBlock)
+    }
+  }
+
   private func closeRecordingHudInternal() {
     cancelCountdownInternal()
+    closeWebcamPreviewPanelInternal()
     clickHighlightWindow?.stopMonitoring()
     clickHighlightWindow?.orderOut(nil)
     clickHighlightWindow = nil
@@ -2845,34 +3005,116 @@ class CapturePlugin: NSObject {
   //     }
   //   }
   // }
+  // Gene - Dec, 26, 2026: stop companion webcam recorder alongside screen session and attach webcamPath when written
+  // private func stopNativeScreenRecording(
+  //   cancel: Bool,
+  //   restoreWindow: Bool = true,
+  //   result: @escaping FlutterResult
+  // ) {
+  //   DispatchQueue.main.async { [weak self] in
+  //     guard let self = self else { return }
+  //     self.closeRecordingHudInternal()
+  //     guard let session = self.recordingSession else {
+  //       if self.stoppingSession == nil && restoreWindow {
+  //         self.restoreMainWindowIfHidden()
+  //       }
+  //       result(nil)
+  //       return
+  //     }
+  //     self.recordingSession = nil
+  //     self.stoppingSession = session
+  //     session.stop(cancel: cancel) { [weak self] info in
+  //       DispatchQueue.main.async {
+  //         if let strongSelf = self {
+  //           if strongSelf.stoppingSession === session {
+  //             strongSelf.stoppingSession = nil
+  //           }
+  //           if restoreWindow {
+  //             strongSelf.restoreMainWindowIfHidden()
+  //           }
+  //         }
+  //         result(info)
+  //       }
+  //     }
+  //   }
+  // }
   private func stopNativeScreenRecording(
     cancel: Bool,
     restoreWindow: Bool = true,
     result: @escaping FlutterResult
   ) {
+    let resultBox = UncheckedSendableBox(value: result)
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
       self.closeRecordingHudInternal()
+      let activeWebcam = self.webcamRecorder
+      self.webcamRecorder = nil
+
       guard let session = self.recordingSession else {
+        if let strayWebcam = activeWebcam {
+          strayWebcam.stop(cancel: true) { _ in }
+        }
         if self.stoppingSession == nil && restoreWindow {
           self.restoreMainWindowIfHidden()
         }
-        result(nil)
+        resultBox.value(nil)
         return
       }
       self.recordingSession = nil
       self.stoppingSession = session
-      session.stop(cancel: cancel) { [weak self] info in
-        DispatchQueue.main.async {
-          if let strongSelf = self {
-            if strongSelf.stoppingSession === session {
-              strongSelf.stoppingSession = nil
+
+      guard let camRecorder = activeWebcam else {
+        session.stop(cancel: cancel) { [weak self] info in
+          DispatchQueue.main.async {
+            if let strongSelf = self {
+              if strongSelf.stoppingSession === session {
+                strongSelf.stoppingSession = nil
+              }
+              if restoreWindow {
+                strongSelf.restoreMainWindowIfHidden()
+              }
             }
-            if restoreWindow {
-              strongSelf.restoreMainWindowIfHidden()
-            }
+            resultBox.value(info)
           }
-          result(info)
+        }
+        return
+      }
+
+      let holder = StopRecordingResultHolder()
+      let group = DispatchGroup()
+
+      group.enter()
+      session.stop(cancel: cancel) { info in
+        holder.setScreenInfo(info)
+        group.leave()
+      }
+
+      group.enter()
+      camRecorder.stop(cancel: cancel) { camPath in
+        holder.setWebcamPath(camPath)
+        group.leave()
+      }
+
+      group.notify(queue: .main) { [weak self] in
+        if let strongSelf = self {
+          if strongSelf.stoppingSession === session {
+            strongSelf.stoppingSession = nil
+          }
+          if restoreWindow {
+            strongSelf.restoreMainWindowIfHidden()
+          }
+        }
+        let (screenInfo, camPath) = holder.snapshot()
+        if !cancel, var info = screenInfo {
+          if let camPath = camPath, !camPath.isEmpty {
+            info["webcamPath"] = camPath
+          }
+          resultBox.value(info)
+        } else {
+          if let camPath = camPath, !camPath.isEmpty {
+            try? FileManager.default.removeItem(atPath: camPath)
+          }
+          resultBox.value(screenInfo)
         }
       }
     }
@@ -7893,6 +8135,376 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
   }
 }
 
+// MARK: - Companion Webcam Recorder & Floating Preview Bubble
+
+// Gene - Dec, 26, 2026: thread-safe holder for combining screen and webcam stop results
+private final class StopRecordingResultHolder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var screenInfo: [String: Any]?
+  private var webcamPath: String?
+
+  func setScreenInfo(_ info: [String: Any]?) {
+    lock.lock()
+    screenInfo = info
+    lock.unlock()
+  }
+
+  func setWebcamPath(_ path: String?) {
+    lock.lock()
+    webcamPath = path
+    lock.unlock()
+  }
+
+  func snapshot() -> ([String: Any]?, String?) {
+    lock.lock()
+    let info = screenInfo
+    let cam = webcamPath
+    lock.unlock()
+    return (info, cam)
+  }
+}
+
+// Gene - Dec, 26, 2026: add MacWebcamRecorder to record pause-synced H.264 companion webcam MP4
+private final class MacWebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+  private let targetPath: String
+  private let deviceId: String?
+  private let elapsedMsProvider: @Sendable () -> Int
+  private let isPausedProvider: @Sendable () -> Bool
+
+  private let stateLock = NSLock()
+  private let sampleQueue = DispatchQueue(label: "com.snipsnap.webcam.sample", qos: .userInteractive)
+  private var captureSession: AVCaptureSession?
+  private var videoOutput: AVCaptureVideoDataOutput?
+  private var assetWriter: AVAssetWriter?
+  private var videoInput: AVAssetWriterInput?
+  private var pixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
+  private var isStopped: Bool = false
+  private var didFailWriter: Bool = false
+  private var wroteFrameCount: Int64 = 0
+  private var lastAppendedPts: CMTime = CMTime(value: -1, timescale: 1000)
+
+  init(
+    targetPath: String,
+    deviceId: String?,
+    elapsedMsProvider: @escaping @Sendable () -> Int,
+    isPausedProvider: @escaping @Sendable () -> Bool
+  ) {
+    self.targetPath = targetPath
+    self.deviceId = deviceId
+    self.elapsedMsProvider = elapsedMsProvider
+    self.isPausedProvider = isPausedProvider
+    super.init()
+  }
+
+  deinit {
+    videoOutput?.setSampleBufferDelegate(nil, queue: nil)
+    if captureSession?.isRunning == true {
+      captureSession?.stopRunning()
+    }
+  }
+
+  private func checkStopped() -> Bool {
+    stateLock.lock()
+    let val = isStopped
+    stateLock.unlock()
+    return val
+  }
+
+  private func markStoppedIfNeeded() -> Bool {
+    stateLock.lock()
+    if isStopped {
+      stateLock.unlock()
+      return false
+    }
+    isStopped = true
+    stateLock.unlock()
+    return true
+  }
+
+  private static func resolveDevice(preferredId: String?) -> AVCaptureDevice? {
+    let deviceTypes: [AVCaptureDevice.DeviceType]
+    if #available(macOS 14.0, *) {
+      deviceTypes = [.builtInWideAngleCamera, .external]
+    } else {
+      deviceTypes = [.builtInWideAngleCamera, .externalUnknown]
+    }
+    let discovery = AVCaptureDevice.DiscoverySession(
+      deviceTypes: deviceTypes,
+      mediaType: .video,
+      position: .unspecified
+    )
+    if let wanted = preferredId, !wanted.isEmpty {
+      if let match = discovery.devices.first(where: { $0.uniqueID == wanted }) {
+        return match
+      }
+    }
+    return AVCaptureDevice.default(for: .video) ?? discovery.devices.first
+  }
+
+  func prepareAndStart() -> AVCaptureSession? {
+    guard !checkStopped() else { return nil }
+    guard let device = Self.resolveDevice(preferredId: deviceId) else {
+      NSLog("SnipSnap webcam: no video capture device available")
+      return nil
+    }
+    guard let input = try? AVCaptureDeviceInput(device: device) else {
+      NSLog("SnipSnap webcam: failed to open device input for %@", device.localizedName)
+      return nil
+    }
+
+    let session = AVCaptureSession()
+    session.beginConfiguration()
+    if session.canSetSessionPreset(.hd1280x720) {
+      session.sessionPreset = .hd1280x720
+    } else if session.canSetSessionPreset(.medium) {
+      session.sessionPreset = .medium
+    }
+
+    guard session.canAddInput(input) else {
+      session.commitConfiguration()
+      NSLog("SnipSnap webcam: cannot add camera input")
+      return nil
+    }
+    session.addInput(input)
+
+    let output = AVCaptureVideoDataOutput()
+    output.videoSettings = [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+    ]
+    output.alwaysDiscardsLateVideoFrames = true
+    output.setSampleBufferDelegate(self, queue: sampleQueue)
+    guard session.canAddOutput(output) else {
+      session.commitConfiguration()
+      NSLog("SnipSnap webcam: cannot add video data output")
+      return nil
+    }
+    session.addOutput(output)
+    session.commitConfiguration()
+
+    self.captureSession = session
+    self.videoOutput = output
+
+    let sessionBox = UncheckedSendableBox(value: session)
+    sampleQueue.async { [weak self] in
+      guard let self = self, !self.checkStopped() else { return }
+      sessionBox.value.startRunning()
+    }
+    return session
+  }
+
+  private func setupWriter(width rawWidth: Int, height rawHeight: Int) -> Bool {
+    let w = max(2, rawWidth & ~1)
+    let h = max(2, rawHeight & ~1)
+    let url = URL(fileURLWithPath: targetPath)
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(at: url)
+
+    guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else {
+      NSLog("SnipSnap webcam: failed to create AVAssetWriter")
+      return false
+    }
+
+    let bitrate = max(1_500_000, w * h * 4)
+    let videoSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: w,
+      AVVideoHeightKey: h,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAverageBitRateKey: bitrate,
+        AVVideoMaxKeyFrameIntervalKey: 60,
+        AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+      ],
+    ]
+    let vInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    vInput.expectsMediaDataInRealTime = true
+
+    let bufAttrs: [String: Any] = [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+      kCVPixelBufferWidthKey as String: w,
+      kCVPixelBufferHeightKey as String: h,
+    ]
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: vInput,
+      sourcePixelBufferAttributes: bufAttrs
+    )
+    guard writer.canAdd(vInput) else {
+      NSLog("SnipSnap webcam: writer rejected video input")
+      return false
+    }
+    writer.add(vInput)
+    guard writer.startWriting() else {
+      NSLog("SnipSnap webcam: writer.startWriting failed: %@", writer.error?.localizedDescription ?? "unknown")
+      return false
+    }
+    writer.startSession(atSourceTime: .zero)
+
+    self.assetWriter = writer
+    self.videoInput = vInput
+    self.pixelBufferAdaptor = adaptor
+    return true
+  }
+
+  func captureOutput(
+    _ output: AVCaptureOutput,
+    didOutput sampleBuffer: CMSampleBuffer,
+    from connection: AVCaptureConnection
+  ) {
+    guard !checkStopped(), !didFailWriter else { return }
+    guard !isPausedProvider() else { return }
+    guard CMSampleBufferDataIsReady(sampleBuffer),
+          let pixBuf = CMSampleBufferGetImageBuffer(sampleBuffer)
+    else { return }
+
+    if assetWriter == nil {
+      let w = CVPixelBufferGetWidth(pixBuf)
+      let h = CVPixelBufferGetHeight(pixBuf)
+      guard w >= 2, h >= 2, setupWriter(width: w, height: h) else {
+        didFailWriter = true
+        return
+      }
+    }
+
+    guard let vInput = videoInput,
+          let adaptor = pixelBufferAdaptor,
+          vInput.isReadyForMoreMediaData
+    else { return }
+
+    let elapsedMs = elapsedMsProvider()
+    var pts = CMTime(value: Int64(max(0, elapsedMs)), timescale: 1000)
+    if pts <= lastAppendedPts {
+      pts = CMTimeAdd(lastAppendedPts, CMTime(value: 1, timescale: 1000))
+    }
+    if adaptor.append(pixBuf, withPresentationTime: pts) {
+      lastAppendedPts = pts
+      wroteFrameCount += 1
+    }
+  }
+
+  func stop(cancel: Bool, completion: @escaping @Sendable (String?) -> Void) {
+    let completionBox = UncheckedSendableBox(value: completion)
+    guard markStoppedIfNeeded() else {
+      completionBox.value(nil)
+      return
+    }
+    sampleQueue.async { [self] in
+      self.videoOutput?.setSampleBufferDelegate(nil, queue: nil)
+      if self.captureSession?.isRunning == true {
+        self.captureSession?.stopRunning()
+      }
+      self.captureSession = nil
+      self.videoOutput = nil
+
+      guard let writer = self.assetWriter, let vInput = self.videoInput else {
+        self.assetWriter = nil
+        self.videoInput = nil
+        self.pixelBufferAdaptor = nil
+        try? FileManager.default.removeItem(atPath: self.targetPath)
+        completionBox.value(nil)
+        return
+      }
+
+      if cancel || self.wroteFrameCount == 0 {
+        writer.cancelWriting()
+        self.assetWriter = nil
+        self.videoInput = nil
+        self.pixelBufferAdaptor = nil
+        try? FileManager.default.removeItem(atPath: self.targetPath)
+        completionBox.value(nil)
+        return
+      }
+
+      vInput.markAsFinished()
+      let writerBox = UncheckedSendableBox(value: writer)
+      writer.finishWriting { [self] in
+        let finishedWriter = writerBox.value
+        let ok = finishedWriter.status == .completed
+        if !ok {
+          NSLog("SnipSnap webcam writer failed: %@", finishedWriter.error?.localizedDescription ?? "unknown")
+        }
+        self.assetWriter = nil
+        self.videoInput = nil
+        self.pixelBufferAdaptor = nil
+
+        let attrs = try? FileManager.default.attributesOfItem(atPath: self.targetPath)
+        let fileSize = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        if !ok || fileSize <= 0 || self.wroteFrameCount <= 0 {
+          try? FileManager.default.removeItem(atPath: self.targetPath)
+          completionBox.value(nil)
+          return
+        }
+        completionBox.value(self.targetPath)
+      }
+    }
+  }
+}
+
+private final class WebcamPreviewContentView: NSView {
+  override var mouseDownCanMoveWindow: Bool { true }
+}
+
+// Gene - Dec, 26, 2026: draggable circular non-activating preview bubble for live webcam recording
+private final class WebcamPreviewPanel: NSPanel {
+  private var previewLayer: AVCaptureVideoPreviewLayer?
+
+  init(captureSession: AVCaptureSession, on screen: NSScreen, mirrored: Bool) {
+    let diameter: CGFloat = 180.0
+    let inset: CGFloat = 24.0
+    let vf = screen.visibleFrame
+    let contentRect = NSRect(
+      x: vf.minX + inset,
+      y: vf.minY + inset,
+      width: diameter,
+      height: diameter
+    )
+    super.init(
+      contentRect: contentRect,
+      styleMask: [.borderless, .nonactivatingPanel],
+      backing: .buffered,
+      defer: false
+    )
+    self.isOpaque = false
+    self.backgroundColor = .clear
+    self.level = .floating
+    self.hasShadow = true
+    self.ignoresMouseEvents = false
+    self.hidesOnDeactivate = false
+    self.isMovableByWindowBackground = true
+    self.sharingType = .none
+    self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+    let container = WebcamPreviewContentView(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
+    container.wantsLayer = true
+    container.layer?.cornerRadius = diameter / 2.0
+    container.layer?.masksToBounds = true
+    container.layer?.backgroundColor = NSColor.black.cgColor
+    container.layer?.borderWidth = 2.0
+    container.layer?.borderColor = NSColor(white: 1.0, alpha: 0.85).cgColor
+
+    let pLayer = AVCaptureVideoPreviewLayer(session: captureSession)
+    pLayer.frame = container.bounds
+    pLayer.videoGravity = .resizeAspectFill
+    pLayer.cornerRadius = diameter / 2.0
+    pLayer.masksToBounds = true
+    if mirrored {
+      pLayer.transform = CATransform3DMakeScale(-1.0, 1.0, 1.0)
+    }
+    container.layer?.addSublayer(pLayer)
+    self.previewLayer = pLayer
+    self.contentView = container
+    self.setFrame(contentRect, display: true)
+  }
+
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
+
+  func closeAndDetach() {
+    previewLayer?.session = nil
+    previewLayer?.removeFromSuperlayer()
+    previewLayer = nil
+    orderOut(nil)
+  }
+}
+
 // MARK: - Draggable Live Recording HUD Pill
 
 private class RecordingHudWindow: NSPanel {
@@ -9909,6 +10521,54 @@ private struct StudioKeystrokeEvent {
   }
 }
 
+// Gene - Dec, 26, 2026: parse webcam overlay layout config for studio MP4/GIF export
+private struct StudioWebcamConfig {
+  let enabled: Bool
+  let shape: String
+  let corner: String
+  let sizeRatio: Double
+  let mirrored: Bool
+  let showBorder: Bool
+  let shrinkDuringZoom: Bool
+  let marginRatio: Double
+
+  static func parse(_ map: [String: Any]?) -> StudioWebcamConfig? {
+    guard let map = map else { return nil }
+    let enabled = (map["enabled"] as? Bool) ?? true
+    let rawShape = map["shape"] as? String
+    let shape: String
+    if rawShape == "roundedRect" || rawShape == "square" {
+      shape = rawShape!
+    } else {
+      shape = "circle"
+    }
+    let rawCorner = map["corner"] as? String
+    let corner: String
+    if rawCorner == "bottomRight" || rawCorner == "topLeft" || rawCorner == "topRight" {
+      corner = rawCorner!
+    } else {
+      corner = "bottomLeft"
+    }
+    let rawSize = (map["sizeRatio"] as? NSNumber)?.doubleValue ?? 0.22
+    let sizeRatio = rawSize.isFinite ? min(0.34, max(0.12, rawSize)) : 0.22
+    let mirrored = (map["mirrored"] as? Bool) ?? true
+    let showBorder = (map["showBorder"] as? Bool) ?? true
+    let shrinkDuringZoom = (map["shrinkDuringZoom"] as? Bool) ?? true
+    let rawMargin = (map["marginRatio"] as? NSNumber)?.doubleValue ?? 0.04
+    let marginRatio = rawMargin.isFinite ? min(0.12, max(0.0, rawMargin)) : 0.04
+    return StudioWebcamConfig(
+      enabled: enabled,
+      shape: shape,
+      corner: corner,
+      sizeRatio: sizeRatio,
+      mirrored: mirrored,
+      showBorder: showBorder,
+      shrinkDuringZoom: shrinkDuringZoom,
+      marginRatio: marginRatio
+    )
+  }
+}
+
 private struct StudioExportRecipe {
   let videoPath: String
   let targetPath: String
@@ -9925,6 +10585,9 @@ private struct StudioExportRecipe {
   let keystrokesEnabled: Bool
   let keystrokePosition: String
   let keystrokeEvents: [StudioKeystrokeEvent]
+  // Gene - Dec, 26, 2026: add optional webcam companion path and overlay config
+  let webcamPath: String?
+  let webcamConfig: StudioWebcamConfig?
   let isDark: Bool
   let fps: Int
   let maxWidth: Int
@@ -9982,7 +10645,37 @@ private struct StudioExportRecipe {
     let isDark = (args["isDark"] as? Bool) ?? false
     let fps = max(1, min(30, (args["fps"] as? NSNumber)?.intValue ?? 15))
     let maxWidth = max(0, (args["maxWidth"] as? NSNumber)?.intValue ?? 0)
+    // Gene - Dec, 26, 2026: parse optional webcamPath and webcamConfig for studio compositing
+    let rawWebcamPath = (args["webcamPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let webcamPath: String?
+    if let cam = rawWebcamPath, !cam.isEmpty, FileManager.default.fileExists(atPath: cam) {
+      webcamPath = cam
+    } else {
+      webcamPath = nil
+    }
+    let webcamConfig = StudioWebcamConfig.parse(args["webcamConfig"] as? [String: Any])
 
+    // Gene - Dec, 26, 2026: include webcamPath and webcamConfig in parsed export recipe
+    // return StudioExportRecipe(
+    //   videoPath: videoPath,
+    //   targetPath: targetPath,
+    //   startMs: startMs,
+    //   endMs: endMs,
+    //   outputWidth: rawWidth,
+    //   outputHeight: rawHeight,
+    //   videoRect: vRect,
+    //   cornerRadius: cornerRadius,
+    //   backdropPngData: backdropData,
+    //   zoomEnabled: zoomEnabled,
+    //   zoomSegments: zoomSegments,
+    //   clickEvents: clickEvents,
+    //   keystrokesEnabled: keystrokesEnabled,
+    //   keystrokePosition: keystrokePosition,
+    //   keystrokeEvents: keystrokeEvents,
+    //   isDark: isDark,
+    //   fps: fps,
+    //   maxWidth: maxWidth
+    // )
     return StudioExportRecipe(
       videoPath: videoPath,
       targetPath: targetPath,
@@ -9999,6 +10692,8 @@ private struct StudioExportRecipe {
       keystrokesEnabled: keystrokesEnabled,
       keystrokePosition: keystrokePosition,
       keystrokeEvents: keystrokeEvents,
+      webcamPath: webcamPath,
+      webcamConfig: webcamConfig,
       isDark: isDark,
       fps: fps,
       maxWidth: maxWidth
@@ -10024,6 +10719,8 @@ private final class VideoStudioExporter: @unchecked Sendable {
   private var _isCancelled: Bool = false
   private var didComplete: Bool = false
   private var activeReader: AVAssetReader?
+  // Gene - Dec, 26, 2026: track companion webcam reader so cancel and completion release it
+  private var activeWebcamReader: AVAssetReader?
   private var activeWriter: AVAssetWriter?
   private var activeCancelHook: (() -> Void)?
   private var lastProgressReported: Double = -1.0
@@ -10049,11 +10746,13 @@ private final class VideoStudioExporter: @unchecked Sendable {
     }
     _isCancelled = true
     let reader = activeReader
+    let webcamReader = activeWebcamReader
     let writer = activeWriter
     let hook = activeCancelHook
     stateLock.unlock()
 
     reader?.cancelReading()
+    webcamReader?.cancelReading()
     writer?.cancelWriting()
     hook?()
   }
@@ -10075,20 +10774,28 @@ private final class VideoStudioExporter: @unchecked Sendable {
         let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
         let audioTrack = audioTracks.first
 
+        // Gene - Dec, 26, 2026: load optional companion webcam track when webcam compositing is enabled
+        var webcamAsset: AVURLAsset? = nil
+        var webcamTrack: AVAssetTrack? = nil
+        var webcamTransform: CGAffineTransform = .identity
+        if let camPath = self.recipe.webcamPath,
+           let camCfg = self.recipe.webcamConfig,
+           camCfg.enabled
+        {
+          let candidateAsset = AVURLAsset(url: URL(fileURLWithPath: camPath))
+          if let camTracks = try? await candidateAsset.loadTracks(withMediaType: .video),
+             let camTrack = camTracks.first
+          {
+            webcamAsset = candidateAsset
+            webcamTrack = camTrack
+            webcamTransform = (try? await camTrack.load(.preferredTransform)) ?? .identity
+          }
+        }
+
         // Gene - Dec, 26, 2026: box AVAssetTrack references before dispatching onto workQueue
-        // self.workQueue.async { [self] in
-        //   self.runVideoExportPipeline(
-        //     asset: asset,
-        //     loadedDuration: loadedDuration,
-        //     videoTrack: videoTrack,
-        //     videoTransform: videoTransform,
-        //     audioTrack: audioTrack,
-        //     outputURL: outputURL,
-        //     completion: completion
-        //   )
-        // }
         let videoTrackBox = UncheckedSendableBox(value: videoTrack)
         let audioTrackBox = UncheckedSendableBox(value: audioTrack)
+        let webcamTrackBox = UncheckedSendableBox(value: webcamTrack)
         self.workQueue.async { [self] in
           self.runVideoExportPipeline(
             asset: asset,
@@ -10096,6 +10803,9 @@ private final class VideoStudioExporter: @unchecked Sendable {
             videoTrack: videoTrackBox.value,
             videoTransform: videoTransform,
             audioTrack: audioTrackBox.value,
+            webcamAsset: webcamAsset,
+            webcamTrack: webcamTrackBox.value,
+            webcamTransform: webcamTransform,
             outputURL: outputURL,
             completion: completion
           )
@@ -10140,6 +10850,7 @@ private final class VideoStudioExporter: @unchecked Sendable {
     }
     didComplete = true
     activeReader = nil
+    activeWebcamReader = nil
     activeWriter = nil
     activeCancelHook = nil
     stateLock.unlock()
@@ -10170,12 +10881,25 @@ private final class VideoStudioExporter: @unchecked Sendable {
 
   // MARK: MP4 Pipeline
 
+  // Gene - Dec, 26, 2026: add dual-reader companion webcam decoding to MP4 export pipeline
+  // private func runVideoExportPipeline(
+  //   asset: AVURLAsset,
+  //   loadedDuration: CMTime,
+  //   videoTrack: AVAssetTrack,
+  //   videoTransform: CGAffineTransform,
+  //   audioTrack: AVAssetTrack?,
+  //   outputURL: URL,
+  //   completion: @escaping @Sendable (String?) -> Void
+  // ) {
   private func runVideoExportPipeline(
     asset: AVURLAsset,
     loadedDuration: CMTime,
     videoTrack: AVAssetTrack,
     videoTransform: CGAffineTransform,
     audioTrack: AVAssetTrack?,
+    webcamAsset: AVURLAsset?,
+    webcamTrack: AVAssetTrack?,
+    webcamTransform: CGAffineTransform,
     outputURL: URL,
     completion: @escaping @Sendable (String?) -> Void
   ) {
@@ -10301,6 +11025,27 @@ private final class VideoStudioExporter: @unchecked Sendable {
       return
     }
 
+    // Gene - Dec, 26, 2026: open companion webcam reader over the same clip range when enabled
+    var webcamReader: AVAssetReader? = nil
+    var webcamReaderOutput: AVAssetReaderTrackOutput? = nil
+    if let camAsset = webcamAsset,
+       let camTrack = webcamTrack,
+       let candidateCamReader = try? AVAssetReader(asset: camAsset)
+    {
+      candidateCamReader.timeRange = timeRange
+      let camOutput = AVAssetReaderTrackOutput(track: camTrack, outputSettings: videoReaderSettings)
+      camOutput.alwaysCopiesSampleData = false
+      if candidateCamReader.canAdd(camOutput) {
+        candidateCamReader.add(camOutput)
+        if candidateCamReader.startReading() {
+          webcamReader = candidateCamReader
+          webcamReaderOutput = camOutput
+        } else {
+          candidateCamReader.cancelReading()
+        }
+      }
+    }
+
     let group = DispatchGroup()
     var videoDone = false
     var audioDone = (audioWriterInput == nil || audioReaderOutput == nil)
@@ -10325,6 +11070,7 @@ private final class VideoStudioExporter: @unchecked Sendable {
 
     stateLock.lock()
     activeReader = reader
+    activeWebcamReader = webcamReader
     activeWriter = writer
     activeCancelHook = { [weak self] in
       self?.workQueue.async {
@@ -10338,6 +11084,7 @@ private final class VideoStudioExporter: @unchecked Sendable {
 
     if isCancelled {
       reader.cancelReading()
+      webcamReader?.cancelReading()
       writer.cancelWriting()
       finishOnce(with: nil, cleanupPartial: true, completion: completion)
       return
@@ -10347,14 +11094,22 @@ private final class VideoStudioExporter: @unchecked Sendable {
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
     let orientation = Self.cgOrientation(from: videoTransform)
+    let webcamOrientation = Self.cgOrientation(from: webcamTransform)
 
     group.enter()
     let videoInputBox = UncheckedSendableBox(value: videoWriterInput)
     let videoOutputBox = UncheckedSendableBox(value: videoReaderOutput)
     let adaptorBox = UncheckedSendableBox(value: adaptor)
     let readerBox = UncheckedSendableBox(value: reader)
+    let webcamReaderBox = UncheckedSendableBox(value: webcamReader)
+    let webcamOutputBox = UncheckedSendableBox(value: webcamReaderOutput)
     // Gene - Dec, 26, 2026: keep writerBox in scope so video write loop aborts on writer failure too
     let writerBox = UncheckedSendableBox(value: writer)
+
+    var currentWebcamCGImage: CGImage?
+    var pendingWebcamCGImage: CGImage?
+    var pendingWebcamPtsMs: Int?
+    var webcamReaderExhausted = (webcamReaderOutput == nil)
 
     videoWriterInput.requestMediaDataWhenReady(on: workQueue) { [weak self] in
       guard let self = self else {
@@ -10364,6 +11119,28 @@ private final class VideoStudioExporter: @unchecked Sendable {
       let vInput = videoInputBox.value
       let vOut = videoOutputBox.value
       let pbAdaptor = adaptorBox.value
+      let camOut = webcamOutputBox.value
+
+      let pullNextWebcamFrame: () -> Void = {
+        guard let camOut = camOut, !webcamReaderExhausted else {
+          webcamReaderExhausted = true
+          return
+        }
+        autoreleasepool {
+          if let camSample = camOut.copyNextSampleBuffer(),
+             let camBuf = CMSampleBufferGetImageBuffer(camSample),
+             let camImg = self.makeCGImage(from: camBuf, orientation: webcamOrientation)
+          {
+            let camPts = CMSampleBufferGetPresentationTimeStamp(camSample)
+            pendingWebcamCGImage = camImg
+            pendingWebcamPtsMs = Int((CMTimeGetSeconds(camPts) * 1000.0).rounded())
+          } else {
+            pendingWebcamCGImage = nil
+            pendingWebcamPtsMs = nil
+            webcamReaderExhausted = true
+          }
+        }
+      }
 
       while vInput.isReadyForMoreMediaData && !videoDone {
         if self.isCancelled || failedWrite {
@@ -10388,6 +11165,30 @@ private final class VideoStudioExporter: @unchecked Sendable {
         }
         if outPts <= lastWrittenVideoPts {
           outPts = CMTimeAdd(lastWrittenVideoPts, CMTime(value: 1, timescale: 1000))
+        }
+
+        // Advance companion webcam reader to match sourceMs, holding the previous decoded CGImage across gaps.
+        if !webcamReaderExhausted {
+          if pendingWebcamPtsMs == nil {
+            pullNextWebcamFrame()
+          }
+          while let nextPtsMs = pendingWebcamPtsMs, nextPtsMs <= sourceMs {
+            currentWebcamCGImage = pendingWebcamCGImage
+            pendingWebcamCGImage = nil
+            pendingWebcamPtsMs = nil
+            pullNextWebcamFrame()
+          }
+        }
+        let activeWebcamImg: CGImage?
+        if let cur = currentWebcamCGImage {
+          activeWebcamImg = cur
+        } else if let pending = pendingWebcamCGImage,
+                  let nextPtsMs = pendingWebcamPtsMs,
+                  (nextPtsMs - sourceMs) <= 500
+        {
+          activeWebcamImg = pending
+        } else {
+          activeWebcamImg = nil
         }
 
         var appended = false
@@ -10417,7 +11218,8 @@ private final class VideoStudioExporter: @unchecked Sendable {
                 width: outW,
                 height: outH,
                 videoRect: self.recipe.videoRect,
-                cornerRadius: self.recipe.cornerRadius
+                cornerRadius: self.recipe.cornerRadius,
+                webcamImage: activeWebcamImg
               )
               CVPixelBufferUnlockBaseAddress(outBuffer, [])
               appended = pbAdaptor.append(outBuffer, withPresentationTime: outPts)
@@ -10497,14 +11299,17 @@ private final class VideoStudioExporter: @unchecked Sendable {
 
     // Gene - Dec, 26, 2026: remove duplicate writerBox declaration now moved above video loop
     // let writerBox = UncheckedSendableBox(value: writer)
+    // Gene - Dec, 26, 2026: release companion webcam reader on all export exit paths
     group.notify(queue: workQueue) { [self] in
       if self.isCancelled || failedWrite || readerBox.value.status == .failed || wroteVideoFrames == 0 {
         readerBox.value.cancelReading()
+        webcamReaderBox.value?.cancelReading()
         writerBox.value.cancelWriting()
         self.finishOnce(with: nil, cleanupPartial: true, completion: completion)
         return
       }
 
+      webcamReaderBox.value?.cancelReading()
       writerBox.value.finishWriting { [self] in
         let finishedWriter = writerBox.value
         let attrs = try? FileManager.default.attributesOfItem(atPath: self.recipe.targetPath)
@@ -10592,6 +11397,20 @@ private final class VideoStudioExporter: @unchecked Sendable {
     generator.requestedTimeToleranceBefore = .zero
     generator.requestedTimeToleranceAfter = .zero
 
+    // Gene - Dec, 26, 2026: open companion webcam image generator for GIF compositing when enabled
+    var camGenerator: AVAssetImageGenerator? = nil
+    if let camPath = recipe.webcamPath,
+       let camCfg = recipe.webcamConfig,
+       camCfg.enabled
+    {
+      let camAsset = AVURLAsset(url: URL(fileURLWithPath: camPath))
+      let gen = AVAssetImageGenerator(asset: camAsset)
+      gen.appliesPreferredTrackTransform = true
+      gen.requestedTimeToleranceBefore = .zero
+      gen.requestedTimeToleranceAfter = .zero
+      camGenerator = gen
+    }
+
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
     guard let ctx = CGContext(
@@ -10609,6 +11428,7 @@ private final class VideoStudioExporter: @unchecked Sendable {
 
     emitProgress(0.0, force: true)
     var added = 0
+    var lastWebcamImg: CGImage?
     for idx in 0..<frameCount {
       if isCancelled {
         finishOnce(with: nil, cleanupPartial: true, completion: completion)
@@ -10618,6 +11438,11 @@ private final class VideoStudioExporter: @unchecked Sendable {
       let cm = CMTime(value: Int64(tsMs), timescale: 1000)
 
       autoreleasepool {
+        if let camGen = camGenerator,
+           let camImg = try? camGen.copyCGImage(at: cm, actualTime: nil)
+        {
+          lastWebcamImg = camImg
+        }
         if let srcImg = try? generator.copyCGImage(at: cm, actualTime: nil), !self.isCancelled {
           ctx.clear(CGRect(x: 0, y: 0, width: outW, height: outH))
           self.compositeFrame(
@@ -10627,7 +11452,8 @@ private final class VideoStudioExporter: @unchecked Sendable {
             width: outW,
             height: outH,
             videoRect: scaledVideoRect,
-            cornerRadius: scaledCornerRadius
+            cornerRadius: scaledCornerRadius,
+            webcamImage: lastWebcamImg
           )
           if let outImg = ctx.makeImage() {
             CGImageDestinationAddImage(dest, outImg, frameProps as CFDictionary)
@@ -10658,6 +11484,16 @@ private final class VideoStudioExporter: @unchecked Sendable {
 
   // MARK: Compositor & Camera Math
 
+  // Gene - Dec, 26, 2026: composite optional webcam pip bubble between screen video and keystroke badges
+  // private func compositeFrame(
+  //   sourceImage: CGImage,
+  //   sourceMs: Int,
+  //   into ctx: CGContext,
+  //   width: Int,
+  //   height: Int,
+  //   videoRect: CGRect,
+  //   cornerRadius: CGFloat
+  // ) {
   private func compositeFrame(
     sourceImage: CGImage,
     sourceMs: Int,
@@ -10665,7 +11501,8 @@ private final class VideoStudioExporter: @unchecked Sendable {
     width: Int,
     height: Int,
     videoRect: CGRect,
-    cornerRadius: CGFloat
+    cornerRadius: CGFloat,
+    webcamImage: CGImage? = nil
   ) {
     let w = CGFloat(width)
     let h = CGFloat(height)
@@ -10690,7 +11527,7 @@ private final class VideoStudioExporter: @unchecked Sendable {
     )
     let clippedRadius = min(cornerRadius, min(cgVideoRect.width, cgVideoRect.height) / 2.0)
 
-    let cropNorm = evaluateNormalizedCropRect(atMs: sourceMs)
+    let (zoomScale, cropNorm) = evaluateZoomScaleAndCropRect(atMs: sourceMs)
     let croppedSource = cropSourceImage(sourceImage, normalizedTopLeftCrop: cropNorm)
 
     ctx.saveGState()
@@ -10709,6 +11546,19 @@ private final class VideoStudioExporter: @unchecked Sendable {
     ctx.interpolationQuality = .high
     ctx.draw(croppedSource, in: cgVideoRect)
 
+    if let camImg = webcamImage,
+       let camCfg = recipe.webcamConfig,
+       camCfg.enabled
+    {
+      drawWebcamBubble(
+        camImg,
+        config: camCfg,
+        zoomScale: zoomScale,
+        inside: cgVideoRect,
+        into: ctx
+      )
+    }
+
     if recipe.keystrokesEnabled {
       let activeBadges = evaluateActiveKeystrokes(atMs: sourceMs)
       if !activeBadges.isEmpty {
@@ -10716,6 +11566,136 @@ private final class VideoStudioExporter: @unchecked Sendable {
       }
     }
     ctx.restoreGState()
+  }
+
+  // Gene - Dec, 26, 2026: match VideoZoomEngine.computeWebcamRect layout math and convert to bottom-left CG coordinates
+  private static func computeWebcamRect(
+    videoRect: CGRect,
+    config: StudioWebcamConfig,
+    zoomScale: Double
+  ) -> (rect: CGRect, cornerRadius: CGFloat) {
+    let vw = max(1.0, Double(videoRect.width))
+    let vh = max(1.0, Double(videoRect.height))
+
+    let shrink: Double
+    if config.shrinkDuringZoom && zoomScale.isFinite && zoomScale > 1.0 {
+      let t = min(1.0, max(0.0, (zoomScale - 1.0) / 0.35))
+      shrink = 1.0 - 0.30 * smoothstep(t)
+    } else {
+      shrink = 1.0
+    }
+
+    let maxH = max(1.0, vh * 0.6)
+    let minH = min(24.0, maxH)
+    let h = min(maxH, max(minH, vh * config.sizeRatio * shrink))
+
+    let w: Double
+    switch config.shape {
+    case "roundedRect":
+      w = min(max(minH, vw * 0.42), max(minH, h * (16.0 / 9.0)))
+    default:
+      w = min(h, vw * 0.6)
+    }
+
+    let radius = (config.shape == "circle") ? (min(w, h) / 2.0) : (min(w, h) * 0.16)
+    let m = min(vw, vh) * config.marginRatio
+
+    let maxLeft = max(0.0, vw - w)
+    let maxTop = max(0.0, vh - h)
+
+    let left: Double
+    let top: Double
+    switch config.corner {
+    case "bottomRight":
+      left = min(maxLeft, max(0.0, vw - w - m))
+      top = min(maxTop, max(0.0, vh - h - m))
+    case "topLeft":
+      left = min(maxLeft, max(0.0, m))
+      top = min(maxTop, max(0.0, m))
+    case "topRight":
+      left = min(maxLeft, max(0.0, vw - w - m))
+      top = min(maxTop, max(0.0, m))
+    default:
+      left = min(maxLeft, max(0.0, m))
+      top = min(maxTop, max(0.0, vh - h - m))
+    }
+
+    let cgX = Double(videoRect.minX) + left
+    let cgY = Double(videoRect.minY) + (vh - top - h)
+    return (CGRect(x: cgX, y: cgY, width: w, height: h), CGFloat(radius))
+  }
+
+  private func drawWebcamBubble(
+    _ image: CGImage,
+    config: StudioWebcamConfig,
+    zoomScale: Double,
+    inside cgVideoRect: CGRect,
+    into ctx: CGContext
+  ) {
+    let (bubbleRect, bubbleRadius) = Self.computeWebcamRect(
+      videoRect: cgVideoRect,
+      config: config,
+      zoomScale: zoomScale
+    )
+    guard bubbleRect.width >= 2, bubbleRect.height >= 2 else { return }
+
+    let clampedRadius = min(bubbleRadius, min(bubbleRect.width, bubbleRect.height) / 2.0)
+    let bubblePath = CGPath(
+      roundedRect: bubbleRect,
+      cornerWidth: clampedRadius,
+      cornerHeight: clampedRadius,
+      transform: nil
+    )
+
+    // Draw drop shadow and dark backing before clipping the video image.
+    ctx.saveGState()
+    ctx.setShadow(
+      offset: CGSize(width: 0, height: -max(2.0, bubbleRect.height * 0.03)),
+      blur: max(6.0, bubbleRect.height * 0.12),
+      color: CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.42)
+    )
+    ctx.addPath(bubblePath)
+    ctx.setFillColor(CGColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0))
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    // Aspect-fill crop the camera frame to match the bubble aspect ratio.
+    let imgW = CGFloat(image.width)
+    let imgH = CGFloat(image.height)
+    let targetAspect = bubbleRect.width / max(1.0, bubbleRect.height)
+    let imgAspect = imgW / max(1.0, imgH)
+    let cropRect: CGRect
+    if imgAspect > targetAspect {
+      let cropW = max(1.0, imgH * targetAspect)
+      let cropX = (imgW - cropW) / 2.0
+      cropRect = CGRect(x: cropX, y: 0, width: cropW, height: imgH)
+    } else {
+      let cropH = max(1.0, imgW / max(0.001, targetAspect))
+      let cropY = (imgH - cropH) / 2.0
+      cropRect = CGRect(x: 0, y: cropY, width: imgW, height: cropH)
+    }
+    let croppedCam = image.cropping(to: cropRect.integral) ?? image
+
+    ctx.saveGState()
+    ctx.addPath(bubblePath)
+    ctx.clip()
+    if config.mirrored {
+      ctx.translateBy(x: bubbleRect.midX, y: bubbleRect.midY)
+      ctx.scaleBy(x: -1.0, y: 1.0)
+      ctx.translateBy(x: -bubbleRect.midX, y: -bubbleRect.midY)
+    }
+    ctx.interpolationQuality = .high
+    ctx.draw(croppedCam, in: bubbleRect)
+    ctx.restoreGState()
+
+    if config.showBorder {
+      ctx.saveGState()
+      ctx.addPath(bubblePath)
+      ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.85))
+      ctx.setLineWidth(2.0)
+      ctx.strokePath()
+      ctx.restoreGState()
+    }
   }
 
   private func cropSourceImage(_ image: CGImage, normalizedTopLeftCrop crop: CGRect) -> CGImage {
@@ -10765,9 +11745,45 @@ private final class VideoStudioExporter: @unchecked Sendable {
     return CGRect(x: left, y: top, width: cropW, height: cropH)
   }
 
+  // Gene - Dec, 26, 2026: return animated zoomScale alongside crop rect so webcam shrinkDuringZoom matches preview
+  // private func evaluateNormalizedCropRect(atMs positionMs: Int) -> CGRect {
+  //   guard recipe.zoomEnabled, !recipe.zoomSegments.isEmpty else {
+  //     return CGRect(x: 0, y: 0, width: 1, height: 1)
+  //   }
+  //
+  //   var active: StudioZoomSegment?
+  //   for seg in recipe.zoomSegments {
+  //     if positionMs >= seg.startMs && positionMs <= seg.endMs {
+  //       active = seg
+  //       break
+  //     }
+  //   }
+  //   guard let seg = active, seg.durationMs > 0 else {
+  //     return CGRect(x: 0, y: 0, width: 1, height: 1)
+  //   }
+  //
+  //   let half = Double(seg.durationMs) / 2.0
+  //   let eIn = min(Self.easeInMs, half)
+  //   let eOut = min(Self.easeOutMs, half)
+  //
+  //   var factor = 1.0
+  //   if eIn > 0 && Double(positionMs) < Double(seg.startMs) + eIn {
+  //     factor = Self.smoothstep(Double(positionMs - seg.startMs) / eIn)
+  //   } else if eOut > 0 && Double(positionMs) > Double(seg.endMs) - eOut {
+  //     factor = Self.smoothstep(Double(seg.endMs - positionMs) / eOut)
+  //   }
+  //
+  //   let scale = 1.0 + (seg.zoomScale - 1.0) * factor
+  //   let (fx, fy) = evaluateFocus(for: seg, atMs: positionMs)
+  //   return Self.computeClampedCropRect(scale: scale, focusX: fx, focusY: fy)
+  // }
   private func evaluateNormalizedCropRect(atMs positionMs: Int) -> CGRect {
+    return evaluateZoomScaleAndCropRect(atMs: positionMs).cropRect
+  }
+
+  private func evaluateZoomScaleAndCropRect(atMs positionMs: Int) -> (scale: Double, cropRect: CGRect) {
     guard recipe.zoomEnabled, !recipe.zoomSegments.isEmpty else {
-      return CGRect(x: 0, y: 0, width: 1, height: 1)
+      return (1.0, CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
     var active: StudioZoomSegment?
@@ -10778,7 +11794,7 @@ private final class VideoStudioExporter: @unchecked Sendable {
       }
     }
     guard let seg = active, seg.durationMs > 0 else {
-      return CGRect(x: 0, y: 0, width: 1, height: 1)
+      return (1.0, CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
     let half = Double(seg.durationMs) / 2.0
@@ -10794,7 +11810,7 @@ private final class VideoStudioExporter: @unchecked Sendable {
 
     let scale = 1.0 + (seg.zoomScale - 1.0) * factor
     let (fx, fy) = evaluateFocus(for: seg, atMs: positionMs)
-    return Self.computeClampedCropRect(scale: scale, focusX: fx, focusY: fy)
+    return (scale, Self.computeClampedCropRect(scale: scale, focusX: fx, focusY: fy))
   }
 
   private func evaluateFocus(for seg: StudioZoomSegment, atMs positionMs: Int) -> (Double, Double) {

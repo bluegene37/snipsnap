@@ -68,8 +68,10 @@ class VideoCapturePlayerView extends StatefulWidget {
   final bool isStudioPanelOpen;
   final VoidCallback? onToggleStudioPanel;
   final ValueChanged<int>? onPositionChanged;
+  // Gene - Dec, 26, 2026: optional companion webcam mp4 path for dual-texture preview
+  final String? webcamFilePath;
 
-  // Gene - Dec, 26, 2026: keep old constructor commented out while adding optional Studio props
+  // Gene - Dec, 26, 2026: keep previous constructor commented while adding webcamFilePath
   // const VideoCapturePlayerView({
   //   super.key,
   //   required this.capture,
@@ -84,6 +86,20 @@ class VideoCapturePlayerView extends StatefulWidget {
   //   required this.onCopyVideo,
   //   required this.onSaveVideoAs,
   //   required this.onRevealInFolder,
+  //   this.framing = CanvasFraming.defaults,
+  //   this.backdropImage,
+  //   this.autoEdgeColor,
+  //   this.studioConfig = VideoStudioConfig.empty,
+  //   this.onStudioConfigChanged,
+  //   this.selectedZoomSegmentId,
+  //   this.onSelectZoomSegment,
+  //   this.onSaveStudioCopy,
+  //   this.onExportStudioGif,
+  //   this.exportProgress,
+  //   this.onCancelExport,
+  //   this.isStudioPanelOpen = false,
+  //   this.onToggleStudioPanel,
+  //   this.onPositionChanged,
   // });
   const VideoCapturePlayerView({
     super.key,
@@ -113,6 +129,7 @@ class VideoCapturePlayerView extends StatefulWidget {
     this.isStudioPanelOpen = false,
     this.onToggleStudioPanel,
     this.onPositionChanged,
+    this.webcamFilePath,
   });
 
   @override
@@ -144,6 +161,11 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
   int _nativeHeight = 0;
   bool _nativeHasAudio = false;
   int _playerInitToken = 0;
+  // Gene - Dec, 26, 2026: synchronized muted second player state for companion webcam mp4
+  int? _webcamTextureId;
+  Size? _webcamNativeSize;
+  int _webcamInitEpoch = 0;
+  int _lastWebcamSyncedMs = 0;
 
   String? _previewFramePath;
   bool _extractingPreview = false;
@@ -152,6 +174,12 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
   // Gene - Dec, 26, 2026: track last reported playhead timestamp for throttled parent updates
   int _lastNotifiedPositionMs = -1;
   DateTime _lastPositionNotifyTime = DateTime.fromMillisecondsSinceEpoch(0);
+
+  bool get _hasWebcamTrack =>
+      widget.webcamFilePath != null && widget.webcamFilePath!.isNotEmpty;
+
+  bool get _shouldPlayWebcam =>
+      _hasWebcamTrack && widget.studioConfig.webcam.enabled;
 
   int get _totalDurationMs {
     final candidate = _nativeDurationMs > 0
@@ -165,16 +193,24 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
     super.initState();
     _resetForCapture();
     unawaited(_initNativePlayer());
+    // Gene - Dec, 26, 2026: open companion webcam player if enabled
+    if (_shouldPlayWebcam) {
+      unawaited(_initWebcamPlayer());
+    }
   }
 
   @override
   void didUpdateWidget(covariant VideoCapturePlayerView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.capture.id != widget.capture.id ||
+    // Gene - Dec, 26, 2026: reload companion webcam player on main capture reload, path change, or toggle change
+    final mainVideoReloaded =
+        oldWidget.capture.id != widget.capture.id ||
         oldWidget.capture.filePath != widget.capture.filePath ||
-        oldWidget.capture.durationMs != widget.capture.durationMs) {
+        oldWidget.capture.durationMs != widget.capture.durationMs;
+    if (mainVideoReloaded) {
       _stopPlayback();
       _disposeNativePlayer();
+      _disposeWebcamPlayer();
       _resetForCapture();
       // Gene - Dec, 26, 2026: reset throttled position tracker and notify parent after build
       _lastNotifiedPositionMs = -1;
@@ -186,6 +222,16 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
         });
       }
       unawaited(_initNativePlayer());
+      if (_shouldPlayWebcam) {
+        unawaited(_initWebcamPlayer());
+      }
+    } else if (oldWidget.webcamFilePath != widget.webcamFilePath ||
+        oldWidget.studioConfig.webcam.enabled !=
+            widget.studioConfig.webcam.enabled) {
+      _disposeWebcamPlayer();
+      if (_shouldPlayWebcam) {
+        unawaited(_initWebcamPlayer());
+      }
     }
   }
 
@@ -217,15 +263,23 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
       VideoPlayerListener(
         onProgress: (posMs, isPlaying) {
           if (!mounted || _textureId != info.textureId) return;
+          final wasPlaying = _isPlaying;
           final clampedPos = posMs.clamp(0, _totalDurationMs);
           setState(() {
             _currentMs = clampedPos;
             _isPlaying = isPlaying;
           });
+          if (wasPlaying && !isPlaying && _webcamTextureId != null) {
+            unawaited(widget.captureService.pauseVideo(_webcamTextureId!));
+          }
           _notifyPositionChanged(clampedPos);
         },
         onCompleted: () {
           if (!mounted || _textureId != info.textureId) return;
+          // Gene - Dec, 26, 2026: pause companion webcam player when main clip ends
+          if (_webcamTextureId != null) {
+            unawaited(widget.captureService.pauseVideo(_webcamTextureId!));
+          }
           setState(() {
             _isPlaying = false;
             _currentMs = _totalDurationMs;
@@ -259,10 +313,58 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
     }
   }
 
+  // Gene - Dec, 26, 2026: open and dispose muted companion webcam player with epoch guard
+  Future<void> _initWebcamPlayer() async {
+    if (!_shouldPlayWebcam) return;
+    final webcamPath = widget.webcamFilePath!;
+    final epoch = ++_webcamInitEpoch;
+    final info = await widget.captureService.createVideoPlayer(webcamPath);
+    if (!mounted || epoch != _webcamInitEpoch || !_shouldPlayWebcam) {
+      if (info != null) {
+        unawaited(widget.captureService.disposeVideoPlayer(info.textureId));
+      }
+      return;
+    }
+    if (info == null) return;
+    final camTexId = info.textureId;
+    unawaited(widget.captureService.setVideoMuted(camTexId, true));
+    if (_playbackSpeed != 1.0) {
+      unawaited(widget.captureService.setVideoSpeed(camTexId, _playbackSpeed));
+    }
+    if (_currentMs > 0) {
+      _lastWebcamSyncedMs = _currentMs;
+      unawaited(widget.captureService.seekVideo(camTexId, _currentMs));
+    } else {
+      _lastWebcamSyncedMs = 0;
+    }
+    if (_isPlaying) {
+      unawaited(widget.captureService.playVideo(camTexId));
+    }
+    final nextSize = (info.width > 0 && info.height > 0)
+        ? Size(info.width.toDouble(), info.height.toDouble())
+        : null;
+    setState(() {
+      _webcamTextureId = camTexId;
+      _webcamNativeSize = nextSize;
+    });
+  }
+
+  void _disposeWebcamPlayer() {
+    _webcamInitEpoch++;
+    final tid = _webcamTextureId;
+    _webcamTextureId = null;
+    _webcamNativeSize = null;
+    _lastWebcamSyncedMs = 0;
+    if (tid != null) {
+      unawaited(widget.captureService.disposeVideoPlayer(tid));
+    }
+  }
+
   @override
   void dispose() {
     _playTimer?.cancel();
     _disposeNativePlayer();
+    _disposeWebcamPlayer();
     _focusNode.dispose();
     super.dispose();
   }
@@ -273,6 +375,18 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
     } else {
       _startPlayback();
     }
+  }
+
+  void _syncWebcamPlay(int targetMs, {required bool forceSeek}) {
+    final camTexId = _webcamTextureId;
+    if (camTexId == null) return;
+    if (forceSeek || (targetMs - _lastWebcamSyncedMs).abs() > 150) {
+      _lastWebcamSyncedMs = targetMs;
+      unawaited(widget.captureService.seekVideo(camTexId, targetMs));
+    }
+    unawaited(widget.captureService.setVideoSpeed(camTexId, _playbackSpeed));
+    unawaited(widget.captureService.setVideoMuted(camTexId, true));
+    unawaited(widget.captureService.playVideo(camTexId));
   }
 
   void _startPlayback() {
@@ -289,6 +403,7 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
       unawaited(widget.captureService.setVideoMuted(_textureId!, _isMuted));
       unawaited(widget.captureService.setVideoVolume(_textureId!, _volume));
       unawaited(widget.captureService.playVideo(_textureId!));
+      _syncWebcamPlay(startTarget, forceSeek: startTarget != _currentMs);
       setState(() {
         _currentMs = startTarget;
         _isPlaying = true;
@@ -297,9 +412,12 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
       return;
     }
 
+    var restarted = false;
     if (_currentMs >= _trimEndMs.round()) {
       _currentMs = _trimStartMs.round();
+      restarted = true;
     }
+    _syncWebcamPlay(_currentMs, forceSeek: restarted);
     setState(() => _isPlaying = true);
     const tickMs = 150;
     _playTimer?.cancel();
@@ -308,6 +426,9 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
       final step = (tickMs * _playbackSpeed).round();
       final nextMs = _currentMs + step;
       if (nextMs >= _trimEndMs.round()) {
+        if (_webcamTextureId != null) {
+          unawaited(widget.captureService.pauseVideo(_webcamTextureId!));
+        }
         setState(() {
           _currentMs = _trimEndMs.round();
           _isPlaying = false;
@@ -331,6 +452,9 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
     if (_textureId != null && _isPlaying) {
       unawaited(widget.captureService.pauseVideo(_textureId!));
     }
+    if (_webcamTextureId != null && _isPlaying) {
+      unawaited(widget.captureService.pauseVideo(_webcamTextureId!));
+    }
     if (mounted && _isPlaying) {
       setState(() => _isPlaying = false);
     }
@@ -344,6 +468,10 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
       unawaited(widget.captureService.seekVideo(_textureId!, clamped));
     } else {
       _requestPreviewFrame(clamped);
+    }
+    if (_webcamTextureId != null) {
+      _lastWebcamSyncedMs = clamped;
+      unawaited(widget.captureService.seekVideo(_webcamTextureId!, clamped));
     }
   }
 
@@ -386,6 +514,12 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
   }
 
   Future<void> _requestPreviewFrame(int timestampMs) async {
+    if (_webcamTextureId != null) {
+      _lastWebcamSyncedMs = timestampMs;
+      unawaited(
+        widget.captureService.seekVideo(_webcamTextureId!, timestampMs),
+      );
+    }
     if (_textureId != null) {
       await widget.captureService.seekVideo(_textureId!, timestampMs);
       return;
@@ -570,10 +704,15 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
         _previewFramePath != null && File(_previewFramePath!).existsSync();
     final displayW = _nativeWidth > 0 ? _nativeWidth : widget.capture.width;
     final displayH = _nativeHeight > 0 ? _nativeHeight : widget.capture.height;
-    // Gene - Dec, 26, 2026: check active studio effects, export lock, and zoom refocus state
+    // Gene - Dec, 26, 2026: check active studio effects including webcam track, export lock, and zoom refocus state
+    // final hasStudio = VideoStudioExportService.hasStudioEffects(
+    //   widget.framing,
+    //   widget.studioConfig,
+    // );
     final hasStudio = VideoStudioExportService.hasStudioEffects(
       widget.framing,
       widget.studioConfig,
+      hasWebcamTrack: _hasWebcamTrack,
     );
     final isExporting = widget.exportProgress != null;
     final canRefocus =
@@ -1041,6 +1180,11 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                             displayW > 0 ? displayW.toDouble() : 1280.0,
                             displayH > 0 ? displayH.toDouble() : 720.0,
                           ),
+                          // Gene - Dec, 26, 2026: pass companion webcam texture and native size to viewport
+                          webcamChild: _webcamTextureId != null
+                              ? Texture(textureId: _webcamTextureId!)
+                              : null,
+                          webcamSize: _webcamNativeSize,
                           framing: widget.framing,
                           backdropImage: widget.backdropImage,
                           autoEdgeColor: widget.autoEdgeColor,
@@ -1777,6 +1921,14 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                               unawaited(
                                 widget.captureService.setVideoSpeed(
                                   _textureId!,
+                                  speed,
+                                ),
+                              );
+                            }
+                            if (_webcamTextureId != null) {
+                              unawaited(
+                                widget.captureService.setVideoSpeed(
+                                  _webcamTextureId!,
                                   speed,
                                 ),
                               );

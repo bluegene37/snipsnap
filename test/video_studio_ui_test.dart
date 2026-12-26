@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:snipsnap/models/canvas_framing.dart';
 import 'package:snipsnap/models/video_studio_config.dart';
+// Gene - Dec, 26, 2026: import VideoZoomEngine to assert webcam bubble layout in tests
+import 'package:snipsnap/services/video_zoom_engine.dart';
 import 'package:snipsnap/utils/snip_theme.dart';
 import 'package:snipsnap/views/components/backdrop_panel.dart';
 import 'package:snipsnap/views/components/video_studio_panel.dart';
@@ -275,6 +277,142 @@ void main() {
         expect(refocused, isNull);
       });
     });
+
+    // Gene - Dec, 26, 2026: test webcam bubble geometry, mirror transform, zoom shrink, and toggle visibility
+    testWidgets(
+      'renders webcam bubble with corner geometry, mirror transform, zoom shrink, and hides when disabled',
+      (tester) async {
+        await _guardFlutterErrors(() async {
+          const baseConfig = VideoStudioConfig(
+            autoZoomEnabled: true,
+            zoomSegments: <VideoZoomSegment>[
+              VideoZoomSegment(
+                id: 'seg_1',
+                startMs: 1000,
+                endMs: 4000,
+                focusX: 0.5,
+                focusY: 0.5,
+                zoomScale: 2.0,
+              ),
+            ],
+            webcam: WebcamPipConfig(
+              enabled: true,
+              shape: WebcamShape.circle,
+              corner: WebcamCorner.bottomLeft,
+              sizeRatio: 0.22,
+              mirrored: true,
+              showBorder: true,
+              shrinkDuringZoom: true,
+            ),
+          );
+
+          Future<void> pumpViewport(
+            VideoStudioConfig config,
+            int positionMs, {
+            Widget? webcamChild = const ColoredBox(
+              key: ValueKey('webcam-child-placeholder'),
+              color: Color(0xFF2E7D32),
+            ),
+          }) async {
+            await tester.pumpWidget(
+              _wrapTheme(
+                SnipThemeMode.light,
+                Center(
+                  child: SizedBox(
+                    width: 800,
+                    height: 450,
+                    child: VideoStudioViewport(
+                      videoChild: const ColoredBox(
+                        key: ValueKey('video-child-placeholder'),
+                        color: Color(0xFF101010),
+                      ),
+                      videoSize: const Size(1280, 720),
+                      webcamChild: webcamChild,
+                      webcamSize: const Size(1280, 720),
+                      framing: CanvasFraming(enabled: false),
+                      studioConfig: config,
+                      positionMs: positionMs,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          await pumpViewport(baseConfig, 0);
+          final bubbleFinder = find.byKey(
+            const ValueKey('video-studio-webcam-bubble'),
+          );
+          expect(bubbleFinder, findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('webcam-child-placeholder')),
+            findsOneWidget,
+          );
+
+          final expectedUnzoomed = VideoZoomEngine.computeWebcamRect(
+            const Size(800, 450),
+            baseConfig.webcam,
+            zoomScale: 1.0,
+          );
+          final viewportRect = tester.getRect(find.byType(VideoStudioViewport));
+          final unzoomedRect = tester.getRect(bubbleFinder);
+          expect(
+            unzoomedRect.left - viewportRect.left,
+            closeTo(expectedUnzoomed.rect.left, 0.5),
+          );
+          expect(
+            unzoomedRect.top - viewportRect.top,
+            closeTo(expectedUnzoomed.rect.top, 0.5),
+          );
+          expect(unzoomedRect.width, closeTo(expectedUnzoomed.rect.width, 0.5));
+          expect(
+            unzoomedRect.height,
+            closeTo(expectedUnzoomed.rect.height, 0.5),
+          );
+
+          final flipTransforms = tester.widgetList<Transform>(
+            find.descendant(of: bubbleFinder, matching: find.byType(Transform)),
+          );
+          expect(
+            flipTransforms.any((tr) => tr.transform.storage[0] < 0),
+            isTrue,
+          );
+
+          // At t=2500 (inside zoom segment), bubble shrinks.
+          await pumpViewport(baseConfig, 2500);
+          final zoomedRect = tester.getRect(bubbleFinder);
+          expect(zoomedRect.height, lessThan(unzoomedRect.height));
+
+          // Unmirrored keeps positive x scale.
+          await pumpViewport(
+            baseConfig.copyWith(
+              webcam: baseConfig.webcam.copyWith(mirrored: false),
+            ),
+            0,
+          );
+          final unmirroredTransforms = tester.widgetList<Transform>(
+            find.descendant(of: bubbleFinder, matching: find.byType(Transform)),
+          );
+          expect(
+            unmirroredTransforms.any((tr) => tr.transform.storage[0] < 0),
+            isFalse,
+          );
+
+          // Disabled webcam hides bubble.
+          await pumpViewport(
+            baseConfig.copyWith(
+              webcam: baseConfig.webcam.copyWith(enabled: false),
+            ),
+            0,
+          );
+          expect(bubbleFinder, findsNothing);
+
+          // Null webcamChild hides bubble.
+          await pumpViewport(baseConfig, 0, webcamChild: null);
+          expect(bubbleFinder, findsNothing);
+        });
+      },
+    );
   });
 
   group('VideoZoomTrack', () {
@@ -668,5 +806,191 @@ void main() {
         });
       },
     );
+
+    // Gene - Dec, 26, 2026: test 4-tab layout with Cam tab in 250px light/dark modes and Cam controls
+    for (final mode in SnipThemeMode.values) {
+      for (final hasCam in const <bool>[false, true]) {
+        testWidgets(
+          '[${mode.name}] renders 4 tabs and Cam tab (hasWebcamTrack=$hasCam) without overflow at 250x420',
+          (tester) async {
+            await _guardFlutterErrors(() async {
+              var config = VideoStudioConfig.empty;
+              await tester.pumpWidget(
+                _wrapTheme(
+                  mode,
+                  SizedBox(
+                    width: 250,
+                    height: 420,
+                    child: StatefulBuilder(
+                      builder: (context, setState) {
+                        return VideoStudioPanel(
+                          width: 250,
+                          framing: CanvasFraming(enabled: false),
+                          onFramingChanged: (_) {},
+                          hasWebcamTrack: hasCam,
+                          studioConfig: config,
+                          onStudioConfigChanged: (next) =>
+                              setState(() => config = next),
+                          durationMs: 10000,
+                          positionMs: 0,
+                          selectedZoomSegmentId: null,
+                          onSelectZoomSegment: (_) {},
+                          onClose: () {},
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              );
+
+              expect(
+                find.byKey(const Key('video-studio-tab-backdrop')),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(const Key('video-studio-tab-zoom')),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(const Key('video-studio-tab-keys')),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(const Key('video-studio-tab-cam')),
+                findsOneWidget,
+              );
+
+              await tester.tap(find.byKey(const Key('video-studio-tab-cam')));
+              await tester.pump();
+
+              if (!hasCam) {
+                expect(
+                  find.text(
+                    'No webcam track on this recording. Enable Webcam PiP before recording to add one.',
+                  ),
+                  findsOneWidget,
+                );
+                expect(
+                  find.byKey(const Key('video-studio-cam-toggle')),
+                  findsNothing,
+                );
+              } else {
+                expect(
+                  find.byKey(const Key('video-studio-cam-toggle')),
+                  findsOneWidget,
+                );
+                expect(find.text('Show Webcam'), findsOneWidget);
+                expect(find.text('22%'), findsOneWidget);
+              }
+            });
+          },
+        );
+      }
+    }
+
+    testWidgets('Cam tab mutates webcam config controls', (tester) async {
+      var config = VideoStudioConfig.empty;
+      await _guardFlutterErrors(() async {
+        await tester.pumpWidget(
+          _wrapTheme(
+            SnipThemeMode.dark,
+            SizedBox(
+              width: 250,
+              height: 700,
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  return VideoStudioPanel(
+                    framing: CanvasFraming(enabled: false),
+                    onFramingChanged: (_) {},
+                    hasWebcamTrack: true,
+                    studioConfig: config,
+                    onStudioConfigChanged: (next) =>
+                        setState(() => config = next),
+                    durationMs: 10000,
+                    positionMs: 0,
+                    selectedZoomSegmentId: null,
+                    onSelectZoomSegment: (_) {},
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('video-studio-tab-cam')));
+        await tester.pump();
+
+        await tester.tap(find.byKey(const Key('video-studio-cam-toggle')));
+        await tester.pump();
+        expect(config.webcam.enabled, isFalse);
+
+        await tester.tap(find.byKey(const Key('video-studio-cam-toggle')));
+        await tester.pump();
+        expect(config.webcam.enabled, isTrue);
+
+        await tester.tap(
+          find.byKey(const Key('video-studio-cam-shape-roundedRect')),
+        );
+        await tester.pump();
+        expect(config.webcam.shape, WebcamShape.roundedRect);
+
+        await tester.tap(
+          find.byKey(const Key('video-studio-cam-shape-square')),
+        );
+        await tester.pump();
+        expect(config.webcam.shape, WebcamShape.square);
+
+        await tester.tap(
+          find.byKey(const Key('video-studio-cam-shape-circle')),
+        );
+        await tester.pump();
+        expect(config.webcam.shape, WebcamShape.circle);
+
+        await tester.tap(
+          find.byKey(const Key('video-studio-cam-corner-topRight')),
+        );
+        await tester.pump();
+        expect(config.webcam.corner, WebcamCorner.topRight);
+
+        await tester.tap(
+          find.byKey(const Key('video-studio-cam-corner-topLeft')),
+        );
+        await tester.pump();
+        expect(config.webcam.corner, WebcamCorner.topLeft);
+
+        await tester.tap(
+          find.byKey(const Key('video-studio-cam-corner-bottomRight')),
+        );
+        await tester.pump();
+        expect(config.webcam.corner, WebcamCorner.bottomRight);
+
+        await tester.tap(
+          find.byKey(const Key('video-studio-cam-corner-bottomLeft')),
+        );
+        await tester.pump();
+        expect(config.webcam.corner, WebcamCorner.bottomLeft);
+
+        final sliderFinder = find.byKey(
+          const Key('video-studio-cam-size-slider'),
+        );
+        expect(sliderFinder, findsOneWidget);
+        await tester.drag(sliderFinder, const Offset(80, 0));
+        await tester.pump();
+        expect(config.webcam.sizeRatio, greaterThan(0.22));
+        expect(config.webcam.sizeRatio, lessThanOrEqualTo(0.34));
+
+        await tester.tap(find.byKey(const Key('video-studio-cam-mirror')));
+        await tester.pump();
+        expect(config.webcam.mirrored, isFalse);
+
+        await tester.tap(find.byKey(const Key('video-studio-cam-border')));
+        await tester.pump();
+        expect(config.webcam.showBorder, isFalse);
+
+        await tester.tap(find.byKey(const Key('video-studio-cam-shrink')));
+        await tester.pump();
+        expect(config.webcam.shrinkDuringZoom, isFalse);
+      });
+    });
   });
 }

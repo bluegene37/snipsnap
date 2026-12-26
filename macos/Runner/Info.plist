@@ -39,5 +39,8 @@
 	<!-- Gene - Nov, 13, 2026: Added NSMicrophoneUsageDescription for optional voice narration during screen recording. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>SnipSnap uses your microphone when you enable voice narration for screen recordings. Recordings stay on this Mac.</string>
+	<!-- Gene - Dec, 26, 2026: add camera usage description for optional webcam overlay -->
+	<key>NSCameraUsageDescription</key>
+	<string>SnipSnap uses your camera to add an optional picture-in-picture webcam overlay to screen recordings.</string>
 </dict>
 </plist>

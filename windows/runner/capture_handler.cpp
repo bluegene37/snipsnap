@@ -92,8 +92,10 @@
 #include "resource.h"
 #include "scrolling_capture_engine.h"
 #include "snipsnap_core.h"
-// Gene - Dec, 26, 2026: include native Video Studio exporter
+// Gene - Dec, 26, 2026: include native Video Studio exporter and webcam recorder
+// #include "video_studio_exporter.h"
 #include "video_studio_exporter.h"
+#include "webcam_recorder.h"
 
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
@@ -3480,11 +3482,12 @@ struct WinScreenRecorder {
   bool record_system_audio = true;
   bool record_cursor = true;
   bool highlight_clicks = true;
-  // Gene - Dec, 26, 2026: store opt-in keystroke toggle and captured studio input events
+  // Gene - Dec, 26, 2026: store opt-in keystroke toggle, studio input events, and optional webcam recorder
   bool record_keystrokes = false;
   std::mutex events_mutex;
   std::vector<StudioClickEvent> recorded_clicks;
   std::vector<StudioKeystrokeEvent> recorded_keystrokes;
+  std::unique_ptr<WinWebcamRecorder> webcam_recorder;
 
   RECT pause_btn = {0, 0, 0, 0};
   RECT stop_btn = {0, 0, 0, 0};
@@ -4046,6 +4049,10 @@ void StopWinRecordingSession(bool cancel,
   // std::shared_ptr<CaptureMethodResult> shared_result(std::move(result));
   PlatformSafeResult shared_result(std::move(result));
   if (!g_recorder.active.load() && !g_recorder.stopping.load()) {
+    if (g_recorder.webcam_recorder) {
+      g_recorder.webcam_recorder->Stop(true);
+      g_recorder.webcam_recorder.reset();
+    }
     CloseRecordingHudWindow();
     if (restore_window) SetMainWindowVisible(true);
     if (shared_result) shared_result->Success(EncodableValue());
@@ -4060,24 +4067,35 @@ void StopWinRecordingSession(bool cancel,
   if (cancel) g_recorder.cancelled.store(true);
   g_recorder.active.store(false);
   g_recorder.countdown_remaining.store(0);
+  // Gene - Dec, 26, 2026: stop companion webcam recorder alongside screen worker and attach webcamPath when written
+  std::shared_ptr<WinWebcamRecorder> cam_to_stop(
+      std::move(g_recorder.webcam_recorder));
 
-  std::thread([cancel, restore_window, shared_result]() {
+  std::thread([cancel, restore_window, shared_result, cam_to_stop]() {
+    std::wstring written_cam_path;
     {
       std::lock_guard<std::mutex> lock(g_recorder.join_mutex);
       if (g_recorder.worker.joinable()) {
         g_recorder.worker.join();
       }
+      if (cam_to_stop) {
+        written_cam_path = cam_to_stop->Stop(cancel);
+      }
       CloseRecordingHudWindow();
     }
-    PostToPlatformThread([cancel, restore_window, shared_result]() {
-      g_recorder.stopping.store(false);
-      if (restore_window) SetMainWindowVisible(true);
+    PostToPlatformThread(
+        [cancel, restore_window, shared_result, written_cam_path]() {
+          g_recorder.stopping.store(false);
+          if (restore_window) SetMainWindowVisible(true);
 
-      bool valid = !cancel && !g_recorder.cancelled.load() &&
-                   g_recorder.wrote_valid_video.load();
-      if (!valid) {
-        ::DeleteFileW(g_recorder.target_path.c_str());
-        ::DeleteFileW(g_recorder.thumbnail_path.c_str());
+          bool valid = !cancel && !g_recorder.cancelled.load() &&
+                       g_recorder.wrote_valid_video.load();
+          if (!valid) {
+            ::DeleteFileW(g_recorder.target_path.c_str());
+            ::DeleteFileW(g_recorder.thumbnail_path.c_str());
+            if (!written_cam_path.empty()) {
+              ::DeleteFileW(written_cam_path.c_str());
+            }
         // Gene - Dec, 02, 2026: Report encoder initialization failure via onRecordingStopped error map so Dart resets UI and shows an actionable error.
         // Old implementation:
         // if (shared_result) {
@@ -4158,6 +4176,10 @@ void StopWinRecordingSession(bool cancel,
           EncodableValue(g_recorder.actual_has_audio.load());
       map[EncodableValue("clickEvents")] = EncodableValue(click_list);
       map[EncodableValue("keystrokeEvents")] = EncodableValue(keystroke_list);
+      if (!written_cam_path.empty()) {
+        map[EncodableValue("webcamPath")] =
+            EncodableValue(WideToUtf8(written_cam_path));
+      }
       if (shared_result) {
         shared_result->Success(EncodableValue(map));
       } else {
@@ -4167,18 +4189,22 @@ void StopWinRecordingSession(bool cancel,
   }).detach();
 }
 
-// Gene - Dec, 26, 2026: add opt-in record_keystrokes parameter to StartWinRecordingSession
+// Gene - Dec, 26, 2026: add optional webcam recording params to StartWinRecordingSession
 // bool StartWinRecordingSession(
 //     const std::wstring& target_path, const std::wstring& thumbnail_path, int x,
 //     int y, int width, int height, int fps, bool record_audio,
 //     const std::string& mic_device_id, bool record_system_audio,
-//     bool record_cursor, bool highlight_clicks, int countdown_seconds) {
+//     bool record_cursor, bool highlight_clicks, int countdown_seconds,
+//     bool record_keystrokes = false) {
 bool StartWinRecordingSession(
     const std::wstring& target_path, const std::wstring& thumbnail_path, int x,
     int y, int width, int height, int fps, bool record_audio,
     const std::string& mic_device_id, bool record_system_audio,
     bool record_cursor, bool highlight_clicks, int countdown_seconds,
-    bool record_keystrokes = false) {
+    bool record_keystrokes = false, bool record_webcam = false,
+    const std::string& webcam_device_id = "",
+    const std::wstring& webcam_target_path = L"",
+    bool webcam_mirrored = true) {
   if (g_recorder.active.load() || g_recorder.stopping.load()) return false;
 
   int even_w = (width % 2 == 0) ? width : (width - 1);
@@ -4223,6 +4249,27 @@ bool StartWinRecordingSession(
   g_recorder.active.store(true);
 
   LaunchRecordingHudWindow(clamped_countdown);
+
+  // Gene - Dec, 26, 2026: start companion webcam recorder when requested (non-fatal if camera fails)
+  if (g_recorder.webcam_recorder) {
+    g_recorder.webcam_recorder->Stop(true);
+    g_recorder.webcam_recorder.reset();
+  }
+  if (record_webcam && !webcam_target_path.empty()) {
+    auto cam = std::make_unique<WinWebcamRecorder>();
+    auto elapsed_provider = []() -> int64_t {
+      if (!g_recorder.active.load() || g_recorder.cancelled.load() ||
+          g_recorder.paused.load() ||
+          g_recorder.countdown_remaining.load() > 0) {
+        return -1;
+      }
+      return g_recorder.elapsed_ms.load();
+    };
+    if (cam->Start(webcam_target_path, webcam_device_id, webcam_mirrored, mon,
+                   std::move(elapsed_provider))) {
+      g_recorder.webcam_recorder = std::move(cam);
+    }
+  }
 
   g_recorder.worker = std::thread([clamped_countdown]() {
     ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -6577,6 +6624,40 @@ bool ParseStudioExportRecipe(const EncodableMap* args,
               return a.timestamp_ms < b.timestamp_ms;
             });
 
+  // Gene - Dec, 26, 2026: parse optional webcamPath and webcamConfig for studio compositing
+  std::string cam_utf8 = MapGetStr(args, "webcamPath", "webcam_path");
+  if (!cam_utf8.empty()) {
+    recipe.webcam_path = Utf8ToWide(cam_utf8);
+  }
+  if (const auto* wc_val =
+          MapFindEither(args, "webcamConfig", "webcam_config")) {
+    if (const auto* wc = std::get_if<EncodableMap>(wc_val)) {
+      recipe.webcam.enabled = MapGetBool(wc, "enabled", "enabled", true);
+      std::string raw_shape = MapGetStr(wc, "shape", "shape");
+      if (raw_shape == "roundedRect" || raw_shape == "square") {
+        recipe.webcam.shape = raw_shape;
+      } else {
+        recipe.webcam.shape = "circle";
+      }
+      std::string raw_corner = MapGetStr(wc, "corner", "corner");
+      if (raw_corner == "bottomRight" || raw_corner == "topLeft" ||
+          raw_corner == "topRight") {
+        recipe.webcam.corner = raw_corner;
+      } else {
+        recipe.webcam.corner = "bottomLeft";
+      }
+      double raw_size = MapGetDouble(wc, "sizeRatio", "size_ratio", 0.22);
+      recipe.webcam.size_ratio = std::clamp(raw_size, 0.12, 0.34);
+      recipe.webcam.mirrored = MapGetBool(wc, "mirrored", "mirrored", true);
+      recipe.webcam.show_border =
+          MapGetBool(wc, "showBorder", "show_border", true);
+      recipe.webcam.shrink_during_zoom =
+          MapGetBool(wc, "shrinkDuringZoom", "shrink_during_zoom", true);
+      double raw_margin = MapGetDouble(wc, "marginRatio", "margin_ratio", 0.04);
+      recipe.webcam.margin_ratio = std::clamp(raw_margin, 0.0, 0.12);
+    }
+  }
+
   recipe.is_dark = MapGetBool(args, "isDark", "is_dark", false);
   int fps_val = static_cast<int>(MapGetInt64(args, "fps", "gif_fps", 15));
   if (fps_val == 15) {
@@ -6769,6 +6850,40 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
             method == "microphoneAuthorized" ||
             method == "requestMicrophoneAccess") {
           result->Success(EncodableValue(true));
+          return;
+        }
+
+        // Gene - Dec, 26, 2026: wire Media Foundation camera listing and authorization handlers
+        if (method == "listVideoInputDevices") {
+          PlatformSafeResult shared_res(std::move(result));
+          std::thread([shared_res]() {
+            auto devices = ListVideoInputDevices();
+            PostToPlatformThread([shared_res, devices = std::move(devices)]() {
+              if (!shared_res) return;
+              EncodableList out;
+              out.reserve(devices.size());
+              for (const auto& dev : devices) {
+                EncodableMap item;
+                item[EncodableValue("id")] = EncodableValue(dev.id);
+                item[EncodableValue("name")] = EncodableValue(dev.name);
+                item[EncodableValue("isDefault")] =
+                    EncodableValue(dev.is_default);
+                out.push_back(EncodableValue(item));
+              }
+              shared_res->Success(EncodableValue(out));
+            });
+          }).detach();
+          return;
+        }
+
+        if (method == "cameraAuthorized" || method == "requestCameraAccess") {
+          PlatformSafeResult shared_res(std::move(result));
+          std::thread([shared_res]() {
+            bool ok = CheckCameraAuthorized();
+            PostToPlatformThread([shared_res, ok]() {
+              if (shared_res) shared_res->Success(EncodableValue(ok));
+            });
+          }).detach();
           return;
         }
 
@@ -7583,17 +7698,27 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           bool highlight_clicks = get_bool("highlightClicks", true);
           int countdown_seconds =
               static_cast<int>(get_double("countdownSeconds", 0.0));
-          // Gene - Dec, 26, 2026: parse opt-in recordKeystrokes flag (default false)
+          // Gene - Dec, 26, 2026: parse opt-in recordKeystrokes and webcam options
           bool record_keystrokes = get_bool("recordKeystrokes", false);
+          bool record_webcam = get_bool("recordWebcam", false);
+          std::string webcam_device_id = get_str("webcamDeviceId");
+          std::string webcam_target_path = get_str("webcamTargetPath");
+          bool webcam_mirrored = get_bool("webcamMirrored", true);
 
           // bool ok = StartWinRecordingSession(
           //     Utf8ToWide(target), Utf8ToWide(thumb), rx, ry, rw, rh, fps,
           //     record_audio, mic_id, record_sys_audio, record_cursor,
           //     highlight_clicks, countdown_seconds);
+          // bool ok = StartWinRecordingSession(
+          //     Utf8ToWide(target), Utf8ToWide(thumb), rx, ry, rw, rh, fps,
+          //     record_audio, mic_id, record_sys_audio, record_cursor,
+          //     highlight_clicks, countdown_seconds, record_keystrokes);
           bool ok = StartWinRecordingSession(
               Utf8ToWide(target), Utf8ToWide(thumb), rx, ry, rw, rh, fps,
               record_audio, mic_id, record_sys_audio, record_cursor,
-              highlight_clicks, countdown_seconds, record_keystrokes);
+              highlight_clicks, countdown_seconds, record_keystrokes,
+              record_webcam, webcam_device_id, Utf8ToWide(webcam_target_path),
+              webcam_mirrored);
           result->Success(EncodableValue(ok));
           return;
         }
@@ -8245,6 +8370,10 @@ void ShutdownCaptureHandler() {
     std::lock_guard<std::mutex> lock(g_recorder.join_mutex);
     if (g_recorder.worker.joinable()) {
       g_recorder.worker.join();
+    }
+    if (g_recorder.webcam_recorder) {
+      g_recorder.webcam_recorder->Stop(true);
+      g_recorder.webcam_recorder.reset();
     }
     CloseRecordingHudWindow();
   }

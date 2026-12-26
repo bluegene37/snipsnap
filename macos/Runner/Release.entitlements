@@ -16,5 +16,8 @@
 	<!-- Gene - Nov, 13, 2026: Enabled audio-input entitlement for microphone capture during screen recording. -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- Gene - Dec, 26, 2026: enable camera entitlement for optional webcam capture -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
 </dict>
 </plist>

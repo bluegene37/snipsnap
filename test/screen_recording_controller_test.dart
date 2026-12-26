@@ -37,6 +37,11 @@ class _FakeRecordingCaptureService extends CaptureService {
   bool lastHighlightClicks = false;
   int lastCountdownSeconds = 0;
   bool lastRecordKeystrokes = false;
+  // Gene - Dec, 26, 2026: track webcam args in fake recording service
+  bool lastRecordWebcam = false;
+  String? lastWebcamDeviceId;
+  String? lastWebcamTargetPath;
+  bool lastWebcamMirrored = true;
   bool? lastMuted;
   List<AudioInputDevice> fakeDevices = const [
     AudioInputDevice(id: 'mic_builtin', name: 'Built-in Mic', isDefault: true),
@@ -111,6 +116,35 @@ class _FakeRecordingCaptureService extends CaptureService {
   //   lastCountdownSeconds = countdownSeconds;
   //   return startResult;
   // }
+  // Gene - Dec, 26, 2026: match CaptureService.startScreenRecording webcam parameters
+  // @override
+  // Future<bool> startScreenRecording({
+  //   required String targetPath,
+  //   required String thumbnailPath,
+  //   required bool fullScreen,
+  //   Rect? region,
+  //   int fps = 60,
+  //   bool recordAudio = false,
+  //   String? microphoneDeviceId,
+  //   bool recordSystemAudio = true,
+  //   bool recordCursor = true,
+  //   bool highlightClicks = true,
+  //   int countdownSeconds = 0,
+  //   bool recordKeystrokes = false,
+  // }) async {
+  //   lastThumbnailPath = thumbnailPath;
+  //   lastFullScreen = fullScreen;
+  //   lastRegion = region;
+  //   lastFps = fps;
+  //   lastRecordAudio = recordAudio;
+  //   lastMicDeviceId = microphoneDeviceId;
+  //   lastRecordSystemAudio = recordSystemAudio;
+  //   lastRecordCursor = recordCursor;
+  //   lastHighlightClicks = highlightClicks;
+  //   lastCountdownSeconds = countdownSeconds;
+  //   lastRecordKeystrokes = recordKeystrokes;
+  //   return startResult;
+  // }
   @override
   Future<bool> startScreenRecording({
     required String targetPath,
@@ -125,6 +159,10 @@ class _FakeRecordingCaptureService extends CaptureService {
     bool highlightClicks = true,
     int countdownSeconds = 0,
     bool recordKeystrokes = false,
+    bool recordWebcam = false,
+    String? webcamDeviceId,
+    String? webcamTargetPath,
+    bool webcamMirrored = true,
   }) async {
     lastThumbnailPath = thumbnailPath;
     lastFullScreen = fullScreen;
@@ -137,6 +175,10 @@ class _FakeRecordingCaptureService extends CaptureService {
     lastHighlightClicks = highlightClicks;
     lastCountdownSeconds = countdownSeconds;
     lastRecordKeystrokes = recordKeystrokes;
+    lastRecordWebcam = recordWebcam;
+    lastWebcamDeviceId = webcamDeviceId;
+    lastWebcamTargetPath = webcamTargetPath;
+    lastWebcamMirrored = webcamMirrored;
     return startResult;
   }
 
