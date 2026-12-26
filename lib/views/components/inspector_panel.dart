@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../utils/snip_theme.dart';
 
-enum InspectorTab { style, backdrop }
+// Gene - Dec, 26, 2026: add layers tab to InspectorPanel
+// enum InspectorTab { style, backdrop }
+enum InspectorTab { style, backdrop, layers }
 
 class InspectorPanel extends StatelessWidget {
   final InspectorTab activeTab;
@@ -10,8 +12,20 @@ class InspectorPanel extends StatelessWidget {
   final bool isBackdropEnabled;
   final Widget styleChild;
   final Widget backdropChild;
+  final Widget? layersChild;
+  final int layerCount;
   final VoidCallback? onCloseDrawer;
 
+  // Old:
+  // const InspectorPanel({
+  //   super.key,
+  //   required this.activeTab,
+  //   required this.onTabChanged,
+  //   this.isBackdropEnabled = false,
+  //   required this.styleChild,
+  //   required this.backdropChild,
+  //   this.onCloseDrawer,
+  // });
   const InspectorPanel({
     super.key,
     required this.activeTab,
@@ -19,12 +33,16 @@ class InspectorPanel extends StatelessWidget {
     this.isBackdropEnabled = false,
     required this.styleChild,
     required this.backdropChild,
+    this.layersChild,
+    this.layerCount = 0,
     this.onCloseDrawer,
   });
 
   @override
   Widget build(BuildContext context) {
     final t = SnipTheme.of(context);
+    final hasLayersTab = layersChild != null;
+    final tabFontSize = hasLayersTab ? 10.5 : 12.0;
 
     return Container(
       width: 250,
@@ -36,7 +54,12 @@ class InspectorPanel extends StatelessWidget {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            padding: EdgeInsets.fromLTRB(
+              hasLayersTab ? 10 : 12,
+              10,
+              hasLayersTab ? 10 : 12,
+              10,
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -52,6 +75,7 @@ class InspectorPanel extends StatelessWidget {
                         Expanded(
                           child: _SegmentedTabButton(
                             label: 'Style',
+                            fontSize: tabFontSize,
                             isSelected: activeTab == InspectorTab.style,
                             showDot: false,
                             onTap: () => onTabChanged(InspectorTab.style),
@@ -61,18 +85,35 @@ class InspectorPanel extends StatelessWidget {
                         Expanded(
                           child: _SegmentedTabButton(
                             label: 'Backdrop',
+                            fontSize: tabFontSize,
+                            dotGap: hasLayersTab ? 3 : 5,
+                            dotSize: hasLayersTab ? 5 : 6,
                             isSelected: activeTab == InspectorTab.backdrop,
                             showDot: isBackdropEnabled,
                             dotKey: const ValueKey('inspector_backdrop_dot'),
                             onTap: () => onTabChanged(InspectorTab.backdrop),
                           ),
                         ),
+                        if (hasLayersTab) ...[
+                          const SizedBox(width: 2),
+                          Expanded(
+                            child: _SegmentedTabButton(
+                              label: layerCount > 0
+                                  ? 'Layers ($layerCount)'
+                                  : 'Layers',
+                              fontSize: tabFontSize,
+                              isSelected: activeTab == InspectorTab.layers,
+                              showDot: false,
+                              onTap: () => onTabChanged(InspectorTab.layers),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                 ),
                 if (onCloseDrawer != null) ...[
-                  const SizedBox(width: 6),
+                  SizedBox(width: hasLayersTab ? 4 : 6),
                   IconButton(
                     icon: Icon(
                       Icons.chevron_right_rounded,
@@ -92,8 +133,17 @@ class InspectorPanel extends StatelessWidget {
             ),
           ),
           Divider(color: t.border, height: 1),
+          // Gene - Dec, 26, 2026: route activeTab to style, backdrop, or layers body
+          // Old:
+          // Expanded(
+          //   child: activeTab == InspectorTab.style ? styleChild : backdropChild,
+          // ),
           Expanded(
-            child: activeTab == InspectorTab.style ? styleChild : backdropChild,
+            child: switch (activeTab) {
+              InspectorTab.style => styleChild,
+              InspectorTab.backdrop => backdropChild,
+              InspectorTab.layers => layersChild ?? styleChild,
+            },
           ),
         ],
       ),
@@ -103,6 +153,9 @@ class InspectorPanel extends StatelessWidget {
 
 class _SegmentedTabButton extends StatelessWidget {
   final String label;
+  final double fontSize;
+  final double dotGap;
+  final double dotSize;
   final bool isSelected;
   final bool showDot;
   final Key? dotKey;
@@ -110,6 +163,9 @@ class _SegmentedTabButton extends StatelessWidget {
 
   const _SegmentedTabButton({
     required this.label,
+    this.fontSize = 12,
+    this.dotGap = 5,
+    this.dotSize = 6,
     required this.isSelected,
     required this.showDot,
     this.dotKey,
@@ -128,6 +184,7 @@ class _SegmentedTabButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(t.radius - 2),
         child: Container(
           height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 2),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: isSelected ? t.activeFill : Colors.transparent,
@@ -144,17 +201,17 @@ class _SegmentedTabButton extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: fg,
-                    fontSize: 12,
+                    fontSize: fontSize,
                     fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                   ),
                 ),
               ),
               if (showDot) ...[
-                const SizedBox(width: 5),
+                SizedBox(width: dotGap),
                 Container(
                   key: dotKey,
-                  width: 6,
-                  height: 6,
+                  width: dotSize,
+                  height: dotSize,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: isSelected ? t.onActive : t.ink,

@@ -80,10 +80,11 @@ class HeaderBar extends StatelessWidget {
   final bool canClear;
   final VoidCallback? onToggleProperties;
   final bool isPropertiesOpen;
-  // Gene - Dec, 26, 2026: add backdrop toggle and unframed copy callbacks
+  // Gene - Dec, 26, 2026: add backdrop toggle, unframed copy, and auto-redact callbacks
   final bool isBackdropActive;
   final VoidCallback? onToggleBackdrop;
   final VoidCallback? onCopyRawToClipboard;
+  final VoidCallback? onAutoRedact;
   final bool isSidebarOpen;
   final bool hasCapture;
   final Map<AppShortcutAction, CustomShortcut>? shortcuts;
@@ -144,10 +145,11 @@ class HeaderBar extends StatelessWidget {
     required this.onToggleSidebar,
     this.onToggleProperties,
     this.isPropertiesOpen = true,
-    // Gene - Dec, 26, 2026: wire optional backdrop studio and raw copy options
+    // Gene - Dec, 26, 2026: wire optional backdrop studio, raw copy, and auto-redact options
     this.isBackdropActive = false,
     this.onToggleBackdrop,
     this.onCopyRawToClipboard,
+    this.onAutoRedact,
     required this.onOpenShortcutSettings,
     required this.onToggleThemeMode,
     required this.onOpenAboutDialog,
@@ -1109,8 +1111,20 @@ class HeaderBar extends StatelessWidget {
       //   'about' => onOpenAboutDialog(),
       //   _ => null,
       // },
+      // Gene - Dec, 26, 2026: add Auto-Redact option alongside Copy Raw in overflow menu
+      // Old:
+      // onSelected: (val) => switch (val) {
+      //   'copy_raw' => onCopyRawToClipboard?.call(),
+      //   'manual' => onOpenUserManual?.call(),
+      //   'shortcuts' => onOpenShortcutSettings(),
+      //   'auto_copy' => onToggleAutoCopy?.call(!autoCopyAfterCapture),
+      //   'theme' => onToggleThemeMode(),
+      //   'about' => onOpenAboutDialog(),
+      //   _ => null,
+      // },
       onSelected: (val) => switch (val) {
         'copy_raw' => onCopyRawToClipboard?.call(),
+        'auto_redact' => onAutoRedact?.call(),
         'manual' => onOpenUserManual?.call(),
         'shortcuts' => onOpenShortcutSettings(),
         'auto_copy' => onToggleAutoCopy?.call(!autoCopyAfterCapture),
@@ -1125,6 +1139,13 @@ class HeaderBar extends StatelessWidget {
             'copy_raw',
             Icons.filter_none_rounded,
             'Copy Raw (Unframed)',
+          ),
+        if (hasCapture && onAutoRedact != null)
+          _overflowItem(
+            t,
+            'auto_redact',
+            Icons.auto_fix_high_rounded,
+            'Auto-Redact Sensitive Text (OCR)',
           ),
         if (onOpenUserManual != null)
           _overflowItem(

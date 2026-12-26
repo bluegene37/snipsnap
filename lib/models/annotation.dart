@@ -25,6 +25,12 @@ class Annotation {
   /// every Retina capture.
   static const double maxBlurStrength = 2000.0;
 
+  // Gene - Dec, 26, 2026: bounds for magnifier zoom and spotlight dim opacity
+  static const double minMagnification = 1.5;
+  static const double maxMagnification = 4.0;
+  static const double minDimOpacity = 0.20;
+  static const double maxDimOpacity = 0.90;
+
   final String id;
   final CanvasTool tool;
 
@@ -80,6 +86,44 @@ class Annotation {
   /// painting.
   final Uint8List? patchBytes;
 
+  // Gene - Dec, 26, 2026: add magnifier zoom, spotlight dim, and layer flags
+  final double magnification;
+  final double dimOpacity;
+  final bool isHidden;
+  final bool isLocked;
+
+  // Gene - Dec, 26, 2026: clamp magnification and dimOpacity with finite guards
+  // Old:
+  // Annotation({
+  //   required this.id,
+  //   required this.tool,
+  //   required this.color,
+  //   this.backgroundColor,
+  //   this.fillColor,
+  //   this.strokeWidth = 4.0,
+  //   this.points = const [],
+  //   this.startPoint,
+  //   this.endPoint,
+  //   this.controlPoint,
+  //   this.text,
+  //   this.fontSize = 18.0,
+  //   this.stepNumber,
+  //   this.fill = false,
+  //   this.rect,
+  //   double opacity = 1.0,
+  //   this.rotation = 0.0,
+  //   this.borderRadius = 8.0,
+  //   this.shapeKind = ShapeKind.rectangle,
+  //   this.lineStyle = LineStyle.solid,
+  //   this.blurType = BlurType.gaussian,
+  //   double blurStrength = 14.0,
+  //   this.isDoubleArrow = false,
+  //   this.hasShadow = false,
+  //   this.patchBytes,
+  // }) : opacity = opacity.clamp(0.0, 1.0),
+  //      blurStrength = blurStrength.clamp(1.0, maxBlurStrength),
+  //      assert(strokeWidth > 0, 'strokeWidth must be > 0'),
+  //      assert(fontSize > 0, 'fontSize must be > 0');
   Annotation({
     required this.id,
     required this.tool,
@@ -106,11 +150,92 @@ class Annotation {
     this.isDoubleArrow = false,
     this.hasShadow = false,
     this.patchBytes,
+    double magnification = 2.0,
+    double dimOpacity = 0.60,
+    this.isHidden = false,
+    this.isLocked = false,
   }) : opacity = opacity.clamp(0.0, 1.0),
        blurStrength = blurStrength.clamp(1.0, maxBlurStrength),
+       magnification = (magnification.isFinite ? magnification : 2.0).clamp(
+         minMagnification,
+         maxMagnification,
+       ),
+       dimOpacity = (dimOpacity.isFinite ? dimOpacity : 0.60).clamp(
+         minDimOpacity,
+         maxDimOpacity,
+       ),
        assert(strokeWidth > 0, 'strokeWidth must be > 0'),
        assert(fontSize > 0, 'fontSize must be > 0');
 
+  // Gene - Dec, 26, 2026: support new fields in copyWith
+  // Old:
+  // Annotation copyWith({
+  //   String? id,
+  //   CanvasTool? tool,
+  //   Color? color,
+  //   Object? backgroundColor = _unset,
+  //   Object? fillColor = _unset,
+  //   double? strokeWidth,
+  //   List<Offset>? points,
+  //   Object? startPoint = _unset,
+  //   Object? endPoint = _unset,
+  //   Object? controlPoint = _unset,
+  //   String? text,
+  //   double? fontSize,
+  //   int? stepNumber,
+  //   bool? fill,
+  //   Object? rect = _unset,
+  //   double? opacity,
+  //   double? rotation,
+  //   double? borderRadius,
+  //   ShapeKind? shapeKind,
+  //   LineStyle? lineStyle,
+  //   BlurType? blurType,
+  //   double? blurStrength,
+  //   bool? isDoubleArrow,
+  //   bool? hasShadow,
+  //   Object? patchBytes = _unset,
+  // }) {
+  //   return Annotation(
+  //     id: id ?? this.id,
+  //     tool: tool ?? this.tool,
+  //     color: color ?? this.color,
+  //     backgroundColor: identical(backgroundColor, _unset)
+  //         ? this.backgroundColor
+  //         : backgroundColor as Color?,
+  //     fillColor: identical(fillColor, _unset)
+  //         ? this.fillColor
+  //         : fillColor as Color?,
+  //     strokeWidth: strokeWidth ?? this.strokeWidth,
+  //     points: points ?? this.points,
+  //     startPoint: identical(startPoint, _unset)
+  //         ? this.startPoint
+  //         : startPoint as Offset?,
+  //     endPoint: identical(endPoint, _unset)
+  //         ? this.endPoint
+  //         : endPoint as Offset?,
+  //     controlPoint: identical(controlPoint, _unset)
+  //         ? this.controlPoint
+  //         : controlPoint as Offset?,
+  //     text: text ?? this.text,
+  //     fontSize: fontSize ?? this.fontSize,
+  //     stepNumber: stepNumber ?? this.stepNumber,
+  //     fill: fill ?? this.fill,
+  //     rect: identical(rect, _unset) ? this.rect : rect as Rect?,
+  //     opacity: opacity ?? this.opacity,
+  //     rotation: rotation ?? this.rotation,
+  //     borderRadius: borderRadius ?? this.borderRadius,
+  //     shapeKind: shapeKind ?? this.shapeKind,
+  //     lineStyle: lineStyle ?? this.lineStyle,
+  //     blurType: blurType ?? this.blurType,
+  //     blurStrength: blurStrength ?? this.blurStrength,
+  //     isDoubleArrow: isDoubleArrow ?? this.isDoubleArrow,
+  //     hasShadow: hasShadow ?? this.hasShadow,
+  //     patchBytes: identical(patchBytes, _unset)
+  //         ? this.patchBytes
+  //         : patchBytes as Uint8List?,
+  //   );
+  // }
   Annotation copyWith({
     String? id,
     CanvasTool? tool,
@@ -137,6 +262,10 @@ class Annotation {
     bool? isDoubleArrow,
     bool? hasShadow,
     Object? patchBytes = _unset,
+    double? magnification,
+    double? dimOpacity,
+    bool? isHidden,
+    bool? isLocked,
   }) {
     return Annotation(
       id: id ?? this.id,
@@ -176,6 +305,10 @@ class Annotation {
       patchBytes: identical(patchBytes, _unset)
           ? this.patchBytes
           : patchBytes as Uint8List?,
+      magnification: magnification ?? this.magnification,
+      dimOpacity: dimOpacity ?? this.dimOpacity,
+      isHidden: isHidden ?? this.isHidden,
+      isLocked: isLocked ?? this.isLocked,
     );
   }
 
@@ -275,6 +408,74 @@ class Annotation {
 
   /// Extra properties that do not have dedicated database columns. Kept as a
   /// single JSON blob so new tool properties never silently stop persisting.
+  // Gene - Dec, 26, 2026: persist magnification, dimOpacity, isHidden, and isLocked in propsJson and guard against bad types
+  // Old:
+  // Map<String, dynamic> toPropsJson() {
+  //   return {
+  //     'borderRadius': borderRadius,
+  //     'shapeKind': shapeKind.name,
+  //     'lineStyle': lineStyle.name,
+  //     'blurType': blurType.name,
+  //     'blurStrength': blurStrength,
+  //     'isDoubleArrow': isDoubleArrow,
+  //     'hasShadow': hasShadow,
+  //     'rotation': rotation,
+  //     if (controlPoint != null)
+  //       'controlPoint': {'x': controlPoint!.dx, 'y': controlPoint!.dy},
+  //     if (backgroundColor != null)
+  //       'backgroundColor': backgroundColor!.toARGB32(),
+  //     if (fillColor != null) 'fillColor': fillColor!.toARGB32(),
+  //     if (rect != null)
+  //       'rect': {
+  //         'l': rect!.left,
+  //         't': rect!.top,
+  //         'r': rect!.right,
+  //         'b': rect!.bottom,
+  //       },
+  //   };
+  // }
+  //
+  // /// Rebuilds the extra properties written by [toPropsJson] onto this instance.
+  // Annotation withPropsJson(Map<String, dynamic> map) {
+  //   Rect? parsedRect;
+  //   final rectMap = map['rect'];
+  //   if (rectMap is Map) {
+  //     parsedRect = Rect.fromLTRB(
+  //       (rectMap['l'] as num).toDouble(),
+  //       (rectMap['t'] as num).toDouble(),
+  //       (rectMap['r'] as num).toDouble(),
+  //       (rectMap['b'] as num).toDouble(),
+  //     );
+  //   }
+  //
+  //   Offset? parsedControlPoint;
+  //   final cpMap = map['controlPoint'];
+  //   if (cpMap is Map) {
+  //     parsedControlPoint = Offset(
+  //       (cpMap['x'] as num).toDouble(),
+  //       (cpMap['y'] as num).toDouble(),
+  //     );
+  //   }
+  //
+  //   return copyWith(
+  //     borderRadius: (map['borderRadius'] as num?)?.toDouble(),
+  //     shapeKind: _enumByName(ShapeKind.values, map['shapeKind'] as String?),
+  //     lineStyle: _enumByName(LineStyle.values, map['lineStyle'] as String?),
+  //     blurType: _enumByName(BlurType.values, map['blurType'] as String?),
+  //     blurStrength: (map['blurStrength'] as num?)?.toDouble(),
+  //     isDoubleArrow: map['isDoubleArrow'] as bool?,
+  //     hasShadow: map['hasShadow'] as bool?,
+  //     rotation: (map['rotation'] as num?)?.toDouble(),
+  //     controlPoint: parsedControlPoint,
+  //     backgroundColor: map.containsKey('backgroundColor')
+  //         ? Color(map['backgroundColor'] as int)
+  //         : backgroundColor,
+  //     fillColor: map.containsKey('fillColor')
+  //         ? Color(map['fillColor'] as int)
+  //         : fillColor,
+  //     rect: map.containsKey('rect') ? parsedRect : rect,
+  //   );
+  // }
   Map<String, dynamic> toPropsJson() {
     return {
       'borderRadius': borderRadius,
@@ -285,6 +486,10 @@ class Annotation {
       'isDoubleArrow': isDoubleArrow,
       'hasShadow': hasShadow,
       'rotation': rotation,
+      'magnification': magnification,
+      'dimOpacity': dimOpacity,
+      'isHidden': isHidden,
+      'isLocked': isLocked,
       if (controlPoint != null)
         'controlPoint': {'x': controlPoint!.dx, 'y': controlPoint!.dy},
       if (backgroundColor != null)
@@ -300,45 +505,71 @@ class Annotation {
     };
   }
 
+  static double? _finiteDouble(Object? v) =>
+      (v is num && v.toDouble().isFinite) ? v.toDouble() : null;
+
+  static int? _intOrNull(Object? v) => v is int ? v : null;
+
   /// Rebuilds the extra properties written by [toPropsJson] onto this instance.
   Annotation withPropsJson(Map<String, dynamic> map) {
-    Rect? parsedRect;
+    Rect? parsedRect = rect;
     final rectMap = map['rect'];
     if (rectMap is Map) {
-      parsedRect = Rect.fromLTRB(
-        (rectMap['l'] as num).toDouble(),
-        (rectMap['t'] as num).toDouble(),
-        (rectMap['r'] as num).toDouble(),
-        (rectMap['b'] as num).toDouble(),
-      );
+      final l = _finiteDouble(rectMap['l']);
+      final t = _finiteDouble(rectMap['t']);
+      final r = _finiteDouble(rectMap['r']);
+      final b = _finiteDouble(rectMap['b']);
+      if (l != null && t != null && r != null && b != null) {
+        parsedRect = Rect.fromLTRB(l, t, r, b);
+      }
     }
 
-    Offset? parsedControlPoint;
+    Offset? parsedControlPoint = controlPoint;
     final cpMap = map['controlPoint'];
     if (cpMap is Map) {
-      parsedControlPoint = Offset(
-        (cpMap['x'] as num).toDouble(),
-        (cpMap['y'] as num).toDouble(),
-      );
+      final x = _finiteDouble(cpMap['x']);
+      final y = _finiteDouble(cpMap['y']);
+      if (x != null && y != null) {
+        parsedControlPoint = Offset(x, y);
+      }
     }
 
+    final parsedBorderRadius = _finiteDouble(map['borderRadius']);
+    final safeBorderRadius =
+        (parsedBorderRadius != null && parsedBorderRadius >= 0)
+        ? parsedBorderRadius
+        : null;
+    final bgInt = _intOrNull(map['backgroundColor']);
+    final fillInt = _intOrNull(map['fillColor']);
+
     return copyWith(
-      borderRadius: (map['borderRadius'] as num?)?.toDouble(),
-      shapeKind: _enumByName(ShapeKind.values, map['shapeKind'] as String?),
-      lineStyle: _enumByName(LineStyle.values, map['lineStyle'] as String?),
-      blurType: _enumByName(BlurType.values, map['blurType'] as String?),
-      blurStrength: (map['blurStrength'] as num?)?.toDouble(),
-      isDoubleArrow: map['isDoubleArrow'] as bool?,
-      hasShadow: map['hasShadow'] as bool?,
-      rotation: (map['rotation'] as num?)?.toDouble(),
+      borderRadius: safeBorderRadius,
+      shapeKind: _enumByName(
+        ShapeKind.values,
+        map['shapeKind'] is String ? map['shapeKind'] as String : null,
+      ),
+      lineStyle: _enumByName(
+        LineStyle.values,
+        map['lineStyle'] is String ? map['lineStyle'] as String : null,
+      ),
+      blurType: _enumByName(
+        BlurType.values,
+        map['blurType'] is String ? map['blurType'] as String : null,
+      ),
+      blurStrength: _finiteDouble(map['blurStrength']),
+      isDoubleArrow: map['isDoubleArrow'] is bool
+          ? map['isDoubleArrow'] as bool
+          : null,
+      hasShadow: map['hasShadow'] is bool ? map['hasShadow'] as bool : null,
+      rotation: _finiteDouble(map['rotation']),
+      magnification: _finiteDouble(map['magnification']),
+      dimOpacity: _finiteDouble(map['dimOpacity']),
+      isHidden: map['isHidden'] is bool ? map['isHidden'] as bool : null,
+      isLocked: map['isLocked'] is bool ? map['isLocked'] as bool : null,
       controlPoint: parsedControlPoint,
-      backgroundColor: map.containsKey('backgroundColor')
-          ? Color(map['backgroundColor'] as int)
-          : backgroundColor,
-      fillColor: map.containsKey('fillColor')
-          ? Color(map['fillColor'] as int)
-          : fillColor,
-      rect: map.containsKey('rect') ? parsedRect : rect,
+      backgroundColor: bgInt != null ? Color(bgInt) : backgroundColor,
+      fillColor: fillInt != null ? Color(fillInt) : fillColor,
+      rect: parsedRect,
     );
   }
 
@@ -350,6 +581,69 @@ class Annotation {
     return null;
   }
 
+  // Gene - Dec, 26, 2026: include magnification, dimOpacity, isHidden, and isLocked in equality and hashCode
+  // Old:
+  // @override
+  // bool operator ==(Object other) {
+  //   if (identical(this, other)) return true;
+  //   return other is Annotation &&
+  //       other.id == id &&
+  //       other.tool == tool &&
+  //       other.color == color &&
+  //       other.backgroundColor == backgroundColor &&
+  //       other.fillColor == fillColor &&
+  //       other.strokeWidth == strokeWidth &&
+  //       listEquals(other.points, points) &&
+  //       other.startPoint == startPoint &&
+  //       other.endPoint == endPoint &&
+  //       other.controlPoint == controlPoint &&
+  //       other.text == text &&
+  //       other.fontSize == fontSize &&
+  //       other.stepNumber == stepNumber &&
+  //       other.fill == fill &&
+  //       other.rect == rect &&
+  //       other.opacity == opacity &&
+  //       other.rotation == rotation &&
+  //       other.borderRadius == borderRadius &&
+  //       other.shapeKind == shapeKind &&
+  //       other.lineStyle == lineStyle &&
+  //       other.blurType == blurType &&
+  //       other.blurStrength == blurStrength &&
+  //       other.isDoubleArrow == isDoubleArrow &&
+  //       other.hasShadow == hasShadow &&
+  //       identical(other.patchBytes, patchBytes);
+  // }
+  //
+  // @override
+  // int get hashCode => Object.hash(
+  //   id,
+  //   tool,
+  //   color,
+  //   backgroundColor,
+  //   fillColor,
+  //   strokeWidth,
+  //   Object.hashAll(points),
+  //   startPoint,
+  //   endPoint,
+  //   controlPoint,
+  //   text,
+  //   fontSize,
+  //   stepNumber,
+  //   fill,
+  //   rect,
+  //   opacity,
+  //   rotation,
+  //   Object.hash(
+  //     borderRadius,
+  //     shapeKind,
+  //     lineStyle,
+  //     blurType,
+  //     blurStrength,
+  //     isDoubleArrow,
+  //     hasShadow,
+  //     patchBytes == null ? null : identityHashCode(patchBytes),
+  //   ),
+  // );
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
@@ -378,6 +672,10 @@ class Annotation {
         other.blurStrength == blurStrength &&
         other.isDoubleArrow == isDoubleArrow &&
         other.hasShadow == hasShadow &&
+        other.magnification == magnification &&
+        other.dimOpacity == dimOpacity &&
+        other.isHidden == isHidden &&
+        other.isLocked == isLocked &&
         // Identity, not content: these are whole PNGs and equality is called
         // on every rebuild to decide whether a repaint is needed. Patch bytes
         // are never mutated in place — a new cut makes a new list — so the
@@ -412,6 +710,10 @@ class Annotation {
       blurStrength,
       isDoubleArrow,
       hasShadow,
+      magnification,
+      dimOpacity,
+      isHidden,
+      isLocked,
       // identityHashCode to match `==`, which compares patch bytes by
       // reference rather than hashing a whole PNG on every rebuild.
       patchBytes == null ? null : identityHashCode(patchBytes),

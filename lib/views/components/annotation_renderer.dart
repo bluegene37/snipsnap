@@ -103,10 +103,24 @@ class AnnotationRenderer {
       tool == CanvasTool.line ||
       tool == CanvasTool.ruler;
 
+  // Gene - Dec, 26, 2026: skip rotation for magnifier so sampling stays axis-aligned, and expose magnifierTargetPosition
+  // Old:
+  // static bool supportsRotation(CanvasTool tool) =>
+  //     !isLinearEndpointTool(tool) &&
+  //     tool != CanvasTool.stepMarker &&
+  //     tool != CanvasTool.blur;
   static bool supportsRotation(CanvasTool tool) =>
       !isLinearEndpointTool(tool) &&
       tool != CanvasTool.stepMarker &&
-      tool != CanvasTool.blur;
+      tool != CanvasTool.blur &&
+      tool != CanvasTool.magnifier;
+
+  static Offset magnifierTargetPosition(Annotation ann) {
+    final start = ann.startPoint;
+    final end = ann.endPoint;
+    if (start == null || end == null) return Offset.zero;
+    return ann.controlPoint ?? Rect.fromPoints(start, end).center;
+  }
 
   /// Actual midpoint on the quadratic Bezier curve (the visible curve apex).
   static Offset arrowCurveApex(Annotation ann) {
@@ -340,6 +354,12 @@ class AnnotationRenderer {
           laidOut.size.height + padY * 2,
         );
 
+      // Gene - Dec, 26, 2026: return raw span bounds for spotlight and magnifier
+      case CanvasTool.spotlight:
+      case CanvasTool.magnifier:
+        if (ann.startPoint == null || ann.endPoint == null) return Rect.zero;
+        return Rect.fromPoints(ann.startPoint!, ann.endPoint!);
+
       default:
         if (ann.startPoint != null && ann.endPoint != null) {
           // Gene - Nov, 23, 2026: Commented out unreachable duplicate arrow branch (handled in case CanvasTool.arrow above).
@@ -475,6 +495,8 @@ class AnnotationRenderer {
     Offset canvasPoint, {
     double viewScale = 1.0,
   }) {
+    // Gene - Dec, 26, 2026: hidden annotations cannot be hit
+    if (ann.isHidden) return false;
     final rect = boundingRect(ann);
     if (rect == Rect.zero) return false;
     final pad = hitPadding / _safeScale(viewScale);
@@ -486,11 +508,35 @@ class AnnotationRenderer {
     Offset canvasPoint, {
     double viewScale = 1.0,
   }) {
+    // Gene - Dec, 26, 2026: hidden annotations cannot be hit
+    if (ann.isHidden) return false;
     final point = toLocalSpace(ann, canvasPoint);
     final s = _safeScale(viewScale);
     final pad = hitPadding / s;
 
     switch (ann.tool) {
+      case CanvasTool.spotlight:
+        if (ann.startPoint == null || ann.endPoint == null) return false;
+        final rect = Rect.fromPoints(ann.startPoint!, ann.endPoint!);
+        final cutout = _regionPathForShape(ann, rect);
+        return cutout.contains(point) ||
+            _isNearPath(cutout, point, tolerance: ann.strokeWidth / 2 + pad);
+
+      case CanvasTool.magnifier:
+        if (ann.startPoint == null || ann.endPoint == null) return false;
+        final rect = Rect.fromPoints(ann.startPoint!, ann.endPoint!);
+        final lens = _regionPathForShape(ann, rect);
+        if (lens.contains(point) ||
+            _isNearPath(lens, point, tolerance: ann.strokeWidth / 2 + pad)) {
+          return true;
+        }
+        final cp = ann.controlPoint;
+        if (cp != null && (cp - rect.center).distance > 4.0) {
+          if ((canvasPoint - cp).distance <= handleHitRadius / s) {
+            return true;
+          }
+        }
+        return false;
       case CanvasTool.shape:
         if (ann.startPoint == null || ann.endPoint == null) return false;
         // A filled shape is grabbable anywhere its outline encloses; a hollow
@@ -586,6 +632,16 @@ class AnnotationRenderer {
 
     final pad = hitPadding / _safeScale(viewScale);
     final tolerance = ann.strokeWidth / 2 + pad;
+    return _isNearPath(path, point, tolerance: tolerance);
+  }
+
+  // Gene - Dec, 26, 2026: shared path-outline hit-test helper for shapes, spotlights, and magnifiers
+  static bool _isNearPath(
+    Path path,
+    Offset point, {
+    required double tolerance,
+  }) {
+    if (path.getBounds().isEmpty) return false;
     // Cheap rejection before the (more expensive) per-segment walk.
     if (!path.getBounds().inflate(tolerance).contains(point)) return false;
 
@@ -805,6 +861,73 @@ class AnnotationRenderer {
   /// is not, so the caller decodes ahead: the editor keeps a cache alongside
   /// its annotation list, and the export path decodes before it starts
   /// recording. A patch with no entry is skipped rather than drawn empty.
+  // Gene - Dec, 26, 2026: skip hidden annotations, draw unified spotlight scrim once, and support spotlight/magnifier tools
+  // Old:
+  // static void paintAll(
+  //   Canvas canvas,
+  //   List<Annotation> annotations, {
+  //   ui.Image? baseImage,
+  //   Rect? imageRect,
+  //   double pixelScale = 1.0,
+  //   Map<String, ui.Image>? patchImages,
+  // }) {
+  //   for (final ann in annotations) {
+  //     paint(
+  //       canvas,
+  //       ann,
+  //       baseImage: baseImage,
+  //       imageRect: imageRect,
+  //       pixelScale: pixelScale,
+  //       patchImages: patchImages,
+  //     );
+  //   }
+  // }
+  //
+  // static void paint(
+  //   Canvas canvas,
+  //   Annotation ann, {
+  //   ui.Image? baseImage,
+  //   Rect? imageRect,
+  //   double pixelScale = 1.0,
+  //   Map<String, ui.Image>? patchImages,
+  // }) {
+  //   final bounds = boundingRect(ann);
+  //   final rotated = ann.rotation != 0.0 && bounds != Rect.zero;
+  //
+  //   if (rotated) {
+  //     canvas.save();
+  //     final center = bounds.center;
+  //     canvas.translate(center.dx, center.dy);
+  //     canvas.rotate(ann.rotation);
+  //     canvas.translate(-center.dx, -center.dy);
+  //   }
+  //
+  //   switch (ann.tool) {
+  //     case CanvasTool.pen:
+  //       _drawFreehand(canvas, ann, isHighlighter: false);
+  //     case CanvasTool.highlight:
+  //       _drawFreehand(canvas, ann, isHighlighter: true);
+  //     case CanvasTool.arrow:
+  //       _drawArrow(canvas, ann);
+  //     case CanvasTool.line:
+  //       _drawLine(canvas, ann);
+  //     case CanvasTool.shape:
+  //       _drawShape(canvas, ann);
+  //     case CanvasTool.ruler:
+  //       _drawRuler(canvas, ann, pixelScale);
+  //     case CanvasTool.blur:
+  //       _drawBlur(canvas, ann, baseImage: baseImage, imageRect: imageRect);
+  //     case CanvasTool.stepMarker:
+  //       _drawStepMarker(canvas, ann);
+  //     case CanvasTool.text:
+  //       _drawText(canvas, ann);
+  //     case CanvasTool.imagePatch:
+  //       _drawImagePatch(canvas, ann, patchImages?[ann.id]);
+  //     default:
+  //   }
+  //
+  //   if (rotated) canvas.restore();
+  // }
   static void paintAll(
     Canvas canvas,
     List<Annotation> annotations, {
@@ -813,7 +936,40 @@ class AnnotationRenderer {
     double pixelScale = 1.0,
     Map<String, ui.Image>? patchImages,
   }) {
-    for (final ann in annotations) {
+    final visible = annotations.where((a) => !a.isHidden).toList();
+    final spotlights = visible
+        .where((a) => a.tool == CanvasTool.spotlight)
+        .toList();
+
+    if (spotlights.isNotEmpty && imageRect != null && !imageRect.isEmpty) {
+      final maxDim = spotlights.fold<double>(
+        0.0,
+        (m, a) => math.max(m, a.dimOpacity),
+      );
+      Path? unionCutout;
+      for (final s in spotlights) {
+        final cutout = _spotlightCutoutPath(s);
+        if (cutout.getBounds().isEmpty) continue;
+        unionCutout = unionCutout == null
+            ? cutout
+            : Path.combine(PathOperation.union, unionCutout, cutout);
+      }
+      final scrimPath = Path()
+        ..fillType = PathFillType.evenOdd
+        ..addRect(imageRect);
+      if (unionCutout != null) {
+        scrimPath.addPath(unionCutout, Offset.zero);
+      }
+      canvas.drawPath(
+        scrimPath,
+        Paint()
+          ..color = Colors.black.withValues(alpha: maxDim)
+          ..style = PaintingStyle.fill
+          ..isAntiAlias = true,
+      );
+    }
+
+    for (final ann in visible) {
       paint(
         canvas,
         ann,
@@ -821,6 +977,7 @@ class AnnotationRenderer {
         imageRect: imageRect,
         pixelScale: pixelScale,
         patchImages: patchImages,
+        paintStandaloneSpotlightScrim: false,
       );
     }
   }
@@ -832,7 +989,30 @@ class AnnotationRenderer {
     Rect? imageRect,
     double pixelScale = 1.0,
     Map<String, ui.Image>? patchImages,
+    bool paintStandaloneSpotlightScrim = false,
   }) {
+    if (ann.isHidden) return;
+
+    if (ann.tool == CanvasTool.spotlight &&
+        paintStandaloneSpotlightScrim &&
+        imageRect != null &&
+        !imageRect.isEmpty) {
+      final scrimPath = Path()
+        ..fillType = PathFillType.evenOdd
+        ..addRect(imageRect);
+      final cutout = _spotlightCutoutPath(ann);
+      if (!cutout.getBounds().isEmpty) {
+        scrimPath.addPath(cutout, Offset.zero);
+      }
+      canvas.drawPath(
+        scrimPath,
+        Paint()
+          ..color = Colors.black.withValues(alpha: ann.dimOpacity)
+          ..style = PaintingStyle.fill
+          ..isAntiAlias = true,
+      );
+    }
+
     final bounds = boundingRect(ann);
     final rotated = ann.rotation != 0.0 && bounds != Rect.zero;
 
@@ -859,6 +1039,10 @@ class AnnotationRenderer {
         _drawRuler(canvas, ann, pixelScale);
       case CanvasTool.blur:
         _drawBlur(canvas, ann, baseImage: baseImage, imageRect: imageRect);
+      case CanvasTool.spotlight:
+        _drawSpotlightOutline(canvas, ann);
+      case CanvasTool.magnifier:
+        _drawMagnifier(canvas, ann, baseImage: baseImage, imageRect: imageRect);
       case CanvasTool.stepMarker:
         _drawStepMarker(canvas, ann);
       case CanvasTool.text:
@@ -869,6 +1053,197 @@ class AnnotationRenderer {
     }
 
     if (rotated) canvas.restore();
+  }
+
+  // Gene - Dec, 26, 2026: spotlight cutout paths and magnifier loupe + offset callout rendering
+  static Path _regionPathForShape(Annotation ann, Rect rect) {
+    if (ann.shapeKind == ShapeKind.ellipse) {
+      return Path()..addOval(rect);
+    }
+    final maxRadius = math.min(rect.width, rect.height) / 2.0;
+    final radius = ann.borderRadius
+        .clamp(0.0, math.max<double>(0.0, maxRadius))
+        .toDouble();
+    return Path()
+      ..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
+  }
+
+  static Path _spotlightCutoutPath(Annotation ann) {
+    final start = ann.startPoint;
+    final end = ann.endPoint;
+    if (start == null || end == null) return Path();
+    final rect = Rect.fromPoints(start, end);
+    if (rect.width <= 0 || rect.height <= 0) return Path();
+    final path = _regionPathForShape(ann, rect);
+    if (ann.rotation == 0.0) return path;
+    final center = rect.center;
+    final matrix = Matrix4.identity()
+      ..translateByDouble(center.dx, center.dy, 0.0, 1.0)
+      ..rotateZ(ann.rotation)
+      ..translateByDouble(-center.dx, -center.dy, 0.0, 1.0);
+    return path.transform(matrix.storage);
+  }
+
+  static void _drawSpotlightOutline(Canvas canvas, Annotation ann) {
+    if (ann.startPoint == null || ann.endPoint == null) return;
+    final rect = Rect.fromPoints(ann.startPoint!, ann.endPoint!);
+    if (rect.width < 1 || rect.height < 1) return;
+    if (ann.strokeWidth <= 0 || ann.opacity <= 0) return;
+
+    final cutout = _regionPathForShape(ann, rect);
+    canvas.drawPath(
+      cutout,
+      Paint()
+        ..color = _applyOpacity(ann.color, ann.opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = ann.strokeWidth
+        ..isAntiAlias = true,
+    );
+  }
+
+  static double _edgeDistanceAlong(ShapeKind kind, Rect rect, Offset dir) {
+    final rx = rect.width / 2.0;
+    final ry = rect.height / 2.0;
+    if (rx <= 0 || ry <= 0) return 0.0;
+    if (kind == ShapeKind.ellipse) {
+      final denom = math.sqrt(
+        (dir.dx * dir.dx) / (rx * rx) + (dir.dy * dir.dy) / (ry * ry),
+      );
+      return denom > 0 ? 1.0 / denom : 0.0;
+    }
+    final tx = dir.dx.abs() > 1e-6 ? rx / dir.dx.abs() : double.infinity;
+    final ty = dir.dy.abs() > 1e-6 ? ry / dir.dy.abs() : double.infinity;
+    return math.min(tx, ty);
+  }
+
+  static void _drawMagnifier(
+    Canvas canvas,
+    Annotation ann, {
+    ui.Image? baseImage,
+    Rect? imageRect,
+  }) {
+    if (ann.startPoint == null || ann.endPoint == null) return;
+    final rect = Rect.fromPoints(ann.startPoint!, ann.endPoint!);
+    if (rect.width < 1 || rect.height < 1) return;
+
+    final lensPath = _regionPathForShape(ann, rect);
+    final target = ann.controlPoint ?? rect.center;
+    final isOffset =
+        ann.controlPoint != null &&
+        (ann.controlPoint! - rect.center).distance > 4.0;
+
+    if (isOffset) {
+      final srcWIndicator = math.max(10.0, rect.width / ann.magnification);
+      final srcHIndicator = math.max(10.0, rect.height / ann.magnification);
+      final srcIndicatorRect = Rect.fromCenter(
+        center: target,
+        width: srcWIndicator,
+        height: srcHIndicator,
+      );
+      final srcIndicatorPath = _regionPathForShape(ann, srcIndicatorRect);
+      final rimColor = _applyOpacity(ann.color, ann.opacity);
+
+      canvas.drawPath(
+        srcIndicatorPath,
+        Paint()
+          ..color = rimColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(1.2, ann.strokeWidth * 0.55)
+          ..isAntiAlias = true,
+      );
+
+      final delta = rect.center - target;
+      final dist = delta.distance;
+      if (dist > 0) {
+        final dir = delta / dist;
+        final srcEdge = _edgeDistanceAlong(
+          ann.shapeKind,
+          srcIndicatorRect,
+          dir,
+        );
+        final lensEdge = _edgeDistanceAlong(ann.shapeKind, rect, -dir);
+        if (srcEdge + lensEdge < dist) {
+          canvas.drawLine(
+            target + dir * srcEdge,
+            rect.center - dir * lensEdge,
+            Paint()
+              ..color = rimColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = math.max(1.5, ann.strokeWidth * 0.7)
+              ..strokeCap = StrokeCap.round
+              ..isAntiAlias = true,
+          );
+        }
+      }
+    }
+
+    if (ann.hasShadow) {
+      canvas.drawPath(
+        lensPath.shift(const Offset(0, 4)),
+        Paint()
+          ..color = const Color(
+            0x55000000,
+          ).withValues(alpha: (0x55 / 255.0) * ann.opacity)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10.0),
+      );
+    }
+
+    canvas.save();
+    canvas.clipPath(lensPath);
+    if (baseImage != null && imageRect != null && !imageRect.isEmpty) {
+      final imgW = baseImage.width.toDouble();
+      final imgH = baseImage.height.toDouble();
+      final scaleX = imgW / imageRect.width;
+      final scaleY = imgH / imageRect.height;
+      final srcW = ((rect.width * scaleX) / ann.magnification).clamp(1.0, imgW);
+      final srcH = ((rect.height * scaleY) / ann.magnification).clamp(
+        1.0,
+        imgH,
+      );
+      final srcCx = (target.dx - imageRect.left) * scaleX;
+      final srcCy = (target.dy - imageRect.top) * scaleY;
+      final clampedLeft = (srcCx - srcW / 2.0)
+          .clamp(0.0, math.max<double>(0.0, imgW - srcW))
+          .toDouble();
+      final clampedTop = (srcCy - srcH / 2.0)
+          .clamp(0.0, math.max<double>(0.0, imgH - srcH))
+          .toDouble();
+      final srcRect = Rect.fromLTWH(clampedLeft, clampedTop, srcW, srcH);
+
+      canvas.drawRect(rect, Paint()..color = const Color(0xFF18181B));
+      canvas.drawImageRect(
+        baseImage,
+        srcRect,
+        rect,
+        Paint()
+          ..filterQuality = FilterQuality.high
+          ..isAntiAlias = true,
+      );
+    } else {
+      canvas.drawRect(rect, Paint()..color = const Color(0x3318181B));
+    }
+    canvas.restore();
+
+    if (ann.strokeWidth > 0 && ann.opacity > 0) {
+      canvas.drawPath(
+        lensPath,
+        Paint()
+          ..color = _applyOpacity(ann.color, ann.opacity)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ann.strokeWidth
+          ..isAntiAlias = true,
+      );
+    }
+    canvas.drawPath(
+      lensPath,
+      Paint()
+        ..color = const Color(
+          0x44000000,
+        ).withValues(alpha: (0x44 / 255.0) * ann.opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..isAntiAlias = true,
+    );
   }
 
   /// Draws a cut-out region into the rect it has been moved to.
@@ -2082,7 +2457,12 @@ class AnnotationRenderer {
     final pScale = _safeScale(pixelScale);
     final String label;
     switch (ann.tool) {
-      case CanvasTool.shape || CanvasTool.blur:
+      // Gene - Dec, 26, 2026: show W x H HUD for spotlight and magnifier
+      // Old: case CanvasTool.shape || CanvasTool.blur:
+      case CanvasTool.shape ||
+          CanvasTool.blur ||
+          CanvasTool.spotlight ||
+          CanvasTool.magnifier:
         final r = boundingRect(ann);
         if (r.width * pScale < 2 && r.height * pScale < 2) return;
         label =

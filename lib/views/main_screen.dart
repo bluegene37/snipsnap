@@ -42,6 +42,7 @@ import '../services/update/update_controller.dart';
 // Gene - Nov, 08, 2026: Added ScreenRecordingController, ImageHeaderParser, and VideoCapturePlayerView imports.
 import '../services/screen_recording_controller.dart';
 // Gene - Nov, 27, 2026: Import CanvasImageInsert helper for pasting/inserting images onto the active canvas.
+import '../utils/annotation_alignment.dart';
 import '../utils/canvas_image_insert.dart';
 import '../utils/canvas_projection.dart';
 // Gene - Nov, 25, 2026: Imported date grouping utility and CaptureHistoryDialog for 7-day tray loading and date-grouped archive browser.
@@ -57,11 +58,13 @@ import 'components/backdrop_panel.dart';
 import 'components/canvas_busy_overlay.dart';
 import 'components/header_bar.dart';
 import 'components/inspector_panel.dart';
+import 'components/layers_panel.dart';
 import 'components/ocr_result_panel.dart';
 import 'components/style_picker.dart';
 import 'components/tool_sidebar.dart';
 import 'components/update_gate.dart';
 import 'dialogs/about_dialog.dart';
+import 'dialogs/auto_redact_dialog.dart';
 import 'dialogs/capture_history_dialog.dart';
 import 'dialogs/save_as_dialog.dart';
 import 'dialogs/shortcut_settings_dialog.dart';
@@ -290,8 +293,14 @@ class CanvasSnapshot {
   CanvasSnapshot({this.imageBytes, required this.annotations});
 }
 
+typedef _OcrResultCb = void Function(OcrResult);
+
 class MainScreen extends StatefulWidget {
-  const MainScreen({super.key});
+  // Gene - Dec, 26, 2026: allow injecting OcrService for auto-redact testing
+  final OcrService? ocrService;
+
+  // Old: const MainScreen({super.key});
+  const MainScreen({super.key, this.ocrService});
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -336,7 +345,9 @@ class _MainScreenState extends State<MainScreen> {
   int _historyRevision = 0;
 
   // Text extraction (OCR)
-  final OcrService _ocrService = OcrService();
+  // Gene - Dec, 26, 2026: use injected OcrService when provided
+  // final OcrService _ocrService = OcrService();
+  late final OcrService _ocrService = widget.ocrService ?? OcrService();
 
   /// Null while the result panel is closed. `OcrResult.empty` with no
   /// [_ocrUnavailableReason] is the genuine "ran, found nothing" state.
@@ -435,6 +446,13 @@ class _MainScreenState extends State<MainScreen> {
       _defaultCaptureFraming?.enabled == true;
 
   String? _selectedAnnotationId;
+  // Gene - Dec, 26, 2026: track multi-select IDs alongside primary selection
+  Set<String> _selectedAnnotationIds = <String>{};
+
+  Set<String> get _effectiveSelectedIds => {
+    ..._selectedAnnotationIds,
+    ?_selectedAnnotationId,
+  };
 
   Annotation? get _selectedAnnotation {
     if (_selectedAnnotationId == null) return null;
@@ -454,12 +472,7 @@ class _MainScreenState extends State<MainScreen> {
     return _toolPropertiesMap[targetTool] ?? ToolProperties(activeColor: t.ink);
   }
 
-  /// Applies a property change to the active tool's defaults and, when an item
-  /// is selected, to that item as well.
-  ///
-  /// [syncOnly] is used when the change originates from selecting an existing
-  /// annotation — the tool defaults absorb its style but the annotation itself
-  /// must not be rewritten (and no undo entry is recorded).
+  // Gene - Dec, 26, 2026: extend _updateActiveToolProperty for spotlight/magnifier and multi-select batch edits
   void _updateActiveToolProperty({
     Color? activeColor,
     double? strokeWidth,
@@ -477,15 +490,37 @@ class _MainScreenState extends State<MainScreen> {
     bool? isDoubleArrow,
     double? fillTolerance,
     bool? isGlobalFill,
+    double? magnification,
+    double? dimOpacity,
     bool syncOnly = false,
   }) {
     final selectedAnn = _selectedAnnotation;
     final targetTool = selectedAnn?.tool ?? _activeTool;
+    final effectiveIds = _effectiveSelectedIds;
+    final isMultiSelect = effectiveIds.length >= 2;
 
-    if (!syncOnly && selectedAnn != null) {
-      _pushPropertyUndoState(selectedAnn.id);
+    if (!syncOnly) {
+      if (isMultiSelect) {
+        final hasUnlocked = _annotations.any(
+          (a) => effectiveIds.contains(a.id) && !a.isLocked,
+        );
+        // Gene - Dec, 26, 2026: skip undo snapshot on multi-select edits that don't change any annotation
+        final editsMultiProp =
+            activeColor != null ||
+            opacity != null ||
+            strokeWidth != null ||
+            hasShadow != null;
+        // Old: if (hasUnlocked) {
+        if (editsMultiProp && hasUnlocked) {
+          final sorted = effectiveIds.toList()..sort();
+          _pushPropertyUndoState(sorted.join(','));
+        }
+      } else if (selectedAnn != null && !selectedAnn.isLocked) {
+        _pushPropertyUndoState(selectedAnn.id);
+      }
     }
 
+    var changed = false;
     setState(() {
       final t = _theme;
       final currentProps =
@@ -508,50 +543,150 @@ class _MainScreenState extends State<MainScreen> {
         isDoubleArrow: isDoubleArrow,
         fillTolerance: fillTolerance,
         isGlobalFill: isGlobalFill,
+        magnification: magnification,
+        dimOpacity: dimOpacity,
       );
 
-      if (syncOnly || _selectedAnnotationId == null) return;
+      if (syncOnly || effectiveIds.isEmpty) return;
 
-      final idx = _annotations.indexWhere((a) => a.id == _selectedAnnotationId);
-      if (idx == -1) return;
-      // Replace the list rather than mutating it in place: the canvas painter
-      // compares element-wise against its previous list, and an in-place edit
-      // leaves both references pointing at the same (already updated) object,
-      // so the change would never repaint.
+      final indices = <int>[
+        for (var i = 0; i < _annotations.length; i++)
+          if (effectiveIds.contains(_annotations[i].id) &&
+              !_annotations[i].isLocked)
+            i,
+      ];
+      if (indices.isEmpty) return;
+
       _annotations = List<Annotation>.of(_annotations);
-      // Two groups, deliberately separated. Colour, opacity, fill and the enum
-      // properties mean the same thing in either coordinate space and are
-      // written straight through. Stroke width, font size, corner radius and
-      // blur sigma are lengths: the sliders produce canvas units but
-      // `_annotations` holds image pixels, so they go through the projection.
-      _annotations[idx] = _annotations[idx]
-          .copyWith(
-            color: activeColor,
-            opacity: opacity,
-            fill: isFilled,
-            backgroundColor: textBackgroundColor,
-            fillColor: fillColor,
-            shapeKind: shapeKind,
-            lineStyle: lineStyle,
-            blurType: blurType,
-            hasShadow: hasShadow,
-            isDoubleArrow: isDoubleArrow,
-          )
-          .withCanvasSpaceScalars(
-            _activeProjection,
-            strokeWidth: strokeWidth,
-            fontSize: fontSize,
-            borderRadius: borderRadius,
-            blurStrength: blurStrength,
-            // Gene - Nov, 20, 2026: Compensate slider edits by live _zoomScale so resized/restyled items match screen units.
-            viewScale: _zoomScale,
-          );
+      for (final idx in indices) {
+        changed = true;
+        if (isMultiSelect) {
+          _annotations[idx] = _annotations[idx]
+              .copyWith(
+                color: activeColor,
+                opacity: opacity,
+                hasShadow: hasShadow,
+              )
+              .withCanvasSpaceScalars(
+                _activeProjection,
+                strokeWidth: strokeWidth,
+                viewScale: _zoomScale,
+              );
+        } else {
+          _annotations[idx] = _annotations[idx]
+              .copyWith(
+                color: activeColor,
+                opacity: opacity,
+                fill: isFilled,
+                backgroundColor: textBackgroundColor,
+                fillColor: fillColor,
+                shapeKind: shapeKind,
+                lineStyle: lineStyle,
+                blurType: blurType,
+                hasShadow: hasShadow,
+                isDoubleArrow: isDoubleArrow,
+                magnification: magnification,
+                dimOpacity: dimOpacity,
+              )
+              .withCanvasSpaceScalars(
+                _activeProjection,
+                strokeWidth: strokeWidth,
+                fontSize: fontSize,
+                borderRadius: borderRadius,
+                blurStrength: blurStrength,
+                viewScale: _zoomScale,
+              );
+        }
+      }
     });
 
-    if (!syncOnly && _selectedAnnotationId != null) {
+    if (changed) {
       _syncCurrentCaptureAnnotations();
     }
   }
+  // Old _updateActiveToolProperty preserved below:
+  // void _updateActiveToolProperty({
+  //   Color? activeColor,
+  //   double? strokeWidth,
+  //   double? opacity,
+  //   double? fontSize,
+  //   bool? isFilled,
+  //   Object? textBackgroundColor = _unsetProperty,
+  //   Object? fillColor = _unsetProperty,
+  //   double? borderRadius,
+  //   ShapeKind? shapeKind,
+  //   LineStyle? lineStyle,
+  //   BlurType? blurType,
+  //   double? blurStrength,
+  //   bool? hasShadow,
+  //   bool? isDoubleArrow,
+  //   double? fillTolerance,
+  //   bool? isGlobalFill,
+  //   bool syncOnly = false,
+  // }) {
+  //   final selectedAnn = _selectedAnnotation;
+  //   final targetTool = selectedAnn?.tool ?? _activeTool;
+  //
+  //   if (!syncOnly && selectedAnn != null) {
+  //     _pushPropertyUndoState(selectedAnn.id);
+  //   }
+  //
+  //   setState(() {
+  //     final t = _theme;
+  //     final currentProps =
+  //         _toolPropertiesMap[targetTool] ?? ToolProperties(activeColor: t.ink);
+  //
+  //     _toolPropertiesMap[targetTool] = currentProps.copyWith(
+  //       activeColor: activeColor,
+  //       strokeWidth: strokeWidth,
+  //       opacity: opacity,
+  //       fontSize: fontSize,
+  //       isFilled: isFilled,
+  //       textBackgroundColor: textBackgroundColor,
+  //       fillColor: fillColor,
+  //       borderRadius: borderRadius,
+  //       shapeKind: shapeKind,
+  //       lineStyle: lineStyle,
+  //       blurType: blurType,
+  //       blurStrength: blurStrength,
+  //       hasShadow: hasShadow,
+  //       isDoubleArrow: isDoubleArrow,
+  //       fillTolerance: fillTolerance,
+  //       isGlobalFill: isGlobalFill,
+  //     );
+  //
+  //     if (syncOnly || _selectedAnnotationId == null) return;
+  //
+  //     final idx = _annotations.indexWhere((a) => a.id == _selectedAnnotationId);
+  //     if (idx == -1) return;
+  //     _annotations = List<Annotation>.of(_annotations);
+  //     _annotations[idx] = _annotations[idx]
+  //         .copyWith(
+  //           color: activeColor,
+  //           opacity: opacity,
+  //           fill: isFilled,
+  //           backgroundColor: textBackgroundColor,
+  //           fillColor: fillColor,
+  //           shapeKind: shapeKind,
+  //           lineStyle: lineStyle,
+  //           blurType: blurType,
+  //           hasShadow: hasShadow,
+  //           isDoubleArrow: isDoubleArrow,
+  //         )
+  //         .withCanvasSpaceScalars(
+  //           _activeProjection,
+  //           strokeWidth: strokeWidth,
+  //           fontSize: fontSize,
+  //           borderRadius: borderRadius,
+  //           blurStrength: blurStrength,
+  //           viewScale: _zoomScale,
+  //         );
+  //   });
+  //
+  //   if (!syncOnly && _selectedAnnotationId != null) {
+  //     _syncCurrentCaptureAnnotations();
+  //   }
+  // }
 
   final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
       GlobalKey<ScaffoldMessengerState>();
@@ -905,6 +1040,8 @@ class _MainScreenState extends State<MainScreen> {
           CanvasTool.text ||
           CanvasTool.stepMarker ||
           CanvasTool.blur ||
+          CanvasTool.spotlight ||
+          CanvasTool.magnifier ||
           CanvasTool.ruler ||
           CanvasTool.fill ||
           CanvasTool.colorPicker => 'annotation_tools',
@@ -1892,18 +2029,24 @@ class _MainScreenState extends State<MainScreen> {
 
   /// Runs OCR over the active capture, optionally limited to [imageRegionPx]
   /// (native image pixels — `EditorCanvas` has already projected it).
-  Future<void> _handleExtractText(Rect? imageRegionPx) async {
+  // Gene - Dec, 26, 2026: support silent OCR scan for auto-redact while keeping the OCR tool path unchanged
+  Future<void> _handleExtractText(
+    Rect? imageRegionPx, [
+    _OcrResultCb? cb,
+  ]) async {
     final capture = _activeCapture;
     if (capture == null) return;
 
-    final token = ++_ocrRequestToken;
+    final isSilent = cb != null;
+    final token = isSilent ? _ocrRequestToken : ++_ocrRequestToken;
 
     // "Unavailable" and "found nothing" both come back from the service as an
     // empty result. Probing availability first is the only way to tell the
     // user which one happened.
     final availability = await _ocrService.availability();
-    if (!mounted || token != _ocrRequestToken) return;
+    if (!mounted || (!isSilent && token != _ocrRequestToken)) return;
     if (!availability.available) {
+      if (isSilent) return;
       setState(() {
         _isOcrRunning = false;
         _ocrUnavailableReason =
@@ -1914,11 +2057,13 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
 
-    setState(() {
-      _isOcrRunning = true;
-      _ocrUnavailableReason = null;
-      _ocrResult = OcrResult.empty;
-    });
+    if (!isSilent) {
+      setState(() {
+        _isOcrRunning = true;
+        _ocrUnavailableReason = null;
+        _ocrResult = OcrResult.empty;
+      });
+    }
 
     final result = await _ocrService.recognizeCapture(
       imagePath: capture.filePath,
@@ -1926,7 +2071,12 @@ class _MainScreenState extends State<MainScreen> {
       regionPx: imageRegionPx,
     );
 
-    if (!mounted || token != _ocrRequestToken) return;
+    if (!mounted) return;
+    if (isSilent) {
+      cb(result);
+      return;
+    }
+    if (token != _ocrRequestToken) return;
     setState(() {
       _isOcrRunning = false;
       _ocrResult = result;
@@ -1937,6 +2087,137 @@ class _MainScreenState extends State<MainScreen> {
       _showToast('Extracted text copied to clipboard');
     }
   }
+
+  // Gene - Dec, 26, 2026: run OCR scan and open Smart Auto-Redact dialog
+  Future<void> _handleAutoRedact() async {
+    final capture = _activeCapture;
+    if (capture == null || capture.isVideo) return;
+
+    final avail = await _ocrService.availability();
+    if (!mounted || _activeCapture?.id != capture.id) return;
+    if (!avail.available) {
+      _showToast(avail.reason ?? 'Auto-Redact requires macOS or Windows OCR.');
+      return;
+    }
+
+    OcrResult? result;
+    await _runBusy('Scanning for sensitive text\u2026', () async {
+      await _handleExtractText(null, (res) => result = res);
+    });
+    if (!mounted || _activeCapture?.id != capture.id || result == null) {
+      return;
+    }
+    final ocrResult = result!;
+    if (ocrResult.hasError) {
+      _showToast(
+        ocrResult.errorMessage ?? 'Text extraction failed. Try again.',
+      );
+      return;
+    }
+
+    final dialogCtx = _dialogContext;
+    if (dialogCtx == null || !dialogCtx.mounted) return;
+    final initialBlurType =
+        _toolPropertiesMap[CanvasTool.blur]?.blurType ?? BlurType.pixelate;
+    await showDialog<void>(
+      context: dialogCtx,
+      builder: (_) => AutoRedactDialog(
+        ocrResult: ocrResult,
+        initialBlurType: initialBlurType,
+        onApply: (selection) => _applyAutoRedactMatches(capture.id, selection),
+      ),
+    );
+  }
+
+  void _applyAutoRedactMatches(
+    String captureId,
+    AutoRedactSelection selection,
+  ) {
+    if (!mounted ||
+        _activeCapture?.id != captureId ||
+        selection.matches.isEmpty) {
+      return;
+    }
+
+    _pushUndoState();
+    final blurProps =
+        _toolPropertiesMap[CanvasTool.blur] ??
+        const ToolProperties(activeColor: Colors.grey);
+    final projection = _activeProjection;
+    final viewScale = _zoomScale > 1e-4 ? _zoomScale : 1.0;
+    final rawStrength = (projection != null && projection.isValid)
+        ? projection.toImageLength(blurProps.blurStrength / viewScale)
+        : blurProps.blurStrength;
+    final blurStrength = rawStrength.isFinite
+        ? rawStrength.clamp(1.0, Annotation.maxBlurStrength)
+        : 14.0;
+
+    const uuid = Uuid();
+    final added = <Annotation>[
+      for (final match in selection.matches)
+        Annotation(
+          id: uuid.v4(),
+          tool: CanvasTool.blur,
+          color: Colors.grey,
+          opacity: 1.0,
+          blurType: selection.blurType,
+          blurStrength: blurStrength,
+          startPoint: match.boundsPx.topLeft,
+          endPoint: match.boundsPx.bottomRight,
+        ),
+    ];
+
+    setState(() {
+      _annotations = [..._annotations, ...added];
+      _selectedAnnotationIds = {for (final a in added) a.id};
+      _selectedAnnotationId = added.last.id;
+      _activeTool = CanvasTool.select;
+    });
+    _syncCurrentCaptureAnnotations();
+    _showToast('Redacted ${selection.matches.length} sensitive item(s)!');
+  }
+  // Old _handleExtractText preserved below:
+  // Future<void> _handleExtractText(Rect? imageRegionPx) async {
+  //   final capture = _activeCapture;
+  //   if (capture == null) return;
+  //
+  //   final token = ++_ocrRequestToken;
+  //
+  //   final availability = await _ocrService.availability();
+  //   if (!mounted || token != _ocrRequestToken) return;
+  //   if (!availability.available) {
+  //     setState(() {
+  //       _isOcrRunning = false;
+  //       _ocrUnavailableReason =
+  //           availability.reason ??
+  //           'Text extraction is not available on this system.';
+  //       _ocrResult = OcrResult.empty;
+  //     });
+  //     return;
+  //   }
+  //
+  //   setState(() {
+  //     _isOcrRunning = true;
+  //     _ocrUnavailableReason = null;
+  //     _ocrResult = OcrResult.empty;
+  //   });
+  //
+  //   final result = await _ocrService.recognizeCapture(
+  //     imagePath: capture.filePath,
+  //     cacheKey: _ocrCacheKeyFor(capture),
+  //     regionPx: imageRegionPx,
+  //   );
+  //
+  //   if (!mounted || token != _ocrRequestToken) return;
+  //   setState(() {
+  //     _isOcrRunning = false;
+  //     _ocrResult = result;
+  //   });
+  //   if (!result.isEmpty) {
+  //     unawaited(ClipboardService.copyText(result.plainText));
+  //     _showToast('Extracted text copied to clipboard');
+  //   }
+  // }
 
   /// The one way the bitmap generation advances.
   ///
@@ -2039,19 +2320,33 @@ class _MainScreenState extends State<MainScreen> {
     _syncCurrentCaptureAnnotations();
   }
 
-  void _deleteSelectedAnnotation() {
-    if (_selectedAnnotationId == null) return;
-    _pushUndoState();
-    final deletingAnn = _annotations
-        .where((a) => a.id == _selectedAnnotationId)
-        .firstOrNull;
-    final remaining = _annotations
-        .where((a) => a.id != _selectedAnnotationId)
+  // Gene - Dec, 26, 2026: group delete, group duplicate, align, distribute, magnifier reset, and layer handlers
+  void _deleteAnnotationsByIds(Set<String> targetIds) {
+    if (targetIds.isEmpty) return;
+    final deletable = _annotations
+        .where((a) => targetIds.contains(a.id) && !a.isLocked)
         .toList();
+    if (deletable.isEmpty) {
+      final hasLockedTarget = _annotations.any(
+        (a) => targetIds.contains(a.id) && a.isLocked,
+      );
+      if (hasLockedTarget) {
+        _showToast('Unlock layer before deleting');
+      }
+      return;
+    }
 
-    // Auto re-sequence step markers if a step marker was deleted
-    if (deletingAnn != null && deletingAnn.tool == CanvasTool.stepMarker) {
-      int step = 1;
+    _pushUndoState();
+    final deletableIds = deletable.map((a) => a.id).toSet();
+    final remaining = _annotations
+        .where((a) => !deletableIds.contains(a.id))
+        .toList();
+    final deletedStepMarker = deletable.any(
+      (a) => a.tool == CanvasTool.stepMarker,
+    );
+
+    if (deletedStepMarker) {
+      var step = 1;
       final resequenced = remaining.map((ann) {
         if (ann.tool == CanvasTool.stepMarker) {
           final updated = ann.copyWith(stepNumber: step);
@@ -2062,17 +2357,295 @@ class _MainScreenState extends State<MainScreen> {
       }).toList();
       setState(() {
         _annotations = resequenced;
-        _selectedAnnotationId = null;
+        _selectedAnnotationIds = Set<String>.from(_selectedAnnotationIds)
+          ..removeAll(deletableIds);
+        if (_selectedAnnotationId != null &&
+            deletableIds.contains(_selectedAnnotationId)) {
+          _selectedAnnotationId = _selectedAnnotationIds.isNotEmpty
+              ? _selectedAnnotationIds.last
+              : null;
+        }
         _stepCounter = step;
       });
     } else {
       setState(() {
         _annotations = remaining;
-        _selectedAnnotationId = null;
+        _selectedAnnotationIds = Set<String>.from(_selectedAnnotationIds)
+          ..removeAll(deletableIds);
+        if (_selectedAnnotationId != null &&
+            deletableIds.contains(_selectedAnnotationId)) {
+          _selectedAnnotationId = _selectedAnnotationIds.isNotEmpty
+              ? _selectedAnnotationIds.last
+              : null;
+        }
       });
     }
     _syncCurrentCaptureAnnotations();
   }
+
+  void _handleDeleteSelectedAnnotations() {
+    _deleteAnnotationsByIds(_effectiveSelectedIds);
+  }
+
+  void _handleDuplicateSelectedAnnotations() {
+    final ids = _effectiveSelectedIds;
+    if (ids.isEmpty) return;
+    final targets = _annotations
+        .where((a) => ids.contains(a.id) && !a.isLocked)
+        .toList();
+    if (targets.isEmpty) {
+      _showToast('Unlock layer before duplicating');
+      return;
+    }
+
+    _pushUndoState();
+    const uuid = Uuid();
+    final clones = <Annotation>[
+      for (final ann in targets)
+        ann
+            .translated(const Offset(16, 16))
+            .copyWith(id: uuid.v4(), isLocked: false),
+    ];
+    setState(() {
+      _annotations = [..._annotations, ...clones];
+      _selectedAnnotationIds = {for (final c in clones) c.id};
+      _selectedAnnotationId = clones.last.id;
+    });
+    _syncCurrentCaptureAnnotations();
+    unawaited(_scheduleCanvasExpansionForPatches(attachToLatestUndo: true));
+  }
+
+  void _handleAlignSelected(AlignmentAxis axis) {
+    final aligned = AnnotationAlignment.align(
+      _annotations,
+      _effectiveSelectedIds,
+      axis,
+    );
+    if (identical(aligned, _annotations) || listEquals(aligned, _annotations)) {
+      return;
+    }
+    _pushUndoState();
+    setState(() {
+      _annotations = aligned;
+    });
+    _syncCurrentCaptureAnnotations();
+    unawaited(_scheduleCanvasExpansionForPatches(attachToLatestUndo: true));
+  }
+
+  void _handleDistributeSelected(DistributeAxis axis) {
+    final distributed = AnnotationAlignment.distribute(
+      _annotations,
+      _effectiveSelectedIds,
+      axis,
+    );
+    if (identical(distributed, _annotations) ||
+        listEquals(distributed, _annotations)) {
+      return;
+    }
+    _pushUndoState();
+    setState(() {
+      _annotations = distributed;
+    });
+    _syncCurrentCaptureAnnotations();
+    unawaited(_scheduleCanvasExpansionForPatches(attachToLatestUndo: true));
+  }
+
+  void _handleResetMagnifierTarget() {
+    final ann = _selectedAnnotation;
+    if (ann == null ||
+        ann.tool != CanvasTool.magnifier ||
+        ann.isLocked ||
+        ann.controlPoint == null) {
+      return;
+    }
+    final idx = _annotations.indexWhere((a) => a.id == ann.id);
+    if (idx == -1) return;
+    _pushUndoState();
+    setState(() {
+      _annotations = List<Annotation>.of(_annotations);
+      _annotations[idx] = _annotations[idx].copyWith(controlPoint: null);
+    });
+    _syncCurrentCaptureAnnotations();
+  }
+
+  void _handleSelectLayer(String id, {bool additive = false}) {
+    final ann = _annotations.where((a) => a.id == id).firstOrNull;
+    if (ann == null) return;
+    if (ann.isHidden) {
+      _showToast('Layer is hidden. Show it to select on canvas.');
+      return;
+    }
+    if (ann.isLocked) {
+      _showToast('Layer is locked. Unlock it to select on canvas.');
+      return;
+    }
+
+    late final Set<String> nextIds;
+    late final String? nextPrimary;
+    if (additive) {
+      nextIds = Set<String>.from(_effectiveSelectedIds);
+      if (nextIds.contains(id)) {
+        nextIds.remove(id);
+        nextPrimary = nextIds.isNotEmpty ? nextIds.last : null;
+      } else {
+        nextIds.add(id);
+        nextPrimary = id;
+      }
+    } else {
+      nextIds = <String>{id};
+      nextPrimary = id;
+    }
+
+    setState(() {
+      if (_activeTool != CanvasTool.select) {
+        _activeTool = CanvasTool.select;
+      }
+      _selectedAnnotationIds = nextIds;
+      _selectedAnnotationId = nextPrimary;
+    });
+
+    final primaryAnn = _selectedAnnotation;
+    if (primaryAnn != null) {
+      final p = _activeProjection;
+      final viewScale = _zoomScale > 1e-4 ? _zoomScale : 1.0;
+      var mapped = (p != null && p.isValid)
+          ? primaryAnn.mappedToCanvasSpace(p)
+          : primaryAnn;
+      if (p != null && p.isValid && (viewScale - 1.0).abs() >= 1e-4) {
+        mapped = mapped.copyWith(
+          strokeWidth: mapped.strokeWidth * viewScale,
+          fontSize: mapped.fontSize * viewScale,
+          borderRadius: mapped.borderRadius * viewScale,
+          blurStrength: mapped.blurStrength * viewScale,
+        );
+      }
+      _updateActiveToolProperty(
+        syncOnly: true,
+        activeColor: mapped.color,
+        textBackgroundColor: mapped.backgroundColor,
+        fillColor: mapped.fillColor,
+        strokeWidth: mapped.strokeWidth,
+        fontSize: mapped.fontSize,
+        opacity: mapped.opacity,
+        isFilled: mapped.fill,
+        borderRadius: mapped.borderRadius,
+        shapeKind: mapped.shapeKind,
+        lineStyle: mapped.lineStyle,
+        blurType: mapped.blurType,
+        blurStrength: mapped.blurStrength,
+        hasShadow: mapped.hasShadow,
+        isDoubleArrow: mapped.isDoubleArrow,
+        magnification: mapped.magnification,
+        dimOpacity: mapped.dimOpacity,
+      );
+    }
+  }
+
+  void _handleReorderLayers(int oldBackToFront, int newBackToFront) {
+    if (oldBackToFront < 0 ||
+        oldBackToFront >= _annotations.length ||
+        newBackToFront < 0 ||
+        newBackToFront >= _annotations.length ||
+        oldBackToFront == newBackToFront) {
+      return;
+    }
+    _pushUndoState();
+    setState(() {
+      final reordered = List<Annotation>.of(_annotations);
+      final moved = reordered.removeAt(oldBackToFront);
+      reordered.insert(newBackToFront, moved);
+      _annotations = reordered;
+    });
+    _syncCurrentCaptureAnnotations();
+  }
+
+  void _handleToggleLayerVisibility(String id) {
+    final idx = _annotations.indexWhere((a) => a.id == id);
+    if (idx == -1) return;
+    _pushUndoState();
+    final nextHidden = !_annotations[idx].isHidden;
+    setState(() {
+      _annotations = List<Annotation>.of(_annotations);
+      _annotations[idx] = _annotations[idx].copyWith(isHidden: nextHidden);
+      if (nextHidden) {
+        _selectedAnnotationIds = Set<String>.from(_selectedAnnotationIds)
+          ..remove(id);
+        if (_selectedAnnotationId == id) {
+          _selectedAnnotationId = _selectedAnnotationIds.isNotEmpty
+              ? _selectedAnnotationIds.last
+              : null;
+        }
+      }
+    });
+    _syncCurrentCaptureAnnotations();
+  }
+
+  void _handleToggleLayerLock(String id) {
+    final idx = _annotations.indexWhere((a) => a.id == id);
+    if (idx == -1) return;
+    _pushUndoState();
+    final nextLocked = !_annotations[idx].isLocked;
+    setState(() {
+      _annotations = List<Annotation>.of(_annotations);
+      _annotations[idx] = _annotations[idx].copyWith(isLocked: nextLocked);
+      if (nextLocked) {
+        _selectedAnnotationIds = Set<String>.from(_selectedAnnotationIds)
+          ..remove(id);
+        if (_selectedAnnotationId == id) {
+          _selectedAnnotationId = _selectedAnnotationIds.isNotEmpty
+              ? _selectedAnnotationIds.last
+              : null;
+        }
+      }
+    });
+    _syncCurrentCaptureAnnotations();
+  }
+
+  void _handleDeleteLayer(String id) {
+    final idx = _annotations.indexWhere((a) => a.id == id);
+    if (idx == -1) return;
+    if (_annotations[idx].isLocked) {
+      _showToast('Unlock layer before deleting');
+      return;
+    }
+    _deleteAnnotationsByIds(<String>{id});
+  }
+
+  // Old single-select delete/duplicate preserved below:
+  // void _deleteSelectedAnnotation() {
+  //   if (_selectedAnnotationId == null) return;
+  //   _pushUndoState();
+  //   final deletingAnn = _annotations
+  //       .where((a) => a.id == _selectedAnnotationId)
+  //       .firstOrNull;
+  //   final remaining = _annotations
+  //       .where((a) => a.id != _selectedAnnotationId)
+  //       .toList();
+  //
+  //   // Auto re-sequence step markers if a step marker was deleted
+  //   if (deletingAnn != null && deletingAnn.tool == CanvasTool.stepMarker) {
+  //     int step = 1;
+  //     final resequenced = remaining.map((ann) {
+  //       if (ann.tool == CanvasTool.stepMarker) {
+  //         final updated = ann.copyWith(stepNumber: step);
+  //         step++;
+  //         return updated;
+  //       }
+  //       return ann;
+  //     }).toList();
+  //     setState(() {
+  //       _annotations = resequenced;
+  //       _selectedAnnotationId = null;
+  //       _stepCounter = step;
+  //     });
+  //   } else {
+  //     setState(() {
+  //       _annotations = remaining;
+  //       _selectedAnnotationId = null;
+  //     });
+  //   }
+  //   _syncCurrentCaptureAnnotations();
+  // }
 
   void _renumberStepMarkers() {
     _pushUndoState();
@@ -2095,21 +2668,21 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   // Gene - Nov, 23, 2026: Added _duplicateSelectedAnnotation so StylePicker's Duplicate action stays in sync with MainScreen and EditorCanvas.
-  void _duplicateSelectedAnnotation() {
-    final ann = _selectedAnnotation;
-    if (ann == null) return;
-    final p = _activeProjection;
-    final step = (p != null && p.isValid)
-        ? p.toImageLength(20.0 / (_zoomScale > 1e-4 ? _zoomScale : 1.0))
-        : 20.0;
-    final clone = ann
-        .translated(Offset(step, step))
-        .copyWith(id: const Uuid().v4());
-    _onAnnotationAdded(clone);
-    setState(() => _selectedAnnotationId = clone.id);
-    // Gene - Dec, 8, 2026: expand canvas if duplicating an image patch pushes it past the edge
-    unawaited(_scheduleCanvasExpansionForPatches(attachToLatestUndo: true));
-  }
+  // Old:
+  // void _duplicateSelectedAnnotation() {
+  //   final ann = _selectedAnnotation;
+  //   if (ann == null) return;
+  //   final p = _activeProjection;
+  //   final step = (p != null && p.isValid)
+  //       ? p.toImageLength(20.0 / (_zoomScale > 1e-4 ? _zoomScale : 1.0))
+  //       : 20.0;
+  //   final clone = ann
+  //       .translated(Offset(step, step))
+  //       .copyWith(id: const Uuid().v4());
+  //   _onAnnotationAdded(clone);
+  //   setState(() => _selectedAnnotationId = clone.id);
+  //   unawaited(_scheduleCanvasExpansionForPatches(attachToLatestUndo: true));
+  // }
 
   /// Moves the selected annotation to the top or the bottom of the paint order.
   void _reorderSelectedAnnotation({required bool toFront}) {
@@ -2194,7 +2767,9 @@ class _MainScreenState extends State<MainScreen> {
       _bumpImageRevision();
       _historyRevision++;
       _annotations = List.from(snapshot.annotations);
+      // Gene - Dec, 26, 2026: clear multi-select IDs alongside primary selection on undo/redo
       _selectedAnnotationId = null;
+      _selectedAnnotationIds = <String>{};
       _stepCounter = _findMaxStepNumber(snapshot.annotations) + 1;
     });
     _syncCurrentCaptureAnnotations();
@@ -2217,6 +2792,9 @@ class _MainScreenState extends State<MainScreen> {
       _pushUndoState();
       setState(() {
         _annotations = [];
+        // Gene - Dec, 26, 2026: clear selection IDs on clear all
+        _selectedAnnotationId = null;
+        _selectedAnnotationIds = <String>{};
       });
       _syncCurrentCaptureAnnotations();
     }
@@ -3067,7 +3645,9 @@ class _MainScreenState extends State<MainScreen> {
       _onAnnotationAdded(patch);
       setState(() {
         _activeTool = CanvasTool.select;
+        // Gene - Dec, 26, 2026: sync multi-select IDs when inserting a patch
         _selectedAnnotationId = patch.id;
+        _selectedAnnotationIds = <String>{patch.id};
       });
       _showToast(successMessage);
       return;
@@ -3087,7 +3667,9 @@ class _MainScreenState extends State<MainScreen> {
       _onAnnotationAdded(patch);
       setState(() {
         _activeTool = CanvasTool.select;
+        // Gene - Dec, 26, 2026: sync multi-select IDs when inserting a patch
         _selectedAnnotationId = patch.id;
+        _selectedAnnotationIds = <String>{patch.id};
       });
       _showToast(successMessage);
       return;
@@ -3117,7 +3699,9 @@ class _MainScreenState extends State<MainScreen> {
         height: expansion.height,
       );
       _activeTool = CanvasTool.select;
+      // Gene - Dec, 26, 2026: sync multi-select IDs when inserting a shifted patch
       _selectedAnnotationId = shiftedPatch.id;
+      _selectedAnnotationIds = <String>{shiftedPatch.id};
     });
     _syncCurrentCaptureAnnotations();
     _showToast(successMessage);
@@ -4772,6 +5356,9 @@ class _MainScreenState extends State<MainScreen> {
       setState(() {
         _bumpImageRevision();
         _annotations = [];
+        // Gene - Dec, 26, 2026: clear selection IDs on flatten
+        _selectedAnnotationId = null;
+        _selectedAnnotationIds = <String>{};
         _stepCounter = 1;
         if (dims != null && dims.width > 0 && dims.height > 0) {
           _decodedImage = (
@@ -4817,7 +5404,7 @@ class _MainScreenState extends State<MainScreen> {
         final idx = _annotations.indexWhere(
           (a) => a.id == _selectedAnnotationId,
         );
-        if (idx != -1) {
+        if (idx != -1 && !_annotations[idx].isLocked) {
           _annotations = List<Annotation>.of(_annotations);
           _annotations[idx] = _annotations[idx].copyWith(color: color);
         }
@@ -4997,7 +5584,9 @@ class _MainScreenState extends State<MainScreen> {
         setState(() {
           _bumpImageRevision();
           _annotations = [];
+          // Gene - Dec, 26, 2026: clear multi-select IDs alongside primary selection on crop
           _selectedAnnotationId = null;
+          _selectedAnnotationIds = <String>{};
           _activeTool = CanvasTool.select;
           _activeCapture = capture.copyWith(
             width: finalWidth,
@@ -5113,14 +5702,39 @@ class _MainScreenState extends State<MainScreen> {
       activeTool: _activeTool,
       onToolSelected: _setActiveTool,
       // Gene - Nov, 23, 2026: Wire bidirectional selection ID and unified delete/z-order handlers between MainScreen and EditorCanvas.
+      // Gene - Dec, 26, 2026: wire multi-select IDs and spotlight/magnifier defaults to EditorCanvas
       selectedAnnotationId: _selectedAnnotationId,
-      onDeleteSelected: _deleteSelectedAnnotation,
+      selectedAnnotationIds: _selectedAnnotationIds,
+      onSelectedAnnotationIdsChanged: (ids) {
+        setState(() {
+          _selectedAnnotationIds = Set<String>.from(ids);
+          if (_selectedAnnotationIds.isEmpty) {
+            _selectedAnnotationId = null;
+          } else if (_selectedAnnotationId == null ||
+              !_selectedAnnotationIds.contains(_selectedAnnotationId)) {
+            _selectedAnnotationId = _selectedAnnotationIds.last;
+          }
+          if (_selectedAnnotationIds.isNotEmpty) {
+            _isPropertiesOpen = true;
+          }
+        });
+      },
+      magnification: _currentToolProperties.magnification,
+      dimOpacity: _currentToolProperties.dimOpacity,
+      // Old: onDeleteSelected: _deleteSelectedAnnotation,
+      onDeleteSelected: _handleDeleteSelectedAnnotations,
       onBringToFront: () => _reorderSelectedAnnotation(toFront: true),
       onSendToBack: () => _reorderSelectedAnnotation(toFront: false),
       onSelectAnnotation: (ann) {
         setState(() {
           _selectedAnnotationId = ann?.id;
-          if (ann != null) {
+          // Gene - Dec, 26, 2026: keep multi-select IDs in sync with single-select notifications
+          if (ann == null) {
+            _selectedAnnotationIds = <String>{};
+          } else {
+            if (!_selectedAnnotationIds.contains(ann.id)) {
+              _selectedAnnotationIds = <String>{ann.id};
+            }
             _isPropertiesOpen = true;
           }
         });
@@ -5143,6 +5757,8 @@ class _MainScreenState extends State<MainScreen> {
             blurStrength: ann.blurStrength,
             hasShadow: ann.hasShadow,
             isDoubleArrow: ann.isDoubleArrow,
+            magnification: ann.magnification,
+            dimOpacity: ann.dimOpacity,
           );
         }
       },
@@ -5243,6 +5859,9 @@ class _MainScreenState extends State<MainScreen> {
       if (switched) {
         _activeSampledEdgeColor = null;
         _backdropImageMissing = false;
+        // Gene - Dec, 26, 2026: clear selection IDs when switching captures
+        _selectedAnnotationId = null;
+        _selectedAnnotationIds = <String>{};
       }
       _activeCapture = item;
       _annotations = List.from(item.annotations);
@@ -5282,9 +5901,11 @@ class _MainScreenState extends State<MainScreen> {
       }
       if (_activeCapture?.id == item.id) {
         _resetOcr();
-        // Gene - Dec, 26, 2026: reset transient backdrop state when promoted capture replaces deleted one
+        // Gene - Dec, 26, 2026: reset transient backdrop state and selection when active capture is deleted
         _activeSampledEdgeColor = null;
         _backdropImageMissing = false;
+        _selectedAnnotationId = null;
+        _selectedAnnotationIds = <String>{};
         _activeCapture = _captures.isNotEmpty ? _captures.first : null;
         _annotations = _activeCapture != null
             ? List.from(_activeCapture!.annotations)
@@ -5477,6 +6098,11 @@ class _MainScreenState extends State<MainScreen> {
                         onCopyRawToClipboard: _hasActiveFraming
                             ? _handleCopyRawToClipboard
                             : null,
+                        // Gene - Dec, 26, 2026: wire Smart Auto-Redact callback into HeaderBar
+                        onAutoRedact:
+                            (_activeCapture != null && !_activeCapture!.isVideo)
+                            ? _handleAutoRedact
+                            : null,
                         onOpenShortcutSettings: _openShortcutSettingsDialog,
                         onToggleThemeMode: _toggleThemeMode,
                         onOpenAboutDialog: _openAboutDialog,
@@ -5618,12 +6244,13 @@ class _MainScreenState extends State<MainScreen> {
                                     child: SizedBox(
                                       width: 250,
                                       height: double.infinity,
-                                      // Gene - Dec, 26, 2026: wrap StylePicker and BackdropPanel inside InspectorPanel
+                                      // Gene - Dec, 26, 2026: wrap StylePicker, BackdropPanel, and LayersPanel inside InspectorPanel
                                       child: InspectorPanel(
                                         activeTab: _inspectorTab,
                                         onTabChanged: (tab) =>
                                             setState(() => _inspectorTab = tab),
                                         isBackdropEnabled: _hasActiveFraming,
+                                        layerCount: _annotations.length,
                                         onCloseDrawer: () => setState(
                                           () => _isPropertiesOpen = false,
                                         ),
@@ -5729,6 +6356,30 @@ class _MainScreenState extends State<MainScreen> {
                                               _updateActiveToolProperty(
                                                 isGlobalFill: g,
                                               ),
+                                          magnification: _currentToolProperties
+                                              .magnification,
+                                          onMagnificationChanged: (v) =>
+                                              _updateActiveToolProperty(
+                                                magnification: v,
+                                              ),
+                                          dimOpacity:
+                                              _currentToolProperties.dimOpacity,
+                                          onDimOpacityChanged: (v) =>
+                                              _updateActiveToolProperty(
+                                                dimOpacity: v,
+                                              ),
+                                          onResetMagnifierTarget:
+                                              _handleResetMagnifierTarget,
+                                          onAutoRedact:
+                                              (_activeCapture != null &&
+                                                  !_activeCapture!.isVideo)
+                                              ? _handleAutoRedact
+                                              : null,
+                                          selectedCount:
+                                              _effectiveSelectedIds.length,
+                                          onAlignSelected: _handleAlignSelected,
+                                          onDistributeSelected:
+                                              _handleDistributeSelected,
                                           activeTool: _activeTool,
                                           stepCounter: _stepCounter,
                                           onResetStepCounter: () =>
@@ -5748,10 +6399,12 @@ class _MainScreenState extends State<MainScreen> {
                                           // ),
                                           selectedAnnotation:
                                               _selectedAnnotation,
+                                          // Old: onDuplicateSelected: _duplicateSelectedAnnotation,
+                                          // Old: onDeleteSelected: _deleteSelectedAnnotation,
                                           onDuplicateSelected:
-                                              _duplicateSelectedAnnotation,
+                                              _handleDuplicateSelectedAnnotations,
                                           onDeleteSelected:
-                                              _deleteSelectedAnnotation,
+                                              _handleDeleteSelectedAnnotations,
                                           onBringToFront: () =>
                                               _reorderSelectedAnnotation(
                                                 toFront: true,
@@ -5763,6 +6416,8 @@ class _MainScreenState extends State<MainScreen> {
                                           onDeselect: () {
                                             setState(() {
                                               _selectedAnnotationId = null;
+                                              _selectedAnnotationIds =
+                                                  <String>{};
                                             });
                                           },
                                         ),
@@ -5783,6 +6438,26 @@ class _MainScreenState extends State<MainScreen> {
                                               _handleToggleDefaultFramingForNewCaptures,
                                           backdropImageMissing:
                                               _backdropImageMissing,
+                                        ),
+                                        layersChild: LayersPanel(
+                                          annotations: _annotations,
+                                          selectedIds: _effectiveSelectedIds,
+                                          onSelectLayer: _handleSelectLayer,
+                                          onReorderLayers: _handleReorderLayers,
+                                          onToggleVisibility:
+                                              _handleToggleLayerVisibility,
+                                          onToggleLock: _handleToggleLayerLock,
+                                          onDeleteLayer: _handleDeleteLayer,
+                                          onDuplicateSelected:
+                                              _handleDuplicateSelectedAnnotations,
+                                          onDeleteSelected:
+                                              _handleDeleteSelectedAnnotations,
+                                          onAlignSelected: _handleAlignSelected,
+                                          onDistributeSelected:
+                                              _handleDistributeSelected,
+                                          onClearAll: _annotations.isNotEmpty
+                                              ? _clearAnnotations
+                                              : null,
                                         ),
                                       ),
                                     ),

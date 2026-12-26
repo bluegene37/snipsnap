@@ -3,6 +3,8 @@ import 'dart:math' as math;
 // import 'package:flutter/material.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../models/annotation.dart';
+// Gene - Dec, 26, 2026: import alignment enums for multi-select style controls
+import '../../utils/annotation_alignment.dart';
 import '../../utils/constants.dart';
 import '../../utils/snip_theme.dart';
 import '../dialogs/color_picker_dialog.dart';
@@ -55,6 +57,17 @@ class StylePicker extends StatelessWidget {
   final ValueChanged<double>? onFillToleranceChanged;
   final bool isGlobalFill;
   final ValueChanged<bool>? onGlobalFillChanged;
+
+  // Gene - Dec, 26, 2026: add spotlight, magnifier, auto-redact, and multi-select align props
+  final double magnification;
+  final ValueChanged<double>? onMagnificationChanged;
+  final double dimOpacity;
+  final ValueChanged<double>? onDimOpacityChanged;
+  final VoidCallback? onResetMagnifierTarget;
+  final VoidCallback? onAutoRedact;
+  final int selectedCount;
+  final ValueChanged<AlignmentAxis>? onAlignSelected;
+  final ValueChanged<DistributeAxis>? onDistributeSelected;
 
   /// User-saved swatches, shown after the stock palette in every colour
   /// section. Saving happens from the custom colour dialog; right-click (or
@@ -110,6 +123,16 @@ class StylePicker extends StatelessWidget {
     this.onFillToleranceChanged,
     this.isGlobalFill = false,
     this.onGlobalFillChanged,
+    // Gene - Dec, 26, 2026: initialize spotlight, magnifier, auto-redact, and align defaults
+    this.magnification = 2.0,
+    this.onMagnificationChanged,
+    this.dimOpacity = 0.60,
+    this.onDimOpacityChanged,
+    this.onResetMagnifierTarget,
+    this.onAutoRedact,
+    this.selectedCount = 0,
+    this.onAlignSelected,
+    this.onDistributeSelected,
     this.savedColors = const [],
     this.onSaveColor,
     this.onRemoveSavedColor,
@@ -204,6 +227,18 @@ class StylePicker extends StatelessWidget {
     // Thickness is drag-set for some marks, and a slider showing the same
     // property would only be a second, coarser way to do it — capped lower than
     // the drag allows, at that. See [dragSizedStrokeTools].
+    // Gene - Dec, 26, 2026: include spotlight and magnifier in stroke, shadow, corner radius, and color checks
+    // Old:
+    // final showStroke =
+    //     [
+    //       CanvasTool.pen,
+    //       CanvasTool.arrow,
+    //       CanvasTool.line,
+    //       CanvasTool.shape,
+    //       CanvasTool.highlight,
+    //       CanvasTool.ruler,
+    //     ].contains(effectiveTool) &&
+    //     !dragSizedStrokeTools.contains(effectiveTool);
     final showStroke =
         [
           CanvasTool.pen,
@@ -212,6 +247,8 @@ class StylePicker extends StatelessWidget {
           CanvasTool.shape,
           CanvasTool.highlight,
           CanvasTool.ruler,
+          CanvasTool.spotlight,
+          CanvasTool.magnifier,
         ].contains(effectiveTool) &&
         !dragSizedStrokeTools.contains(effectiveTool);
 
@@ -224,6 +261,15 @@ class StylePicker extends StatelessWidget {
     ].contains(effectiveTool);
 
     // A drop shadow adds depth to vector annotations, text callouts and step markers over screenshots.
+    // Old:
+    // final showShadow = [
+    //   CanvasTool.pen,
+    //   CanvasTool.arrow,
+    //   CanvasTool.line,
+    //   CanvasTool.shape,
+    //   CanvasTool.text,
+    //   CanvasTool.stepMarker,
+    // ].contains(effectiveTool);
     final showShadow = [
       CanvasTool.pen,
       CanvasTool.arrow,
@@ -231,15 +277,26 @@ class StylePicker extends StatelessWidget {
       CanvasTool.shape,
       CanvasTool.text,
       CanvasTool.stepMarker,
+      CanvasTool.magnifier,
     ].contains(effectiveTool);
 
     // Corner radius applies to rectangular shapes, speech bubbles, text background badges, and blur redaction boxes.
+    // Old:
+    // final showCornerRadius =
+    //     (effectiveTool == CanvasTool.shape &&
+    //         (effectiveShapeKind == ShapeKind.rectangle ||
+    //             effectiveShapeKind == ShapeKind.speechBubble)) ||
+    //     (effectiveTool == CanvasTool.text && isFilled) ||
+    //     (effectiveTool == CanvasTool.blur);
     final showCornerRadius =
         (effectiveTool == CanvasTool.shape &&
             (effectiveShapeKind == ShapeKind.rectangle ||
                 effectiveShapeKind == ShapeKind.speechBubble)) ||
         (effectiveTool == CanvasTool.text && isFilled) ||
-        (effectiveTool == CanvasTool.blur);
+        (effectiveTool == CanvasTool.blur) ||
+        ((effectiveTool == CanvasTool.spotlight ||
+                effectiveTool == CanvasTool.magnifier) &&
+            effectiveShapeKind == ShapeKind.rectangle);
 
     // Gene - Nov, 27, 2026: Exclude imagePatch from color swatches because image layers have no stroke/fill color.
     // Old implementation:
@@ -257,6 +314,22 @@ class StylePicker extends StatelessWidget {
     //     (selectedAnnotation != null &&
     //         effectiveTool != CanvasTool.blur &&
     //         effectiveTool != CanvasTool.crop);
+    // Old:
+    // final showColor =
+    //     [
+    //       CanvasTool.pen,
+    //       CanvasTool.arrow,
+    //       CanvasTool.line,
+    //       CanvasTool.shape,
+    //       CanvasTool.highlight,
+    //       CanvasTool.text,
+    //       CanvasTool.stepMarker,
+    //       CanvasTool.ruler,
+    //     ].contains(effectiveTool) ||
+    //     (selectedAnnotation != null &&
+    //         effectiveTool != CanvasTool.blur &&
+    //         effectiveTool != CanvasTool.crop &&
+    //         effectiveTool != CanvasTool.imagePatch);
     final showColor =
         [
           CanvasTool.pen,
@@ -267,6 +340,8 @@ class StylePicker extends StatelessWidget {
           CanvasTool.text,
           CanvasTool.stepMarker,
           CanvasTool.ruler,
+          CanvasTool.spotlight,
+          CanvasTool.magnifier,
         ].contains(effectiveTool) ||
         (selectedAnnotation != null &&
             effectiveTool != CanvasTool.blur &&
@@ -372,6 +447,8 @@ class StylePicker extends StatelessWidget {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: borderColor),
                 ),
+                // Gene - Dec, 26, 2026: shrink IconButton tap targets inside the 202px action bar so 5 buttons never overflow
+                // Old: each IconButton defaulted to MaterialTapTargetSize.padded (48px min width -> 240px > 202px).
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
@@ -383,6 +460,9 @@ class StylePicker extends StatelessWidget {
                           icon: const Icon(Icons.copy_rounded, size: 16),
                           color: textColor,
                           padding: EdgeInsets.zero,
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           constraints: const BoxConstraints(
                             minWidth: 32,
                             minHeight: 30,
@@ -400,6 +480,9 @@ class StylePicker extends StatelessWidget {
                           ),
                           color: textColor,
                           padding: EdgeInsets.zero,
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           constraints: const BoxConstraints(
                             minWidth: 32,
                             minHeight: 30,
@@ -417,6 +500,9 @@ class StylePicker extends StatelessWidget {
                           ),
                           color: textColor,
                           padding: EdgeInsets.zero,
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           constraints: const BoxConstraints(
                             minWidth: 32,
                             minHeight: 30,
@@ -434,6 +520,9 @@ class StylePicker extends StatelessWidget {
                             color: t.danger,
                           ),
                           padding: EdgeInsets.zero,
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           constraints: const BoxConstraints(
                             minWidth: 32,
                             minHeight: 30,
@@ -451,6 +540,9 @@ class StylePicker extends StatelessWidget {
                             color: subTextColor,
                           ),
                           padding: EdgeInsets.zero,
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           constraints: const BoxConstraints(
                             minWidth: 32,
                             minHeight: 30,
@@ -458,6 +550,96 @@ class StylePicker extends StatelessWidget {
                           onPressed: onDeselect,
                         ),
                       ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+
+            // Gene - Dec, 26, 2026: show multi-select alignment and distribution buttons
+            if (selectedCount >= 2 && onAlignSelected != null) ...[
+              Text(
+                'ALIGN & DISTRIBUTE ($selectedCount)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: subTextColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+                decoration: BoxDecoration(
+                  color: cardBg,
+                  borderRadius: BorderRadius.circular(t.radius),
+                  border: Border.all(color: borderColor, width: t.hairline),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _AlignMiniButton(
+                      icon: Icons.align_horizontal_left_rounded,
+                      tooltip: 'Align Left',
+                      color: textColor,
+                      onPressed: () => onAlignSelected!(AlignmentAxis.left),
+                    ),
+                    _AlignMiniButton(
+                      icon: Icons.align_horizontal_center_rounded,
+                      tooltip: 'Align Center Horizontally',
+                      color: textColor,
+                      onPressed: () => onAlignSelected!(AlignmentAxis.centerH),
+                    ),
+                    _AlignMiniButton(
+                      icon: Icons.align_horizontal_right_rounded,
+                      tooltip: 'Align Right',
+                      color: textColor,
+                      onPressed: () => onAlignSelected!(AlignmentAxis.right),
+                    ),
+                    _AlignMiniButton(
+                      icon: Icons.align_vertical_top_rounded,
+                      tooltip: 'Align Top',
+                      color: textColor,
+                      onPressed: () => onAlignSelected!(AlignmentAxis.top),
+                    ),
+                    _AlignMiniButton(
+                      icon: Icons.align_vertical_center_rounded,
+                      tooltip: 'Align Middle Vertically',
+                      color: textColor,
+                      onPressed: () => onAlignSelected!(AlignmentAxis.middleV),
+                    ),
+                    _AlignMiniButton(
+                      icon: Icons.align_vertical_bottom_rounded,
+                      tooltip: 'Align Bottom',
+                      color: textColor,
+                      onPressed: () => onAlignSelected!(AlignmentAxis.bottom),
+                    ),
+                    Container(width: 1, height: 16, color: borderColor),
+                    _AlignMiniButton(
+                      icon: Icons.horizontal_distribute_rounded,
+                      tooltip: 'Distribute Horizontally',
+                      color: selectedCount >= 3 && onDistributeSelected != null
+                          ? textColor
+                          : t.inkFaint,
+                      onPressed:
+                          selectedCount >= 3 && onDistributeSelected != null
+                          ? () =>
+                                onDistributeSelected!(DistributeAxis.horizontal)
+                          : null,
+                    ),
+                    _AlignMiniButton(
+                      icon: Icons.vertical_distribute_rounded,
+                      tooltip: 'Distribute Vertically',
+                      color: selectedCount >= 3 && onDistributeSelected != null
+                          ? textColor
+                          : t.inkFaint,
+                      onPressed:
+                          selectedCount >= 3 && onDistributeSelected != null
+                          ? () => onDistributeSelected!(DistributeAxis.vertical)
+                          : null,
+                    ),
                   ],
                 ),
               ),
@@ -1041,8 +1223,251 @@ class StylePicker extends StatelessWidget {
               const SizedBox(height: 16),
             ],
 
+            // Gene - Dec, 26, 2026: spotlight shape and dim opacity controls
+            if (effectiveTool == CanvasTool.spotlight) ...[
+              Text(
+                'SPOTLIGHT SHAPE',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: subTextColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: _ShapeToggleChip(
+                      label: 'Rectangle',
+                      icon: Icons.crop_square_rounded,
+                      isSelected: effectiveShapeKind == ShapeKind.rectangle,
+                      onTap: () =>
+                          onShapeKindChanged?.call(ShapeKind.rectangle),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _ShapeToggleChip(
+                      label: 'Ellipse',
+                      icon: Icons.circle_outlined,
+                      isSelected: effectiveShapeKind == ShapeKind.ellipse,
+                      onTap: () => onShapeKindChanged?.call(ShapeKind.ellipse),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'DIM OPACITY',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: subTextColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      '${(dimOpacity * 100).round()}%',
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SliderTheme(
+                data: sliderThemeData,
+                child: Slider(
+                  value: dimOpacity.clamp(
+                    Annotation.minDimOpacity,
+                    Annotation.maxDimOpacity,
+                  ),
+                  min: Annotation.minDimOpacity,
+                  max: Annotation.maxDimOpacity,
+                  onChanged: onDimOpacityChanged,
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+
+            // Gene - Dec, 26, 2026: magnifier lens shape, zoom level, and reset target controls
+            if (effectiveTool == CanvasTool.magnifier) ...[
+              Text(
+                'LENS SHAPE',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: subTextColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: _ShapeToggleChip(
+                      label: 'Ellipse',
+                      icon: Icons.circle_outlined,
+                      isSelected: effectiveShapeKind == ShapeKind.ellipse,
+                      onTap: () => onShapeKindChanged?.call(ShapeKind.ellipse),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _ShapeToggleChip(
+                      label: 'Rectangle',
+                      icon: Icons.crop_square_rounded,
+                      isSelected: effectiveShapeKind == ShapeKind.rectangle,
+                      onTap: () =>
+                          onShapeKindChanged?.call(ShapeKind.rectangle),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'ZOOM LEVEL',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: subTextColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      '${magnification.toStringAsFixed(1)}x',
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  for (final entry in const [
+                    (label: '1.5x', zoom: 1.5),
+                    (label: '2x', zoom: 2.0),
+                    (label: '3x', zoom: 3.0),
+                    (label: '4x', zoom: 4.0),
+                  ]) ...[
+                    if (entry.zoom != 1.5) const SizedBox(width: 6),
+                    Expanded(
+                      child: _RadiusPresetChip(
+                        label: entry.label,
+                        radius: entry.zoom,
+                        isSelected: (magnification - entry.zoom).abs() < 0.05,
+                        onSelect: (z) => onMagnificationChanged?.call(z),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              SliderTheme(
+                data: sliderThemeData,
+                child: Slider(
+                  value: magnification.clamp(
+                    Annotation.minMagnification,
+                    Annotation.maxMagnification,
+                  ),
+                  min: Annotation.minMagnification,
+                  max: Annotation.maxMagnification,
+                  divisions: 10,
+                  onChanged: onMagnificationChanged,
+                ),
+              ),
+              if (selectedAnnotation?.tool == CanvasTool.magnifier &&
+                  selectedAnnotation?.controlPoint != null &&
+                  onResetMagnifierTarget != null) ...[
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    icon: Icon(
+                      Icons.center_focus_strong_rounded,
+                      size: 14,
+                      color: textColor,
+                    ),
+                    label: Text(
+                      'Center Lens',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: textColor,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: borderColor, width: t.hairline),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(t.radius),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                    ),
+                    onPressed: onResetMagnifierTarget,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+            ],
+
             // Primary Color Swatches Grid (for tools that use color)
             if (showColor) ...[
+              // Gene - Dec, 26, 2026: label color header for spotlight and magnifier
+              // Old:
+              // Text(
+              //   effectiveTool == CanvasTool.text
+              //       ? 'TEXT COLOR'
+              //       : (effectiveTool == CanvasTool.highlight
+              //             ? 'HIGHLIGHTER TINT'
+              //             : (effectiveTool == CanvasTool.stepMarker
+              //                   ? 'BADGE COLOR'
+              //                   : 'COLOR')),
               Text(
                 effectiveTool == CanvasTool.text
                     ? 'TEXT COLOR'
@@ -1050,7 +1475,11 @@ class StylePicker extends StatelessWidget {
                           ? 'HIGHLIGHTER TINT'
                           : (effectiveTool == CanvasTool.stepMarker
                                 ? 'BADGE COLOR'
-                                : 'COLOR')),
+                                : (effectiveTool == CanvasTool.spotlight
+                                      ? 'BORDER COLOR'
+                                      : (effectiveTool == CanvasTool.magnifier
+                                            ? 'FRAME COLOR'
+                                            : 'COLOR')))),
                 style: TextStyle(
                   color: subTextColor,
                   fontSize: 11,
@@ -1629,6 +2058,38 @@ class StylePicker extends StatelessWidget {
                   height: 1.3,
                 ),
               ),
+              // Gene - Dec, 26, 2026: add Auto-Redact (OCR) trigger inside Blur section
+              if (onAutoRedact != null) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    icon: Icon(
+                      Icons.auto_fix_high_rounded,
+                      size: 15,
+                      color: textColor,
+                    ),
+                    label: Text(
+                      'Auto-Redact (OCR)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: textColor,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: borderColor, width: t.hairline),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(t.radius),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                    ),
+                    onPressed: onAutoRedact,
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
             ],
 
@@ -2027,6 +2488,89 @@ class StylePicker extends StatelessWidget {
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AlignMiniButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final Color color;
+  final VoidCallback? onPressed;
+
+  const _AlignMiniButton({
+    required this.icon,
+    required this.tooltip,
+    required this.color,
+    this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(4),
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: Center(child: Icon(icon, size: 15, color: color)),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ShapeToggleChip extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool isSelected;
+  final VoidCallback onTap;
+
+  const _ShapeToggleChip({
+    required this.label,
+    required this.icon,
+    required this.isSelected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final t = SnipTheme.of(context);
+    final fg = t.controlForeground(active: isSelected);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(t.radius),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+          decoration: t.controlDecoration(active: isSelected),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 14, color: fg),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 11,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

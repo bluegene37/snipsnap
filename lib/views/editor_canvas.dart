@@ -27,6 +27,8 @@ import '../utils/framing_edge_sampler.dart';
 import '../utils/framing_layout.dart';
 import '../utils/image_eviction.dart';
 import '../utils/image_operations.dart';
+// Gene - Dec, 26, 2026: import snap guide engine for live drag alignment
+import '../utils/snap_guide_engine.dart';
 import '../utils/snip_theme.dart';
 import 'components/annotation_renderer.dart';
 import 'components/framing_renderer.dart';
@@ -320,6 +322,11 @@ class EditorCanvas extends StatefulWidget {
   final ValueChanged<CanvasTool>? onToolSelected;
   // Gene - Nov, 23, 2026: Optional inbound selection ID and action callbacks so MainScreen & canvas action pill stay synchronized.
   final String? selectedAnnotationId;
+  // Gene - Dec, 26, 2026: optional multi-select IDs, change callback, and spotlight/magnifier defaults
+  final Set<String> selectedAnnotationIds;
+  final ValueChanged<Set<String>>? onSelectedAnnotationIdsChanged;
+  final double magnification;
+  final double dimOpacity;
   final VoidCallback? onDeleteSelected;
   final VoidCallback? onBringToFront;
   final VoidCallback? onSendToBack;
@@ -421,6 +428,11 @@ class EditorCanvas extends StatefulWidget {
     required this.activeTool,
     this.onToolSelected,
     this.selectedAnnotationId,
+    // Gene - Dec, 26, 2026: wire multi-select, magnification, and dimOpacity params
+    this.selectedAnnotationIds = const <String>{},
+    this.onSelectedAnnotationIdsChanged,
+    this.magnification = 2.0,
+    this.dimOpacity = 0.60,
     this.onDeleteSelected,
     this.onBringToFront,
     this.onSendToBack,
@@ -495,6 +507,8 @@ enum _AnnHandle {
   startPoint,
   endPoint,
   stepScale,
+  // Gene - Dec, 26, 2026: add magnifier source target handle
+  magnifierTarget,
 }
 
 enum _CropHandle {
@@ -644,6 +658,12 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
 
   // Selection / transform state
   String? _selectedAnnotationId;
+  // Gene - Dec, 26, 2026: track multi-select IDs, Shift+Drag marquee, group drag origins, and live snap guides
+  Set<String> _selectedAnnotationIds = <String>{};
+  Rect? _multiSelectMarquee;
+  List<SnapGuideLine> _activeSnapGuides = const [];
+  Map<String, Annotation> _groupDragOrigins = const {};
+  Rect? _groupDragOriginUnionBounds;
   bool _isDraggingAnnotation = false;
   bool _isResizingAnnotation = false;
   bool _isRotatingAnnotation = false;
@@ -737,6 +757,20 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     // Gene - Dec, 26, 2026: load custom framing backdrop image if configured on mount
     _syncBackdropImage();
     _syncPatchImages();
+    // Gene - Dec, 26, 2026: seed initial multi-select state from widget props
+    if (widget.selectedAnnotationIds.isNotEmpty) {
+      final valid = _filterSelectableIds(widget.selectedAnnotationIds);
+      _selectedAnnotationIds = valid;
+      _selectedAnnotationId =
+          widget.selectedAnnotationId != null &&
+              valid.contains(widget.selectedAnnotationId)
+          ? widget.selectedAnnotationId
+          : (valid.isNotEmpty ? valid.last : null);
+    } else if (widget.selectedAnnotationId != null) {
+      final valid = _filterSelectableIds({widget.selectedAnnotationId!});
+      _selectedAnnotationIds = valid;
+      _selectedAnnotationId = valid.isNotEmpty ? valid.first : null;
+    }
     _transformationController = TransformationController();
     if (widget.zoomScale != 1.0) {
       // Post-frame: the viewport has no size until it has been laid out, and
@@ -827,22 +861,64 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
 
     // A different list from the parent is authoritative: the only override
     // that should outlive a build is one belonging to a gesture still running.
+    // Gene - Dec, 26, 2026: also guard live annotations while dragging magnifier target
+    // Old:
+    // if (!identical(oldWidget.annotations, widget.annotations) &&
+    //     !_isDraggingAnnotation &&
+    //     !_isResizingAnnotation &&
+    //     !_isRotatingAnnotation &&
+    //     _currentAnnHandle != _AnnHandle.curve) {
+    //   _liveAnnotations = null;
+    // }
     if (!identical(oldWidget.annotations, widget.annotations) &&
         !_isDraggingAnnotation &&
         !_isResizingAnnotation &&
         !_isRotatingAnnotation &&
-        _currentAnnHandle != _AnnHandle.curve) {
+        _currentAnnHandle != _AnnHandle.curve &&
+        _currentAnnHandle != _AnnHandle.magnifierTarget) {
       _liveAnnotations = null;
     }
 
     // Gene - Nov, 27, 2026: Preserve parent-assigned selection when switching to Select alongside a newly inserted annotation (e.g. imagePatch).
+    // Gene - Dec, 26, 2026: sync multi-select IDs alongside selectedAnnotationId and drop hidden/locked items
+    // Old:
+    // final parentAssignedNewSelection =
+    //     oldWidget.selectedAnnotationId != widget.selectedAnnotationId &&
+    //     widget.selectedAnnotationId != null;
+    //
+    // // Gene - Nov, 23, 2026: Sync parent-driven selection changes (e.g., StylePicker Deselect or Duplicate) to canvas selection chrome.
+    // if (oldWidget.selectedAnnotationId != widget.selectedAnnotationId) {
+    //   _selectedAnnotationId = widget.selectedAnnotationId;
+    //   if (_selectedAnnotationId == null) {
+    //     _isDraggingAnnotation = false;
+    //     _isResizingAnnotation = false;
+    //     _isRotatingAnnotation = false;
+    //     _currentAnnHandle = _AnnHandle.none;
+    //     _gestureOrigin = null;
+    //   } else if (_floatingSelectionRect != null && !_hasExtractedSelection) {
+    //     _floatingSelectionRect = null;
+    //     _floatingSelectionOriginRect = null;
+    //     _selectionMarquee = null;
+    //   }
+    // }
+    final idsChanged = !setEquals(
+      oldWidget.selectedAnnotationIds,
+      widget.selectedAnnotationIds,
+    );
+    final idChanged =
+        oldWidget.selectedAnnotationId != widget.selectedAnnotationId;
     final parentAssignedNewSelection =
-        oldWidget.selectedAnnotationId != widget.selectedAnnotationId &&
-        widget.selectedAnnotationId != null;
+        (idChanged && widget.selectedAnnotationId != null) ||
+        (idsChanged && widget.selectedAnnotationIds.isNotEmpty);
 
-    // Gene - Nov, 23, 2026: Sync parent-driven selection changes (e.g., StylePicker Deselect or Duplicate) to canvas selection chrome.
-    if (oldWidget.selectedAnnotationId != widget.selectedAnnotationId) {
-      _selectedAnnotationId = widget.selectedAnnotationId;
+    if (idsChanged) {
+      final valid = _filterSelectableIds(widget.selectedAnnotationIds);
+      _selectedAnnotationIds = valid;
+      _selectedAnnotationId =
+          widget.selectedAnnotationId != null &&
+              valid.contains(widget.selectedAnnotationId)
+          ? widget.selectedAnnotationId
+          : (valid.isNotEmpty ? valid.last : null);
       if (_selectedAnnotationId == null) {
         _isDraggingAnnotation = false;
         _isResizingAnnotation = false;
@@ -853,6 +929,59 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         _floatingSelectionRect = null;
         _floatingSelectionOriginRect = null;
         _selectionMarquee = null;
+      }
+    } else if (idChanged) {
+      if (widget.selectedAnnotationId == null) {
+        _selectedAnnotationId = null;
+        _selectedAnnotationIds = <String>{};
+        _isDraggingAnnotation = false;
+        _isResizingAnnotation = false;
+        _isRotatingAnnotation = false;
+        _currentAnnHandle = _AnnHandle.none;
+        _gestureOrigin = null;
+      } else {
+        // Gene - Dec, 26, 2026: keep multi-select intact when a single-select-only parent echoes back the primary ID
+        // Old:
+        // final valid = _filterSelectableIds({widget.selectedAnnotationId!});
+        // _selectedAnnotationIds = valid;
+        // _selectedAnnotationId = valid.isNotEmpty ? valid.first : null;
+        final keepExistingGroup =
+            widget.onSelectedAnnotationIdsChanged == null &&
+            widget.selectedAnnotationIds.isEmpty &&
+            widget.selectedAnnotationId == _selectedAnnotationId &&
+            _selectedAnnotationIds.contains(_selectedAnnotationId);
+        if (!keepExistingGroup) {
+          final valid = _filterSelectableIds({widget.selectedAnnotationId!});
+          _selectedAnnotationIds = valid;
+          _selectedAnnotationId = valid.isNotEmpty ? valid.first : null;
+        }
+        if (_floatingSelectionRect != null && !_hasExtractedSelection) {
+          _floatingSelectionRect = null;
+          _floatingSelectionOriginRect = null;
+          _selectionMarquee = null;
+        }
+      }
+    } else if (!identical(oldWidget.annotations, widget.annotations) &&
+        !_isDraggingAnnotation &&
+        !_isResizingAnnotation &&
+        !_isRotatingAnnotation &&
+        _currentAnnHandle == _AnnHandle.none &&
+        _selectedAnnotationIds.isNotEmpty) {
+      final pruned = _filterSelectableIds(_selectedAnnotationIds);
+      if (!setEquals(pruned, _selectedAnnotationIds)) {
+        _selectedAnnotationIds = pruned;
+        _selectedAnnotationId =
+            _selectedAnnotationId != null &&
+                pruned.contains(_selectedAnnotationId)
+            ? _selectedAnnotationId
+            : (pruned.isNotEmpty ? pruned.last : null);
+        final nextIds = Set<String>.unmodifiable(pruned);
+        final nextPrimary = _selectedAnnotation;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          widget.onSelectedAnnotationIdsChanged?.call(nextIds);
+          _notifySelectAnnotation(nextPrimary);
+        });
       }
     }
 
@@ -903,8 +1032,14 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       //     if (mounted) callback(null);
       //   });
       // }
+      // Gene - Dec, 26, 2026: also clear multi-select, marquee, and snap guides on tool change
+      _multiSelectMarquee = null;
+      _activeSnapGuides = const [];
+      _groupDragOrigins = const {};
+      _groupDragOriginUnionBounds = null;
       if (!parentAssignedNewSelection) {
         _selectedAnnotationId = null;
+        _selectedAnnotationIds = <String>{};
       }
       if (widget.activeTool != CanvasTool.crop) {
         _activeCropRect = null;
@@ -912,9 +1047,12 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       }
       if (!parentAssignedNewSelection) {
         final callback = widget.onSelectAnnotation;
-        if (callback != null) {
+        final idsCallback = widget.onSelectedAnnotationIdsChanged;
+        if (callback != null || idsCallback != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) callback(null);
+            if (!mounted) return;
+            callback?.call(null);
+            idsCallback?.call(const <String>{});
           });
         }
       }
@@ -1050,14 +1188,25 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     _hoverColor = null;
     _hoverPixelPos = null;
 
-    final hadSelection = _selectedAnnotationId != null;
+    // Gene - Dec, 26, 2026: clear multi-select, marquee, and snap guides on capture switch
+    _multiSelectMarquee = null;
+    _activeSnapGuides = const [];
+    _groupDragOrigins = const {};
+    _groupDragOriginUnionBounds = null;
+    final hadSelection =
+        _selectedAnnotationId != null || _selectedAnnotationIds.isNotEmpty;
     _selectedAnnotationId = null;
-    if (hadSelection && widget.onSelectAnnotation != null) {
+    _selectedAnnotationIds = <String>{};
+    if (hadSelection &&
+        (widget.onSelectAnnotation != null ||
+            widget.onSelectedAnnotationIdsChanged != null)) {
       // The parent's `_selectedAnnotationId` still points at an annotation
       // belonging to the previous capture; post-frame because this runs during
       // the parent's own build.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) widget.onSelectAnnotation!(null);
+        if (!mounted) return;
+        widget.onSelectAnnotation?.call(null);
+        widget.onSelectedAnnotationIdsChanged?.call(const <String>{});
       });
     }
 
@@ -1098,11 +1247,22 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     _selectionGestureOriginRect = null;
     _isPanningView = false;
 
-    final hadSelection = _selectedAnnotationId != null;
+    // Gene - Dec, 26, 2026: clear multi-select, marquee, and snap guides on undo/redo
+    _multiSelectMarquee = null;
+    _activeSnapGuides = const [];
+    _groupDragOrigins = const {};
+    _groupDragOriginUnionBounds = null;
+    final hadSelection =
+        _selectedAnnotationId != null || _selectedAnnotationIds.isNotEmpty;
     _selectedAnnotationId = null;
-    if (hadSelection && widget.onSelectAnnotation != null) {
+    _selectedAnnotationIds = <String>{};
+    if (hadSelection &&
+        (widget.onSelectAnnotation != null ||
+            widget.onSelectedAnnotationIdsChanged != null)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) widget.onSelectAnnotation!(null);
+        if (!mounted) return;
+        widget.onSelectAnnotation?.call(null);
+        widget.onSelectedAnnotationIdsChanged?.call(const <String>{});
       });
     }
   }
@@ -2025,13 +2185,97 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   // Selection helpers
   // ---------------------------------------------------------------------------
 
+  // Gene - Dec, 26, 2026: filter selectable IDs, sync multi-select state, and ignore hidden/locked items
+  bool _isIdSelectable(String id, {List<Annotation> extraAllowed = const []}) {
+    for (final a in _sourceAnnotations) {
+      if (a.id == id) return !a.isHidden && !a.isLocked;
+    }
+    for (final a in extraAllowed) {
+      if (a.id == id) return !a.isHidden && !a.isLocked;
+    }
+    return false;
+  }
+
+  Set<String> _filterSelectableIds(
+    Iterable<String> ids, {
+    List<Annotation> extraAllowed = const [],
+  }) {
+    final out = <String>{};
+    for (final id in ids) {
+      if (_isIdSelectable(id, extraAllowed: extraAllowed)) {
+        out.add(id);
+      }
+    }
+    return out;
+  }
+
+  List<Annotation> get _selectedCanvasAnnotations {
+    if (_selectedAnnotationIds.isEmpty) return const [];
+    return _canvasAnnotations
+        .where(
+          (a) =>
+              !a.isHidden &&
+              !a.isLocked &&
+              _selectedAnnotationIds.contains(a.id),
+        )
+        .toList();
+  }
+
+  void _setSelection(
+    Set<String> ids, {
+    String? primary,
+    List<Annotation> extraAllowed = const [],
+    bool notifySingle = true,
+  }) {
+    final filtered = _filterSelectableIds(ids, extraAllowed: extraAllowed);
+    final nextPrimary = (primary != null && filtered.contains(primary))
+        ? primary
+        : (filtered.isNotEmpty ? filtered.last : null);
+    setState(() {
+      _selectedAnnotationIds = filtered;
+      _selectedAnnotationId = nextPrimary;
+    });
+    widget.onSelectedAnnotationIdsChanged?.call(
+      Set<String>.unmodifiable(_selectedAnnotationIds),
+    );
+    if (!notifySingle) return;
+    Annotation? primaryAnn;
+    if (nextPrimary != null) {
+      for (final a in _canvasAnnotations) {
+        if (a.id == nextPrimary) {
+          primaryAnn = a;
+          break;
+        }
+      }
+      if (primaryAnn == null) {
+        for (final a in extraAllowed) {
+          if (a.id == nextPrimary) {
+            primaryAnn = a;
+            break;
+          }
+        }
+      }
+    }
+    _notifySelectAnnotation(primaryAnn);
+  }
+
   /// The selected annotation **in canvas space** — every caller (handle
   /// hit-testing, nudging, rotation, the selection chrome) works in canvas
   /// coordinates, and `_replaceAnnotation` converts back on the way out.
+  // Old:
+  // Annotation? get _selectedAnnotation {
+  //   if (_selectedAnnotationId == null) return null;
+  //   for (final a in _canvasAnnotations) {
+  //     if (a.id == _selectedAnnotationId) return a;
+  //   }
+  //   return null;
+  // }
   Annotation? get _selectedAnnotation {
     if (_selectedAnnotationId == null) return null;
     for (final a in _canvasAnnotations) {
-      if (a.id == _selectedAnnotationId) return a;
+      if (a.id == _selectedAnnotationId && !a.isHidden && !a.isLocked) {
+        return a;
+      }
     }
     return null;
   }
@@ -2049,25 +2293,28 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     // Gene - Nov, 20, 2026: Pass _viewScale into hit-testing & handle probing so selection feels identical at every zoom level.
     // Precise geometry first: never pick a giant shape because its hollow
     // center happens to enclose a stroke sitting inside it.
+    // Gene - Dec, 26, 2026: skip hidden and locked annotations during hit testing
     for (int i = canvasAnnotations.length - 1; i >= 0; i--) {
-      if (AnnotationRenderer.hitTest(canvasAnnotations[i], pos, viewScale: s)) {
-        return canvasAnnotations[i];
+      final ann = canvasAnnotations[i];
+      if (ann.isHidden || ann.isLocked) continue;
+      if (AnnotationRenderer.hitTest(ann, pos, viewScale: s)) {
+        return ann;
       }
     }
     // Loose bounding-box fallback only if nothing was hit directly.
     for (int i = canvasAnnotations.length - 1; i >= 0; i--) {
-      if (AnnotationRenderer.hitTestBounds(
-        canvasAnnotations[i],
-        pos,
-        viewScale: s,
-      )) {
-        return canvasAnnotations[i];
+      final ann = canvasAnnotations[i];
+      if (ann.isHidden || ann.isLocked) continue;
+      if (AnnotationRenderer.hitTestBounds(ann, pos, viewScale: s)) {
+        return ann;
       }
     }
     return null;
   }
 
   _AnnHandle _hitTestAnnotationHandles(Offset pos, Annotation ann) {
+    // Gene - Dec, 26, 2026: hidden and locked annotations expose no interactive handles
+    if (ann.isHidden || ann.isLocked) return _AnnHandle.none;
     final s = _viewScale;
     final local = AnnotationRenderer.toLocalSpace(ann, pos);
     // Old: const r = AnnotationRenderer.handleHitRadius;
@@ -2101,6 +2348,14 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         return _AnnHandle.body;
       }
       return _AnnHandle.none;
+    }
+
+    // Gene - Dec, 26, 2026: hit-test offset magnifier target before corners when pulled outside the lens
+    if (ann.tool == CanvasTool.magnifier && ann.controlPoint != null) {
+      final targetPos = AnnotationRenderer.magnifierTargetPosition(ann);
+      if ((pos - targetPos).distance <= r) {
+        return _AnnHandle.magnifierTarget;
+      }
     }
 
     final bounds = AnnotationRenderer.selectionRect(ann, viewScale: s);
@@ -2140,6 +2395,14 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     }
     if ((local - bounds.bottomRight).distance <= r) {
       return _AnnHandle.bottomRight;
+    }
+
+    // Gene - Dec, 26, 2026: hit-test centered magnifier target dot before the lens body
+    if (ann.tool == CanvasTool.magnifier) {
+      final targetPos = AnnotationRenderer.magnifierTargetPosition(ann);
+      if ((pos - targetPos).distance <= 10.0 / s) {
+        return _AnnHandle.magnifierTarget;
+      }
     }
 
     if (AnnotationRenderer.hitTest(ann, pos, viewScale: s)) {
@@ -2226,20 +2489,105 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     );
   }
 
-  // Gene - Nov, 23, 2026: Delegate canvas delete & z-order to parent when wired (ensuring step-marker resequencing & undo) and fix keyboard nudge persistence.
-  void _deleteSelectedAnnotation() {
-    if (_selectedAnnotationId == null) return;
-    if (widget.onDeleteSelected != null) {
-      setState(() => _selectedAnnotationId = null);
-      widget.onDeleteSelected!();
+  // Gene - Dec, 26, 2026: batch-update multiple canvas-space annotations in one list pass
+  void _replaceAnnotationsGroup(
+    Map<String, Annotation> updatedById, {
+    required bool live,
+    List<SnapGuideLine>? snapGuides,
+  }) {
+    if (updatedById.isEmpty) return;
+    if (widget.onAnnotationsLiveUpdated == null &&
+        widget.onAnnotationsUpdated == null) {
       return;
     }
-    if (widget.onAnnotationsUpdated == null) return;
+    final p = _projection;
+    if (!_canPlaceWrite(p)) return;
+    final source = _sourceAnnotations;
+    final list = List<Annotation>.from(source);
+    var changed = false;
+    for (int i = 0; i < list.length; i++) {
+      final existing = list[i];
+      if (existing.isHidden || existing.isLocked) continue;
+      final updated = updatedById[existing.id];
+      if (updated != null) {
+        list[i] = updated.mappedToImageSpace(p);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (live) {
+      setState(() {
+        _liveAnnotations = list;
+        if (snapGuides != null) {
+          _activeSnapGuides = snapGuides;
+        }
+      });
+      return;
+    }
+    _liveAnnotations = null;
+    if (snapGuides != null) {
+      _activeSnapGuides = snapGuides;
+    }
+    widget.onAnnotationsUpdated?.call(list);
+  }
+
+  // Gene - Nov, 23, 2026: Delegate canvas delete & z-order to parent when wired (ensuring step-marker resequencing & undo) and fix keyboard nudge persistence.
+  // Gene - Dec, 26, 2026: support group delete, duplicate, and nudge while skipping hidden and locked items
+  // Old:
+  // void _deleteSelectedAnnotation() {
+  //   if (_selectedAnnotationId == null) return;
+  //   if (widget.onDeleteSelected != null) {
+  //     setState(() => _selectedAnnotationId = null);
+  //     widget.onDeleteSelected!();
+  //     return;
+  //   }
+  //   if (widget.onAnnotationsUpdated == null) return;
+  //   final updated = widget.annotations
+  //       .where((a) => a.id != _selectedAnnotationId)
+  //       .toList();
+  //   setState(() => _selectedAnnotationId = null);
+  //   widget.onSelectAnnotation?.call(null);
+  //   widget.onAnnotationsUpdated!(updated);
+  // }
+  void _deleteSelectedAnnotation() {
+    final idsToDelete = _selectedAnnotationIds
+        .where((id) => _isIdSelectable(id))
+        .toSet();
+    if (idsToDelete.isEmpty &&
+        _selectedAnnotationId != null &&
+        _isIdSelectable(_selectedAnnotationId!)) {
+      idsToDelete.add(_selectedAnnotationId!);
+    }
+    if (idsToDelete.isEmpty) return;
+
+    // Gene - Dec, 26, 2026: route multi-delete through onDeleteSelected so MainScreen resequences step markers
+    // Old:
+    // if (idsToDelete.length == 1 && widget.onDeleteSelected != null) {
+    //   _setSelection(const <String>{}, notifySingle: false);
+    //   widget.onDeleteSelected!();
+    //   return;
+    // }
+    // if (widget.onAnnotationsUpdated == null) {
+    //   if (widget.onDeleteSelected != null) {
+    //     _setSelection(const <String>{}, notifySingle: false);
+    //     widget.onDeleteSelected!();
+    //   }
+    //   return;
+    // }
+    if (widget.onDeleteSelected != null) {
+      widget.onDeleteSelected!();
+      if (mounted) {
+        _setSelection(const <String>{}, notifySingle: false);
+      }
+      return;
+    }
+    if (widget.onAnnotationsUpdated == null) {
+      return;
+    }
     final updated = widget.annotations
-        .where((a) => a.id != _selectedAnnotationId)
+        .where((a) => a.isHidden || a.isLocked || !idsToDelete.contains(a.id))
         .toList();
-    setState(() => _selectedAnnotationId = null);
-    widget.onSelectAnnotation?.call(null);
+    _setSelection(const <String>{});
     widget.onAnnotationsUpdated!(updated);
   }
 
@@ -2293,27 +2641,84 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     _replaceAnnotation(ann.copyWith(rotation: 0.0), live: false);
   }
 
+  // Old:
+  // void _duplicateSelectedAnnotation() {
+  //   final ann = _selectedAnnotation;
+  //   if (ann == null) return;
+  //   // Gene - Nov, 20, 2026: Scale duplicate offset and selection scalar reporting by 1 / _viewScale.
+  //   // Old: const offset = Offset(16, 16);
+  //   final step = 20.0 / _viewScale;
+  //   final offset = Offset(step, step);
+  //   final clone = ann.translated(offset).copyWith(id: _uuid.v4());
+  //   _emitAnnotation(clone);
+  //   setState(() => _selectedAnnotationId = clone.id);
+  //   // Old: widget.onSelectAnnotation?.call(clone);
+  //   _notifySelectAnnotation(clone);
+  // }
+  //
+  // void _nudgeSelectedAnnotation(Offset delta) {
+  //   final ann = _selectedAnnotation;
+  //   if (ann == null) return;
+  //   // Old:
+  //   // _pushHistoryCheckpoint();
+  //   // _replaceAnnotation(ann.translated(delta), live: true);
+  //   _replaceAnnotation(ann.translated(delta), live: false);
+  // }
   void _duplicateSelectedAnnotation() {
-    final ann = _selectedAnnotation;
-    if (ann == null) return;
-    // Gene - Nov, 20, 2026: Scale duplicate offset and selection scalar reporting by 1 / _viewScale.
-    // Old: const offset = Offset(16, 16);
-    final step = 20.0 / _viewScale;
+    final targets = _selectedCanvasAnnotations;
+    if (targets.isEmpty) {
+      final ann = _selectedAnnotation;
+      if (ann == null) return;
+      final step = 20.0 / _viewScale;
+      final clone = ann.translated(Offset(step, step)).copyWith(id: _uuid.v4());
+      _emitAnnotation(clone);
+      _setSelection({clone.id}, primary: clone.id, extraAllowed: [clone]);
+      return;
+    }
+    if (targets.length == 1) {
+      final ann = targets.first;
+      final step = 20.0 / _viewScale;
+      final clone = ann.translated(Offset(step, step)).copyWith(id: _uuid.v4());
+      _emitAnnotation(clone);
+      _setSelection({clone.id}, primary: clone.id, extraAllowed: [clone]);
+      return;
+    }
+    if (widget.onAnnotationsUpdated == null) return;
+    final p = _projection;
+    if (!_canPlaceWrite(p)) return;
+    final step = 16.0 / _viewScale;
     final offset = Offset(step, step);
-    final clone = ann.translated(offset).copyWith(id: _uuid.v4());
-    _emitAnnotation(clone);
-    setState(() => _selectedAnnotationId = clone.id);
-    // Old: widget.onSelectAnnotation?.call(clone);
-    _notifySelectAnnotation(clone);
+    final clonesCanvas = targets
+        .map((a) => a.translated(offset).copyWith(id: _uuid.v4()))
+        .toList();
+    final clonesImage = clonesCanvas
+        .map((a) => a.mappedToImageSpace(p))
+        .toList();
+    widget.onAnnotationsUpdated!([...widget.annotations, ...clonesImage]);
+    final cloneIds = clonesCanvas.map((a) => a.id).toSet();
+    _setSelection(
+      cloneIds,
+      primary: clonesCanvas.last.id,
+      extraAllowed: clonesCanvas,
+    );
   }
 
   void _nudgeSelectedAnnotation(Offset delta) {
-    final ann = _selectedAnnotation;
-    if (ann == null) return;
-    // Old:
-    // _pushHistoryCheckpoint();
-    // _replaceAnnotation(ann.translated(delta), live: true);
-    _replaceAnnotation(ann.translated(delta), live: false);
+    final targets = _selectedCanvasAnnotations;
+    if (targets.isEmpty) {
+      final ann = _selectedAnnotation;
+      if (ann == null) return;
+      _replaceAnnotation(ann.translated(delta), live: false);
+      return;
+    }
+    if (targets.length == 1) {
+      _replaceAnnotation(targets.first.translated(delta), live: false);
+      return;
+    }
+    final updatedById = <String, Annotation>{
+      for (final a in targets) a.id: a.translated(delta),
+    };
+    _replaceAnnotationsGroup(updatedById, live: false);
   }
 
   // ---------------------------------------------------------------------------
@@ -2905,6 +3310,19 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   @override
   bool get hasShadow => widget.hasShadow;
 
+  // Gene - Dec, 26, 2026: return widget magnification and dimOpacity instead of temporary stubs
+  // Old:
+  // @override
+  // double get magnification => 2.0;
+  //
+  // @override
+  // double get dimOpacity => 0.60;
+  @override
+  double get magnification => widget.magnification;
+
+  @override
+  double get dimOpacity => widget.dimOpacity;
+
   @override
   double get fillTolerance => widget.fillTolerance;
 
@@ -2936,16 +3354,35 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
 
   @override
   void onSelectedAnnotationIdChanged(String? id) {
-    setState(() => _selectedAnnotationId = id);
-    // Mirrors what the inline implementation did and only what it did: selecting
-    // a *newly drawn* annotation told the parent, so the property panel opens on
-    // it and the toolbar adopts its style. Re-selecting an existing item (the
-    // fill bucket) and clearing the selection (crop) were both silent.
+    // Gene - Dec, 26, 2026: keep _selectedAnnotationIds in sync when tool handlers select or clear
+    // Old:
+    // setState(() => _selectedAnnotationId = id);
+    // // Mirrors what the inline implementation did and only what it did: selecting
+    // // a *newly drawn* annotation told the parent, so the property panel opens on
+    // // it and the toolbar adopts its style. Re-selecting an existing item (the
+    // // fill bucket) and clearing the selection (crop) were both silent.
+    // final added = _justAddedAnnotation;
+    // _justAddedAnnotation = null;
+    // if (id != null && added != null && added.id == id) {
+    //   // Gene - Nov, 20, 2026: Convert newly added annotation scalars back to screen pixels before updating property sliders.
+    //   // Old: widget.onSelectAnnotation?.call(added);
+    //   _notifySelectAnnotation(added);
+    // }
     final added = _justAddedAnnotation;
     _justAddedAnnotation = null;
-    if (id != null && added != null && added.id == id) {
-      // Gene - Nov, 20, 2026: Convert newly added annotation scalars back to screen pixels before updating property sliders.
-      // Old: widget.onSelectAnnotation?.call(added);
+    if (id == null) {
+      _setSelection(const <String>{}, notifySingle: false);
+      return;
+    }
+    final nextIds = <String>{id};
+    setState(() {
+      _selectedAnnotationIds = nextIds;
+      _selectedAnnotationId = id;
+    });
+    widget.onSelectedAnnotationIdsChanged?.call(
+      Set<String>.unmodifiable(nextIds),
+    );
+    if (added != null && added.id == id) {
       _notifySelectAnnotation(added);
     }
   }
@@ -3052,6 +3489,37 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     );
   }
 
+  // Gene - Dec, 26, 2026: snapshot selected unlocked annotations and union bounds before dragging
+  void _beginAnnotationDrag(Annotation primaryHit) {
+    _pushHistoryCheckpoint();
+    final selectable = _canvasAnnotations
+        .where(
+          (a) =>
+              !a.isHidden &&
+              !a.isLocked &&
+              _selectedAnnotationIds.contains(a.id),
+        )
+        .toList();
+    final origins = <String, Annotation>{for (final a in selectable) a.id: a};
+    if (origins.isEmpty && !primaryHit.isHidden && !primaryHit.isLocked) {
+      origins[primaryHit.id] = primaryHit;
+    }
+    Rect? unionBounds;
+    for (final a in origins.values) {
+      final b = AnnotationRenderer.boundingRect(a);
+      if (b == Rect.zero || b.isEmpty) continue;
+      unionBounds = unionBounds == null ? b : unionBounds.expandToInclude(b);
+    }
+    setState(() {
+      _gestureOrigin = primaryHit;
+      _groupDragOrigins = origins;
+      _groupDragOriginUnionBounds = unionBounds;
+      _activeSnapGuides = const [];
+      _isDraggingAnnotation = true;
+      _currentAnnHandle = _AnnHandle.body;
+    });
+  }
+
   void _onPanStart(DragStartDetails details) {
     if (widget.imagePath == null) return;
     _focusNode.requestFocus();
@@ -3130,7 +3598,13 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     //
     // A live floating selection outranks it: those two selections are mutually
     // exclusive in practice, and the marquee's own handles share this space.
-    final selected = _floatingSelectionRect == null
+    // Gene - Dec, 26, 2026: skip single-annotation handles while multiple items are selected and support magnifierTarget
+    // Old:
+    // final selected = _floatingSelectionRect == null
+    //     ? _selectedAnnotation
+    //     : null;
+    final selected =
+        (_floatingSelectionRect == null && _selectedAnnotationIds.length <= 1)
         ? _selectedAnnotation
         : null;
     if (selected != null) {
@@ -3169,7 +3643,9 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
           _isDraggingAnnotation = false;
           _isRotatingAnnotation = handle == _AnnHandle.rotate;
           _isResizingAnnotation =
-              !_isRotatingAnnotation && handle != _AnnHandle.curve;
+              !_isRotatingAnnotation &&
+              handle != _AnnHandle.curve &&
+              handle != _AnnHandle.magnifierTarget;
           _currentAnnHandle = handle;
         });
         return;
@@ -3198,54 +3674,114 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       }
 
       // 2. Check if an existing annotation was grabbed
+      // Gene - Dec, 26, 2026: preserve group selection when dragging a selected member and route Shift+Drag on empty space to multi-select marquee
+      // Old:
+      // final hit = hitTestAnnotation(pos);
+      // if (hit != null) {
+      //   _pushHistoryCheckpoint();
+      //   setState(() {
+      //     _selectedAnnotationId = hit.id;
+      //     _gestureOrigin = hit;
+      //     _isDraggingAnnotation = true;
+      //     _currentAnnHandle = _AnnHandle.body;
+      //   });
+      //   // Gene - Nov, 20, 2026: Report screen-space scalars via _notifySelectAnnotation so sliders match screen size.
+      //   // Old: widget.onSelectAnnotation?.call(hit);
+      //   _notifySelectAnnotation(hit);
+      //   return;
+      // }
+      //
+      // // 3. Start drag marquee box on image
+      // setState(() {
+      //   _selectedAnnotationId = null;
+      //   _drawStart = pos;
+      //   _selectionMarquee = Rect.fromPoints(pos, pos);
+      // });
+      // widget.onSelectAnnotation?.call(null);
+      // return;
       final hit = hitTestAnnotation(pos);
       if (hit != null) {
-        _pushHistoryCheckpoint();
-        setState(() {
-          _selectedAnnotationId = hit.id;
-          _gestureOrigin = hit;
-          _isDraggingAnnotation = true;
-          _currentAnnHandle = _AnnHandle.body;
-        });
-        // Gene - Nov, 20, 2026: Report screen-space scalars via _notifySelectAnnotation so sliders match screen size.
-        // Old: widget.onSelectAnnotation?.call(hit);
-        _notifySelectAnnotation(hit);
+        if (_isShiftDown) {
+          if (!_selectedAnnotationIds.contains(hit.id)) {
+            _setSelection({..._selectedAnnotationIds, hit.id}, primary: hit.id);
+          }
+          _beginAnnotationDrag(hit);
+        } else if (_selectedAnnotationIds.contains(hit.id) &&
+            _selectedAnnotationIds.length >= 2) {
+          _beginAnnotationDrag(hit);
+        } else {
+          _setSelection({hit.id}, primary: hit.id);
+          _beginAnnotationDrag(hit);
+        }
         return;
       }
 
-      // 3. Start drag marquee box on image
+      // 3. Shift+Drag on empty canvas starts multi-select marquee; unshifted starts Cut-and-Move.
+      if (_isShiftDown) {
+        setState(() {
+          _drawStart = pos;
+          _multiSelectMarquee = Rect.fromPoints(pos, pos);
+        });
+        return;
+      }
+
       setState(() {
-        _selectedAnnotationId = null;
         _drawStart = pos;
         _selectionMarquee = Rect.fromPoints(pos, pos);
       });
-      widget.onSelectAnnotation?.call(null);
+      _setSelection(const <String>{});
       return;
     }
 
     // Existing items can be grabbed directly with any tool active
+    // Old:
+    // final hit = hitTestAnnotation(pos);
+    // if (hit != null) {
+    //   _pushHistoryCheckpoint();
+    //   setState(() {
+    //     _selectedAnnotationId = hit.id;
+    //     _gestureOrigin = hit;
+    //     _isDraggingAnnotation = true;
+    //     _currentAnnHandle = _AnnHandle.body;
+    //   });
+    //   // Old: widget.onSelectAnnotation?.call(hit);
+    //   _notifySelectAnnotation(hit);
+    //   return;
+    // }
+    //
+    // setState(() {
+    //   _selectedAnnotationId = null;
+    //   _isDraggingAnnotation = false;
+    //   _isResizingAnnotation = false;
+    //   _isRotatingAnnotation = false;
+    //   _currentAnnHandle = _AnnHandle.none;
+    //   _gestureOrigin = null;
+    // });
     final hit = hitTestAnnotation(pos);
     if (hit != null) {
-      _pushHistoryCheckpoint();
-      setState(() {
-        _selectedAnnotationId = hit.id;
-        _gestureOrigin = hit;
-        _isDraggingAnnotation = true;
-        _currentAnnHandle = _AnnHandle.body;
-      });
-      // Old: widget.onSelectAnnotation?.call(hit);
-      _notifySelectAnnotation(hit);
+      if (_selectedAnnotationIds.contains(hit.id) &&
+          _selectedAnnotationIds.length >= 2) {
+        _beginAnnotationDrag(hit);
+      } else {
+        _setSelection({hit.id}, primary: hit.id);
+        _beginAnnotationDrag(hit);
+      }
       return;
     }
 
     setState(() {
       _selectedAnnotationId = null;
+      _selectedAnnotationIds = <String>{};
       _isDraggingAnnotation = false;
       _isResizingAnnotation = false;
       _isRotatingAnnotation = false;
       _currentAnnHandle = _AnnHandle.none;
       _gestureOrigin = null;
+      _groupDragOrigins = const {};
+      _groupDragOriginUnionBounds = null;
+      _activeSnapGuides = const [];
     });
+    widget.onSelectedAnnotationIdsChanged?.call(const <String>{});
 
     // Click-to-place tools are created on tap-up so a stray drag cannot spawn
     // duplicates. Their handlers do implement `onPanStart`, so the guard has to
@@ -3345,6 +3881,16 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       return;
     }
 
+    // Gene - Dec, 26, 2026: expand Shift+Drag multi-select marquee separately from Cut-and-Move
+    if (widget.activeTool == CanvasTool.select &&
+        _multiSelectMarquee != null &&
+        _drawStart != null) {
+      setState(() {
+        _multiSelectMarquee = Rect.fromPoints(_drawStart!, pos);
+      });
+      return;
+    }
+
     if (widget.activeTool == CanvasTool.select && _drawStart != null) {
       setState(() {
         _selectionMarquee = Rect.fromPoints(_drawStart!, pos);
@@ -3423,6 +3969,19 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       return;
     }
 
+    // Gene - Dec, 26, 2026: drag magnifier target handle clamped within the image rect
+    if (_currentAnnHandle == _AnnHandle.magnifierTarget && origin != null) {
+      final imgRect = _imageRect;
+      final clamped = imgRect.isEmpty
+          ? pos
+          : Offset(
+              pos.dx.clamp(imgRect.left, imgRect.right).toDouble(),
+              pos.dy.clamp(imgRect.top, imgRect.bottom).toDouble(),
+            );
+      _replaceAnnotation(origin.copyWith(controlPoint: clamped), live: true);
+      return;
+    }
+
     if (_currentAnnHandle == _AnnHandle.stepScale &&
         origin != null &&
         origin.startPoint != null) {
@@ -3455,6 +4014,19 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       return;
     }
 
+    // Gene - Dec, 26, 2026: move single or multi-selected items with live smart snap guides
+    // Old:
+    // if (_isDraggingAnnotation && origin != null) {
+    //   var delta = totalDelta;
+    //   if (_isShiftDown) {
+    //     // Lock movement to the dominant axis.
+    //     delta = delta.dx.abs() > delta.dy.abs()
+    //         ? Offset(delta.dx, 0)
+    //         : Offset(0, delta.dy);
+    //   }
+    //   _replaceAnnotation(origin.translated(delta), live: true);
+    //   return;
+    // }
     if (_isDraggingAnnotation && origin != null) {
       var delta = totalDelta;
       if (_isShiftDown) {
@@ -3462,6 +4034,37 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         delta = delta.dx.abs() > delta.dy.abs()
             ? Offset(delta.dx, 0)
             : Offset(0, delta.dy);
+      }
+      if (_groupDragOrigins.isNotEmpty && _groupDragOriginUnionBounds != null) {
+        final movingBounds = _groupDragOriginUnionBounds!.shift(delta);
+        final siblingBounds = <Rect>[];
+        for (final ann in _canvasAnnotations) {
+          if (ann.isHidden ||
+              ann.isLocked ||
+              _groupDragOrigins.containsKey(ann.id)) {
+            continue;
+          }
+          final b = AnnotationRenderer.boundingRect(ann);
+          if (b != Rect.zero && !b.isEmpty) siblingBounds.add(b);
+        }
+        final snap = SnapGuideEngine.computeDragSnap(
+          movingBounds: movingBounds,
+          imageRect: _imageRect,
+          siblingBounds: siblingBounds,
+          viewScale: _viewScale,
+          bypass: _isAltDown,
+        );
+        final snappedDelta = delta + snap.delta;
+        final updatedById = <String, Annotation>{
+          for (final entry in _groupDragOrigins.entries)
+            entry.key: entry.value.translated(snappedDelta),
+        };
+        _replaceAnnotationsGroup(
+          updatedById,
+          live: true,
+          snapGuides: snap.guides,
+        );
+        return;
       }
       _replaceAnnotation(origin.translated(delta), live: true);
       return;
@@ -3518,6 +4121,25 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       return;
     }
 
+    // Gene - Dec, 26, 2026: finish Shift+Drag multi-select marquee without triggering Cut-and-Move
+    if (widget.activeTool == CanvasTool.select && _multiSelectMarquee != null) {
+      final marquee = _multiSelectMarquee!;
+      final selectedIds = <String>{};
+      for (final ann in _canvasAnnotations) {
+        if (ann.isHidden || ann.isLocked) continue;
+        final b = AnnotationRenderer.boundingRect(ann);
+        if (b != Rect.zero && !b.isEmpty && b.overlaps(marquee)) {
+          selectedIds.add(ann.id);
+        }
+      }
+      setState(() {
+        _multiSelectMarquee = null;
+        _drawStart = null;
+      });
+      _setSelection(selectedIds);
+      return;
+    }
+
     if (widget.activeTool == CanvasTool.select && _selectionMarquee != null) {
       final marquee = _selectionMarquee!;
       // Gene - Nov, 20, 2026: Scale marquee minimum threshold by 1 / _viewScale.
@@ -3540,10 +4162,30 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       return;
     }
 
+    // Gene - Dec, 26, 2026: flush and clear magnifierTarget drag, group drag origins, and snap guides on release
+    // Old:
+    // if (_isRotatingAnnotation ||
+    //     _isResizingAnnotation ||
+    //     _isDraggingAnnotation ||
+    //     _currentAnnHandle == _AnnHandle.curve) {
+    //   final settled = _selectedAnnotation;
+    //   _flushLiveAnnotations();
+    //   setState(() {
+    //     _isRotatingAnnotation = false;
+    //     _isResizingAnnotation = false;
+    //     _isDraggingAnnotation = false;
+    //     _currentAnnHandle = _AnnHandle.none;
+    //     _gestureOrigin = null;
+    //   });
+    //   // Old: if (settled != null) widget.onSelectAnnotation?.call(settled);
+    //   if (settled != null) _notifySelectAnnotation(settled);
+    //   return;
+    // }
     if (_isRotatingAnnotation ||
         _isResizingAnnotation ||
         _isDraggingAnnotation ||
-        _currentAnnHandle == _AnnHandle.curve) {
+        _currentAnnHandle == _AnnHandle.curve ||
+        _currentAnnHandle == _AnnHandle.magnifierTarget) {
       final settled = _selectedAnnotation;
       _flushLiveAnnotations();
       setState(() {
@@ -3552,8 +4194,10 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         _isDraggingAnnotation = false;
         _currentAnnHandle = _AnnHandle.none;
         _gestureOrigin = null;
+        _groupDragOrigins = const {};
+        _groupDragOriginUnionBounds = null;
+        _activeSnapGuides = const [];
       });
-      // Old: if (settled != null) widget.onSelectAnnotation?.call(settled);
       if (settled != null) _notifySelectAnnotation(settled);
       return;
     }
@@ -3620,6 +4264,7 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     final hit = hitTestAnnotation(pos);
 
     // Gene - Nov, 23, 2026: Handle double-click before CanvasTool.select early-return so curved arrows straighten and text annotations open inline editing in any tool mode.
+    // Gene - Dec, 26, 2026: support double-tap reset on magnifier target and Shift+Click multi-select toggle
     if (_consumeDoubleTap(pos)) {
       final selected = _selectedAnnotation;
       if (selected != null &&
@@ -3629,9 +4274,16 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         _replaceAnnotation(selected.copyWith(controlPoint: null), live: false);
         return;
       }
+      if (selected != null &&
+          selected.tool == CanvasTool.magnifier &&
+          selected.controlPoint != null &&
+          _hitTestAnnotationHandles(pos, selected) ==
+              _AnnHandle.magnifierTarget) {
+        _replaceAnnotation(selected.copyWith(controlPoint: null), live: false);
+        return;
+      }
       if (hit != null && hit.tool == CanvasTool.text) {
-        setState(() => _selectedAnnotationId = hit.id);
-        _notifySelectAnnotation(hit);
+        _setSelection({hit.id}, primary: hit.id);
         _startInlineTextEdit(hit.startPoint ?? pos, existing: hit);
         return;
       }
@@ -3644,13 +4296,29 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         // `_commitFloatingSelection`.
         _commitFloatingSelection();
       }
-      if (hit != null) {
-        setState(() => _selectedAnnotationId = hit.id);
-        // Old: widget.onSelectAnnotation?.call(hit);
-        _notifySelectAnnotation(hit);
+      // Old:
+      // if (hit != null) {
+      //   setState(() => _selectedAnnotationId = hit.id);
+      //   // Old: widget.onSelectAnnotation?.call(hit);
+      //   _notifySelectAnnotation(hit);
+      // } else {
+      //   setState(() => _selectedAnnotationId = null);
+      //   widget.onSelectAnnotation?.call(null);
+      // }
+      if (_isShiftDown) {
+        if (hit != null) {
+          final next = Set<String>.from(_selectedAnnotationIds);
+          if (!next.remove(hit.id)) {
+            next.add(hit.id);
+            _setSelection(next, primary: hit.id);
+          } else {
+            _setSelection(next);
+          }
+        }
+      } else if (hit != null) {
+        _setSelection({hit.id}, primary: hit.id);
       } else {
-        setState(() => _selectedAnnotationId = null);
-        widget.onSelectAnnotation?.call(null);
+        _setSelection(const <String>{});
       }
       return;
     }
@@ -3676,9 +4344,11 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     }
 
     if (hit != null) {
-      setState(() => _selectedAnnotationId = hit.id);
-      // Old: widget.onSelectAnnotation?.call(hit);
-      _notifySelectAnnotation(hit);
+      // Old:
+      // setState(() => _selectedAnnotationId = hit.id);
+      // // Old: widget.onSelectAnnotation?.call(hit);
+      // _notifySelectAnnotation(hit);
+      _setSelection({hit.id}, primary: hit.id);
       return;
     }
 
@@ -3720,8 +4390,11 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         widget.onAnnotationsUpdated?.call(
           widget.annotations.where((a) => a.id != editingId).toList(),
         );
-        setState(() => _selectedAnnotationId = null);
-        widget.onSelectAnnotation?.call(null);
+        // Gene - Dec, 26, 2026: clear both single and multi selection when deleting empty text
+        // Old:
+        // setState(() => _selectedAnnotationId = null);
+        // widget.onSelectAnnotation?.call(null);
+        _setSelection(const <String>{});
       }
       _focusNode.requestFocus();
       return;
@@ -3746,10 +4419,17 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         pos,
       ).copyWith(text: text, endPoint: null);
       _emitAnnotation(annotation);
-      setState(() => _selectedAnnotationId = annotation.id);
-      // Gene - Nov, 20, 2026: Report screen-space scalars via _notifySelectAnnotation.
-      // Old: widget.onSelectAnnotation?.call(annotation);
-      _notifySelectAnnotation(annotation);
+      // Gene - Dec, 26, 2026: keep _selectedAnnotationIds synced when adding inline text
+      // Old:
+      // setState(() => _selectedAnnotationId = annotation.id);
+      // // Gene - Nov, 20, 2026: Report screen-space scalars via _notifySelectAnnotation.
+      // // Old: widget.onSelectAnnotation?.call(annotation);
+      // _notifySelectAnnotation(annotation);
+      _setSelection(
+        {annotation.id},
+        primary: annotation.id,
+        extraAllowed: [annotation],
+      );
     }
     _focusNode.requestFocus();
   }
@@ -3977,7 +4657,15 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     widget.onAnnotationsLiveUpdated?.call([...widget.annotations, patch]);
     // Selected on arrival, so the piece the user just dropped is the thing the
     // handles are on and one drag moves it again.
-    if (mounted) setState(() => _selectedAnnotationId = patch.id);
+    // Gene - Dec, 26, 2026: sync _selectedAnnotationIds when dropping a cut patch
+    // Old: if (mounted) setState(() => _selectedAnnotationId = patch.id);
+    if (mounted) {
+      setState(() {
+        _selectedAnnotationId = patch.id;
+        _selectedAnnotationIds = {patch.id};
+      });
+      widget.onSelectedAnnotationIdsChanged?.call({patch.id});
+    }
   }
 
   /// Ends the floating cut.
@@ -4484,7 +5172,13 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         _deleteFloatingSelection();
         return KeyEventResult.handled;
       }
-      if (_selectedAnnotationId != null) {
+      // Gene - Dec, 26, 2026: handle Delete/Backspace for both single and multi selection
+      // Old:
+      // if (_selectedAnnotationId != null) {
+      //   _deleteSelectedAnnotation();
+      //   return KeyEventResult.handled;
+      // }
+      if (_selectedAnnotationIds.isNotEmpty || _selectedAnnotationId != null) {
         _deleteSelectedAnnotation();
         return KeyEventResult.handled;
       }
@@ -4496,14 +5190,30 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         _commitFloatingSelection();
         return KeyEventResult.handled;
       }
+      // Gene - Dec, 26, 2026: clear multi-select, marquee, and snap guides on Escape
+      // Old:
+      // setState(() {
+      //   _selectedAnnotationId = null;
+      //   _activeCropRect = null;
+      //   _currentAnnotation = null;
+      //   _drawStart = null;
+      //   _selectionMarquee = null;
+      // });
+      // widget.onSelectAnnotation?.call(null);
       setState(() {
         _selectedAnnotationId = null;
+        _selectedAnnotationIds = <String>{};
         _activeCropRect = null;
         _currentAnnotation = null;
         _drawStart = null;
         _selectionMarquee = null;
+        _multiSelectMarquee = null;
+        _activeSnapGuides = const [];
+        _groupDragOrigins = const {};
+        _groupDragOriginUnionBounds = null;
       });
       widget.onSelectAnnotation?.call(null);
+      widget.onSelectedAnnotationIdsChanged?.call(const <String>{});
       widget.onToolSelected?.call(CanvasTool.select);
       return KeyEventResult.handled;
     }
@@ -4562,7 +5272,13 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         });
         return KeyEventResult.handled;
       }
-      if (_selectedAnnotationId != null) {
+      // Gene - Dec, 26, 2026: nudge all selected unlocked annotations
+      // Old:
+      // if (_selectedAnnotationId != null) {
+      //   _nudgeSelectedAnnotation(nudge * screenStep);
+      //   return KeyEventResult.handled;
+      // }
+      if (_selectedCanvasAnnotations.isNotEmpty) {
         _nudgeSelectedAnnotation(nudge * screenStep);
         return KeyEventResult.handled;
       }
@@ -4618,6 +5334,36 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
           return KeyEventResult.handled;
         }
       }
+      // Gene - Dec, 26, 2026: Cmd/Ctrl+A selects all visible unlocked annotations
+      if (key == LogicalKeyboardKey.keyA) {
+        // Old:
+        // final allIds = _sourceAnnotations
+        //     .where((a) => !a.isHidden && !a.isLocked)
+        //     .map((a) => a.id)
+        //     .toSet();
+        // if (_floatingSelectionRect != null && !_hasExtractedSelection) {
+        //   setState(() {
+        //     _floatingSelectionRect = null;
+        //     _floatingSelectionOriginRect = null;
+        //     _selectionMarquee = null;
+        //   });
+        // }
+        if (_hasExtractedSelection) {
+          unawaited(_commitFloatingSelection());
+        } else if (_floatingSelectionRect != null) {
+          setState(() {
+            _floatingSelectionRect = null;
+            _floatingSelectionOriginRect = null;
+            _selectionMarquee = null;
+          });
+        }
+        final allIds = _sourceAnnotations
+            .where((a) => !a.isHidden && !a.isLocked)
+            .map((a) => a.id)
+            .toSet();
+        _setSelection(allIds);
+        return KeyEventResult.handled;
+      }
       if (key == LogicalKeyboardKey.keyD) {
         _duplicateSelectedAnnotation();
         return KeyEventResult.handled;
@@ -4646,6 +5392,9 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       LogicalKeyboardKey.keyI: CanvasTool.colorPicker,
       LogicalKeyboardKey.keyC: CanvasTool.crop,
       LogicalKeyboardKey.keyE: CanvasTool.ocr,
+      // Gene - Dec, 26, 2026: add O and Z shortcuts for spotlight and magnifier
+      LogicalKeyboardKey.keyO: CanvasTool.spotlight,
+      LogicalKeyboardKey.keyZ: CanvasTool.magnifier,
     };
     final tool = toolKeys[key];
     if (tool != null) {
@@ -4721,6 +5470,8 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       case _AnnHandle.endPoint:
       case _AnnHandle.rotate:
       case _AnnHandle.curve:
+      // Gene - Dec, 26, 2026: grab cursor for magnifier target handle
+      case _AnnHandle.magnifierTarget:
         return SystemMouseCursors.grab;
       case _AnnHandle.body:
         return SystemMouseCursors.move;
@@ -4773,7 +5524,12 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
 
     MouseCursor next;
 
-    final selected = _selectedAnnotation;
+    // Gene - Dec, 26, 2026: only probe single-annotation handles when at most one item is selected
+    // Old:
+    // final selected = _selectedAnnotation;
+    final selected = _selectedAnnotationIds.length <= 1
+        ? _selectedAnnotation
+        : null;
     final handle = selected != null
         ? _hitTestAnnotationHandles(pos, selected)
         : _AnnHandle.none;
@@ -5135,15 +5891,32 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                                 final canvasAnnotations = _canvasAnnotationsFor(
                                   projection,
                                 );
+                                // Gene - Dec, 26, 2026: collect visible unlocked multi-selected annotations for overlay painting
+                                // Old:
+                                // Annotation? selectedCanvasAnn;
+                                // if (_selectedAnnotationId != null &&
+                                //     _selectedAnnotationId !=
+                                //         _editingAnnotationId) {
+                                //   for (final ann in canvasAnnotations) {
+                                //     if (ann.id == _selectedAnnotationId) {
+                                //       selectedCanvasAnn = ann;
+                                //       break;
+                                //     }
+                                //   }
+                                // }
                                 Annotation? selectedCanvasAnn;
-                                if (_selectedAnnotationId != null &&
-                                    _selectedAnnotationId !=
-                                        _editingAnnotationId) {
-                                  for (final ann in canvasAnnotations) {
-                                    if (ann.id == _selectedAnnotationId) {
-                                      selectedCanvasAnn = ann;
-                                      break;
-                                    }
+                                final multiSelectedCanvasAnns = <Annotation>[];
+                                for (final ann in canvasAnnotations) {
+                                  if (ann.isHidden ||
+                                      ann.isLocked ||
+                                      ann.id == _editingAnnotationId) {
+                                    continue;
+                                  }
+                                  if (ann.id == _selectedAnnotationId) {
+                                    selectedCanvasAnn = ann;
+                                  }
+                                  if (_selectedAnnotationIds.contains(ann.id)) {
+                                    multiSelectedCanvasAnns.add(ann);
                                   }
                                 }
                                 // Gene - Dec, 26, 2026: clip committed annotations to the card content RRect when framed while leaving active selection handles unclipped
@@ -5274,6 +6047,12 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                                                   _currentAnnotation,
                                               selectedAnnotation:
                                                   selectedCanvasAnn,
+                                              // Gene - Dec, 26, 2026: pass multi-select items, marquee, and snap guides to overlay painter
+                                              multiSelectedAnnotations:
+                                                  multiSelectedCanvasAnns,
+                                              multiSelectMarquee:
+                                                  _multiSelectMarquee,
+                                              snapGuides: _activeSnapGuides,
                                               baseImage: _baseImage,
                                               imageRect: projection.isValid
                                                   ? projection.imageRect
@@ -5429,11 +6208,19 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
             );
             final projection = _projectionFor(liveCanvasSize);
             final canvasAnnotations = _canvasAnnotationsFor(projection);
+            // Gene - Dec, 26, 2026: hide single-item action bar during magnifierTarget drag or multi-select
+            // Old:
+            // final isTransforming =
+            //     _isDraggingAnnotation ||
+            //     _isResizingAnnotation ||
+            //     _isRotatingAnnotation ||
+            //     _currentAnnHandle == _AnnHandle.curve;
             final isTransforming =
                 _isDraggingAnnotation ||
                 _isResizingAnnotation ||
                 _isRotatingAnnotation ||
-                _currentAnnHandle == _AnnHandle.curve;
+                _currentAnnHandle == _AnnHandle.curve ||
+                _currentAnnHandle == _AnnHandle.magnifierTarget;
 
             Annotation? editingCanvasAnn;
             if (_inlineTextPos != null && _editingAnnotationId != null) {
@@ -5450,11 +6237,14 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
 
             Annotation? selectedCanvasAnn;
             if (!isTransforming &&
+                _selectedAnnotationIds.length <= 1 &&
                 _selectedAnnotationId != null &&
                 _selectedAnnotationId != _editingAnnotationId &&
                 projection.isValid) {
               for (final ann in canvasAnnotations) {
-                if (ann.id == _selectedAnnotationId) {
+                if (ann.id == _selectedAnnotationId &&
+                    !ann.isHidden &&
+                    !ann.isLocked) {
                   selectedCanvasAnn = ann;
                   break;
                 }
@@ -7315,6 +8105,10 @@ class _ActiveOverlayPainter extends CustomPainter {
   final SnipTheme theme;
   final Annotation? currentAnnotation;
   final Annotation? selectedAnnotation;
+  // Gene - Dec, 26, 2026: add multi-select, marquee, and snap guide fields
+  final List<Annotation> multiSelectedAnnotations;
+  final Rect? multiSelectMarquee;
+  final List<SnapGuideLine> snapGuides;
   final ui.Image? baseImage;
   final Map<String, ui.Image> patchImages;
   final double pixelScale;
@@ -7332,6 +8126,9 @@ class _ActiveOverlayPainter extends CustomPainter {
     required this.transformationController,
     this.currentAnnotation,
     this.selectedAnnotation,
+    this.multiSelectedAnnotations = const [],
+    this.multiSelectMarquee,
+    this.snapGuides = const [],
     this.baseImage,
     this.imageRect,
     this.showHud = false,
@@ -7340,19 +8137,41 @@ class _ActiveOverlayPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (currentAnnotation == null && selectedAnnotation == null) return;
+    // Gene - Dec, 26, 2026: paint live spotlight scrim, multi-select outlines, marquee, snap guides, and magnifier target handle
+    // Old:
+    // if (currentAnnotation == null && selectedAnnotation == null) return;
+    // final rawS = transformationController.value.getMaxScaleOnAxis();
+    // final viewScale = rawS > 1e-4 ? rawS : 1.0;
+    //
+    // if (currentAnnotation != null) {
+    //   final image = baseImage;
+    //   final resolvedImageRect = ...
+    //   AnnotationRenderer.paintAll(
+    //     canvas,
+    //     [currentAnnotation!],
+    //     baseImage: image,
+    //     imageRect: resolvedImageRect,
+    //     pixelScale: pixelScale,
+    //     patchImages: patchImages,
+    //   );
+    // }
+    //
+    // if (selectedAnnotation != null) {
+    //   AnnotationRenderer.paintSelection( ... );
+    //   if (showHud) { ... }
+    // }
+    if (currentAnnotation == null &&
+        selectedAnnotation == null &&
+        multiSelectedAnnotations.length < 2 &&
+        multiSelectMarquee == null &&
+        snapGuides.isEmpty) {
+      return;
+    }
     final rawS = transformationController.value.getMaxScaleOnAxis();
     final viewScale = rawS > 1e-4 ? rawS : 1.0;
 
     if (currentAnnotation != null) {
       final image = baseImage;
-      // Old implementation:
-      // final imageRect = image == null
-      //     ? null
-      //     : RenderService.imageRectInCanvas(
-      //         imageSize: Size(image.width.toDouble(), image.height.toDouble()),
-      //         canvasSize: size,
-      //       );
       final resolvedImageRect =
           imageRect ??
           (image == null
@@ -7364,17 +8183,46 @@ class _ActiveOverlayPainter extends CustomPainter {
                   ),
                   canvasSize: size,
                 ));
-      AnnotationRenderer.paintAll(
+      AnnotationRenderer.paint(
         canvas,
-        [currentAnnotation!],
+        currentAnnotation!,
         baseImage: image,
         imageRect: resolvedImageRect,
         pixelScale: pixelScale,
         patchImages: patchImages,
+        paintStandaloneSpotlightScrim:
+            currentAnnotation!.tool == CanvasTool.spotlight,
       );
     }
 
-    if (selectedAnnotation != null) {
+    if (multiSelectedAnnotations.length >= 2) {
+      Rect? groupBounds;
+      final itemPaint = Paint()
+        ..color = theme.borderStrong.withValues(alpha: 0.7)
+        ..strokeWidth = 1.0 / viewScale
+        ..style = PaintingStyle.stroke;
+      for (final ann in multiSelectedAnnotations) {
+        final b = AnnotationRenderer.rotatedSelectionBounds(
+          ann,
+          viewScale: viewScale,
+        );
+        if (b == Rect.zero || b.isEmpty) continue;
+        canvas.drawRect(b, itemPaint);
+        groupBounds = groupBounds == null ? b : groupBounds.expandToInclude(b);
+      }
+      if (groupBounds != null && !groupBounds.isEmpty) {
+        _drawDashedRect(
+          canvas,
+          groupBounds.inflate(4.0 / viewScale),
+          Paint()
+            ..color = theme.borderStrong
+            ..strokeWidth = 1.4 / viewScale
+            ..style = PaintingStyle.stroke,
+          dashWidth: 5.0 / viewScale,
+          dashSpace: 4.0 / viewScale,
+        );
+      }
+    } else if (selectedAnnotation != null) {
       AnnotationRenderer.paintSelection(
         canvas,
         selectedAnnotation!,
@@ -7382,6 +8230,38 @@ class _ActiveOverlayPainter extends CustomPainter {
         theme: theme,
         hideRotationHandle: hideRotationHandle,
       );
+      if (selectedAnnotation!.tool == CanvasTool.magnifier) {
+        final targetPos = AnnotationRenderer.magnifierTargetPosition(
+          selectedAnnotation!,
+        );
+        final r =
+            (selectedAnnotation!.controlPoint == null ? 6.0 : 7.0) / viewScale;
+        canvas.drawCircle(
+          targetPos + Offset(0, 1.0 / viewScale),
+          r,
+          Paint()..color = Colors.black.withValues(alpha: 0.28),
+        );
+        canvas.drawCircle(
+          targetPos,
+          r,
+          Paint()
+            ..color = theme.onActive
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawCircle(
+          targetPos,
+          r,
+          Paint()
+            ..color = theme.ink
+            ..strokeWidth = 1.8 / viewScale
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawCircle(
+          targetPos,
+          2.0 / viewScale,
+          Paint()..color = theme.ink,
+        );
+      }
       if (showHud) {
         AnnotationRenderer.paintMeasurementHud(
           canvas,
@@ -7390,6 +8270,52 @@ class _ActiveOverlayPainter extends CustomPainter {
           pixelScale: pixelScale,
           theme: theme,
         );
+      }
+    }
+
+    if (multiSelectMarquee != null && !multiSelectMarquee!.isEmpty) {
+      canvas.drawRect(
+        multiSelectMarquee!,
+        Paint()
+          ..color = theme.activeFill.withValues(alpha: 0.08)
+          ..style = PaintingStyle.fill,
+      );
+      _drawDashedRect(
+        canvas,
+        multiSelectMarquee!,
+        Paint()
+          ..color = theme.borderStrong
+          ..strokeWidth = 1.2 / viewScale
+          ..style = PaintingStyle.stroke,
+        dashWidth: 5.0 / viewScale,
+        dashSpace: 4.0 / viewScale,
+      );
+    }
+
+    if (snapGuides.isNotEmpty) {
+      for (final guide in snapGuides) {
+        if (guide.isCanvasCenter) {
+          canvas.drawLine(
+            guide.start,
+            guide.end,
+            Paint()
+              ..color = theme.emphasis
+              ..strokeWidth = 1.0 / viewScale
+              ..style = PaintingStyle.stroke,
+          );
+        } else {
+          _drawDashedLine(
+            canvas,
+            guide.start,
+            guide.end,
+            Paint()
+              ..color = theme.inkMuted
+              ..strokeWidth = 1.0 / viewScale
+              ..style = PaintingStyle.stroke,
+            dashWidth: 4.0 / viewScale,
+            dashSpace: 3.0 / viewScale,
+          );
+        }
       }
     }
 
@@ -7404,11 +8330,86 @@ class _ActiveOverlayPainter extends CustomPainter {
     }
   }
 
+  void _drawDashedRect(
+    Canvas canvas,
+    Rect rect,
+    Paint paint, {
+    required double dashWidth,
+    required double dashSpace,
+  }) {
+    _drawDashedLine(
+      canvas,
+      rect.topLeft,
+      rect.topRight,
+      paint,
+      dashWidth: dashWidth,
+      dashSpace: dashSpace,
+    );
+    _drawDashedLine(
+      canvas,
+      rect.topRight,
+      rect.bottomRight,
+      paint,
+      dashWidth: dashWidth,
+      dashSpace: dashSpace,
+    );
+    _drawDashedLine(
+      canvas,
+      rect.bottomRight,
+      rect.bottomLeft,
+      paint,
+      dashWidth: dashWidth,
+      dashSpace: dashSpace,
+    );
+    _drawDashedLine(
+      canvas,
+      rect.bottomLeft,
+      rect.topLeft,
+      paint,
+      dashWidth: dashWidth,
+      dashSpace: dashSpace,
+    );
+  }
+
+  void _drawDashedLine(
+    Canvas canvas,
+    Offset start,
+    Offset end,
+    Paint paint, {
+    required double dashWidth,
+    required double dashSpace,
+  }) {
+    final delta = end - start;
+    final distance = delta.distance;
+    if (distance <= 0) return;
+    final dir = delta / distance;
+    var current = 0.0;
+    var draw = true;
+    while (current < distance) {
+      final len = math.min(draw ? dashWidth : dashSpace, distance - current);
+      if (draw) {
+        canvas.drawLine(
+          start + dir * current,
+          start + dir * (current + len),
+          paint,
+        );
+      }
+      current += len;
+      draw = !draw;
+    }
+  }
+
   @override
   bool shouldRepaint(covariant _ActiveOverlayPainter oldDelegate) {
     return oldDelegate.theme != theme ||
         oldDelegate.currentAnnotation != currentAnnotation ||
         oldDelegate.selectedAnnotation != selectedAnnotation ||
+        !listEquals(
+          oldDelegate.multiSelectedAnnotations,
+          multiSelectedAnnotations,
+        ) ||
+        oldDelegate.multiSelectMarquee != multiSelectMarquee ||
+        !listEquals(oldDelegate.snapGuides, snapGuides) ||
         oldDelegate.pixelScale != pixelScale ||
         oldDelegate.imageRect != imageRect ||
         oldDelegate.showHud != showHud ||

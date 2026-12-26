@@ -40,6 +40,10 @@ enum CanvasTool {
   /// Extracts text from the capture using the platform OCR engine.
   ocr,
 
+  // Gene - Dec, 26, 2026: add spotlight and magnifier tools
+  spotlight,
+  magnifier,
+
   /// A region cut out of the capture with the Select tool and dropped as a
   /// movable object, rather than pasted straight back into the bitmap.
   ///

@@ -62,6 +62,11 @@ class MockToolDelegate implements ToolDelegate {
   bool isDoubleArrow = false;
   @override
   bool hasShadow = false;
+  // Gene - Dec, 26, 2026: stub magnification and dimOpacity fields for ToolDelegate
+  @override
+  double magnification = 2.0;
+  @override
+  double dimOpacity = 0.60;
   @override
   double fillTolerance = 15.0;
   @override

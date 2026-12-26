@@ -43,6 +43,13 @@ class _RecordingDelegate implements ToolDelegate {
   @override
   double get viewScale => 1.0;
 
+  // Gene - Dec, 26, 2026: stub getters for ToolDelegate
+  @override
+  double get magnification => 2.0;
+
+  @override
+  double get dimOpacity => 0.60;
+
   // Everything below is unused by FillToolHandler.
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

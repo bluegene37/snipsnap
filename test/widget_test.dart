@@ -72,7 +72,9 @@ void main() {
   });
 
   test('CanvasTool enum and stroke width presets verification', () {
-    expect(CanvasTool.values.length, 15);
+    // Gene - Dec, 26, 2026: include spotlight and magnifier in CanvasTool count
+    // expect(CanvasTool.values.length, 15);
+    expect(CanvasTool.values.length, 17);
     expect(CanvasTool.values, contains(CanvasTool.pen));
     expect(CanvasTool.values, contains(CanvasTool.line));
     expect(CanvasTool.values, contains(CanvasTool.blur));

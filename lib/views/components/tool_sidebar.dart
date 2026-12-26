@@ -157,6 +157,19 @@ class ToolSidebar extends StatelessWidget {
       'Blur',
       'Obfuscate / blur sensitive area  (B)',
     ),
+    // Gene - Dec, 26, 2026: add spotlight and magnifier tools to sidebar
+    ToolSidebarItem(
+      CanvasTool.spotlight,
+      Icons.highlight_rounded,
+      'Spot',
+      'Spotlight focus dim  (O)',
+    ),
+    ToolSidebarItem(
+      CanvasTool.magnifier,
+      Icons.zoom_in_rounded,
+      'Zoom',
+      'Magnifier zoom loupe  (Z)',
+    ),
     ToolSidebarItem(
       CanvasTool.ruler,
       Icons.straighten_rounded,

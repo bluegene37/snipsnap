@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 // Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
 // import 'package:flutter/material.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,11 +12,14 @@ import 'crop_tool.dart';
 import 'fill_tool.dart';
 import 'highlighter_tool.dart';
 import 'line_tool.dart';
+// Gene - Dec, 26, 2026: import spotlight and magnifier handlers
+import 'magnifier_tool.dart';
 import 'ocr_tool.dart';
 import 'pen_tool.dart';
 import 'ruler_tool.dart';
 import 'select_tool.dart';
 import 'shape_tool.dart';
+import 'spotlight_tool.dart';
 import 'step_marker_tool.dart';
 import 'text_tool.dart';
 
@@ -54,6 +59,9 @@ abstract interface class ToolDelegate {
   BlurType get blurType;
   bool get isDoubleArrow;
   bool get hasShadow;
+  // Gene - Dec, 26, 2026: expose magnification and dimOpacity to tool handlers
+  double get magnification;
+  double get dimOpacity;
   double get fillTolerance;
   bool get isGlobalFill;
   bool get isShiftDown;
@@ -96,6 +104,29 @@ abstract class ToolHandler {
     Offset? endPoint,
     List<Offset> points = const [],
   }) {
+    // Gene - Dec, 26, 2026: forward magnification and dimOpacity to new annotations
+    // Old:
+    // return Annotation(
+    //   id: id,
+    //   tool: tool,
+    //   color: delegate.activeColor,
+    //   backgroundColor: delegate.textBackgroundColor,
+    //   fillColor: delegate.fillColor,
+    //   strokeWidth: delegate.strokeWidth,
+    //   opacity: delegate.opacity,
+    //   fontSize: delegate.fontSize,
+    //   fill: delegate.isFilled,
+    //   borderRadius: delegate.borderRadius,
+    //   shapeKind: delegate.shapeKind,
+    //   lineStyle: delegate.lineStyle,
+    //   blurType: delegate.blurType,
+    //   blurStrength: delegate.blurStrength,
+    //   hasShadow: delegate.hasShadow,
+    //   isDoubleArrow: delegate.isDoubleArrow,
+    //   startPoint: startPoint,
+    //   endPoint: endPoint,
+    //   points: points,
+    // );
     return Annotation(
       id: id,
       tool: tool,
@@ -113,6 +144,8 @@ abstract class ToolHandler {
       blurStrength: delegate.blurStrength,
       hasShadow: delegate.hasShadow,
       isDoubleArrow: delegate.isDoubleArrow,
+      magnification: delegate.magnification,
+      dimOpacity: delegate.dimOpacity,
       startPoint: startPoint,
       endPoint: endPoint,
       points: points,
@@ -142,6 +175,33 @@ abstract class ToolHandler {
     final minExtent = 3.0 / s;
     return bounds.width >= minExtent || bounds.height >= minExtent;
   }
+
+  // Gene - Dec, 26, 2026: share Shift 1:1 lock and Alt center-drag math across box tools
+  @protected
+  ({Offset start, Offset end}) applyBoxDragModifiers(
+    Offset origin,
+    Offset pos,
+  ) {
+    var start = origin;
+    var end = pos;
+
+    if (delegate.isShiftDown) {
+      final dx = end.dx - start.dx;
+      final dy = end.dy - start.dy;
+      final size = math.max(dx.abs(), dy.abs());
+      end = Offset(
+        start.dx + size * (dx >= 0 ? 1 : -1),
+        start.dy + size * (dy >= 0 ? 1 : -1),
+      );
+    }
+
+    if (delegate.isAltDown) {
+      final half = end - origin;
+      start = origin - half;
+    }
+
+    return (start: start, end: end);
+  }
 }
 
 /// The handler that owns gestures for [tool].
@@ -164,6 +224,9 @@ ToolHandler handlerFor(CanvasTool tool, ToolDelegate delegate) =>
       CanvasTool.fill => FillToolHandler(delegate),
       CanvasTool.colorPicker => ColorPickerToolHandler(delegate),
       CanvasTool.ocr => OcrToolHandler(delegate),
+      // Gene - Dec, 26, 2026: wire spotlight and magnifier tool handlers
+      CanvasTool.spotlight => SpotlightToolHandler(delegate),
+      CanvasTool.magnifier => MagnifierToolHandler(delegate),
       // Not a pickable tool: `imagePatch` tags a dropped cut-and-move region,
       // and the Select tool owns every gesture that touches one.
       CanvasTool.imagePatch => SelectToolHandler(delegate),
