@@ -138,6 +138,32 @@ class $CapturesTable extends Captures with TableInfo<$CapturesTable, Capture> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _isFavoriteMeta = const VerificationMeta(
+    'isFavorite',
+  );
+  @override
+  late final GeneratedColumn<bool> isFavorite = GeneratedColumn<bool>(
+    'is_favorite',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_favorite" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _ocrTextMeta = const VerificationMeta(
+    'ocrText',
+  );
+  @override
+  late final GeneratedColumn<String> ocrText = GeneratedColumn<String>(
+    'ocr_text',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -152,6 +178,8 @@ class $CapturesTable extends Captures with TableInfo<$CapturesTable, Capture> {
     hasAudio,
     thumbnailPath,
     framingJson,
+    isFavorite,
+    ocrText,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -248,6 +276,18 @@ class $CapturesTable extends Captures with TableInfo<$CapturesTable, Capture> {
         ),
       );
     }
+    if (data.containsKey('is_favorite')) {
+      context.handle(
+        _isFavoriteMeta,
+        isFavorite.isAcceptableOrUnknown(data['is_favorite']!, _isFavoriteMeta),
+      );
+    }
+    if (data.containsKey('ocr_text')) {
+      context.handle(
+        _ocrTextMeta,
+        ocrText.isAcceptableOrUnknown(data['ocr_text']!, _ocrTextMeta),
+      );
+    }
     return context;
   }
 
@@ -305,6 +345,14 @@ class $CapturesTable extends Captures with TableInfo<$CapturesTable, Capture> {
         DriftSqlType.string,
         data['${effectivePrefix}framing_json'],
       ),
+      isFavorite: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_favorite'],
+      )!,
+      ocrText: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}ocr_text'],
+      ),
     );
   }
 
@@ -327,6 +375,8 @@ class Capture extends DataClass implements Insertable<Capture> {
   final bool hasAudio;
   final String? thumbnailPath;
   final String? framingJson;
+  final bool isFavorite;
+  final String? ocrText;
   const Capture({
     required this.id,
     required this.filePath,
@@ -340,6 +390,8 @@ class Capture extends DataClass implements Insertable<Capture> {
     required this.hasAudio,
     this.thumbnailPath,
     this.framingJson,
+    required this.isFavorite,
+    this.ocrText,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -362,6 +414,10 @@ class Capture extends DataClass implements Insertable<Capture> {
     if (!nullToAbsent || framingJson != null) {
       map['framing_json'] = Variable<String>(framingJson);
     }
+    map['is_favorite'] = Variable<bool>(isFavorite);
+    if (!nullToAbsent || ocrText != null) {
+      map['ocr_text'] = Variable<String>(ocrText);
+    }
     return map;
   }
 
@@ -383,6 +439,10 @@ class Capture extends DataClass implements Insertable<Capture> {
       framingJson: framingJson == null && nullToAbsent
           ? const Value.absent()
           : Value(framingJson),
+      isFavorite: Value(isFavorite),
+      ocrText: ocrText == null && nullToAbsent
+          ? const Value.absent()
+          : Value(ocrText),
     );
   }
 
@@ -404,6 +464,8 @@ class Capture extends DataClass implements Insertable<Capture> {
       hasAudio: serializer.fromJson<bool>(json['hasAudio']),
       thumbnailPath: serializer.fromJson<String?>(json['thumbnailPath']),
       framingJson: serializer.fromJson<String?>(json['framingJson']),
+      isFavorite: serializer.fromJson<bool>(json['isFavorite']),
+      ocrText: serializer.fromJson<String?>(json['ocrText']),
     );
   }
   @override
@@ -422,6 +484,8 @@ class Capture extends DataClass implements Insertable<Capture> {
       'hasAudio': serializer.toJson<bool>(hasAudio),
       'thumbnailPath': serializer.toJson<String?>(thumbnailPath),
       'framingJson': serializer.toJson<String?>(framingJson),
+      'isFavorite': serializer.toJson<bool>(isFavorite),
+      'ocrText': serializer.toJson<String?>(ocrText),
     };
   }
 
@@ -438,6 +502,8 @@ class Capture extends DataClass implements Insertable<Capture> {
     bool? hasAudio,
     Value<String?> thumbnailPath = const Value.absent(),
     Value<String?> framingJson = const Value.absent(),
+    bool? isFavorite,
+    Value<String?> ocrText = const Value.absent(),
   }) => Capture(
     id: id ?? this.id,
     filePath: filePath ?? this.filePath,
@@ -453,6 +519,8 @@ class Capture extends DataClass implements Insertable<Capture> {
         ? thumbnailPath.value
         : this.thumbnailPath,
     framingJson: framingJson.present ? framingJson.value : this.framingJson,
+    isFavorite: isFavorite ?? this.isFavorite,
+    ocrText: ocrText.present ? ocrText.value : this.ocrText,
   );
   Capture copyWithCompanion(CapturesCompanion data) {
     return Capture(
@@ -474,6 +542,10 @@ class Capture extends DataClass implements Insertable<Capture> {
       framingJson: data.framingJson.present
           ? data.framingJson.value
           : this.framingJson,
+      isFavorite: data.isFavorite.present
+          ? data.isFavorite.value
+          : this.isFavorite,
+      ocrText: data.ocrText.present ? data.ocrText.value : this.ocrText,
     );
   }
 
@@ -491,7 +563,9 @@ class Capture extends DataClass implements Insertable<Capture> {
           ..write('durationMs: $durationMs, ')
           ..write('hasAudio: $hasAudio, ')
           ..write('thumbnailPath: $thumbnailPath, ')
-          ..write('framingJson: $framingJson')
+          ..write('framingJson: $framingJson, ')
+          ..write('isFavorite: $isFavorite, ')
+          ..write('ocrText: $ocrText')
           ..write(')'))
         .toString();
   }
@@ -510,6 +584,8 @@ class Capture extends DataClass implements Insertable<Capture> {
     hasAudio,
     thumbnailPath,
     framingJson,
+    isFavorite,
+    ocrText,
   );
   @override
   bool operator ==(Object other) =>
@@ -526,7 +602,9 @@ class Capture extends DataClass implements Insertable<Capture> {
           other.durationMs == this.durationMs &&
           other.hasAudio == this.hasAudio &&
           other.thumbnailPath == this.thumbnailPath &&
-          other.framingJson == this.framingJson);
+          other.framingJson == this.framingJson &&
+          other.isFavorite == this.isFavorite &&
+          other.ocrText == this.ocrText);
 }
 
 class CapturesCompanion extends UpdateCompanion<Capture> {
@@ -542,6 +620,8 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
   final Value<bool> hasAudio;
   final Value<String?> thumbnailPath;
   final Value<String?> framingJson;
+  final Value<bool> isFavorite;
+  final Value<String?> ocrText;
   final Value<int> rowid;
   const CapturesCompanion({
     this.id = const Value.absent(),
@@ -556,6 +636,8 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     this.hasAudio = const Value.absent(),
     this.thumbnailPath = const Value.absent(),
     this.framingJson = const Value.absent(),
+    this.isFavorite = const Value.absent(),
+    this.ocrText = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   CapturesCompanion.insert({
@@ -571,6 +653,8 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     this.hasAudio = const Value.absent(),
     this.thumbnailPath = const Value.absent(),
     this.framingJson = const Value.absent(),
+    this.isFavorite = const Value.absent(),
+    this.ocrText = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        filePath = Value(filePath),
@@ -589,6 +673,8 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     Expression<bool>? hasAudio,
     Expression<String>? thumbnailPath,
     Expression<String>? framingJson,
+    Expression<bool>? isFavorite,
+    Expression<String>? ocrText,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -604,6 +690,8 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
       if (hasAudio != null) 'has_audio': hasAudio,
       if (thumbnailPath != null) 'thumbnail_path': thumbnailPath,
       if (framingJson != null) 'framing_json': framingJson,
+      if (isFavorite != null) 'is_favorite': isFavorite,
+      if (ocrText != null) 'ocr_text': ocrText,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -621,6 +709,8 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     Value<bool>? hasAudio,
     Value<String?>? thumbnailPath,
     Value<String?>? framingJson,
+    Value<bool>? isFavorite,
+    Value<String?>? ocrText,
     Value<int>? rowid,
   }) {
     return CapturesCompanion(
@@ -636,6 +726,8 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
       hasAudio: hasAudio ?? this.hasAudio,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       framingJson: framingJson ?? this.framingJson,
+      isFavorite: isFavorite ?? this.isFavorite,
+      ocrText: ocrText ?? this.ocrText,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -679,6 +771,12 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     if (framingJson.present) {
       map['framing_json'] = Variable<String>(framingJson.value);
     }
+    if (isFavorite.present) {
+      map['is_favorite'] = Variable<bool>(isFavorite.value);
+    }
+    if (ocrText.present) {
+      map['ocr_text'] = Variable<String>(ocrText.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -700,6 +798,8 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
           ..write('hasAudio: $hasAudio, ')
           ..write('thumbnailPath: $thumbnailPath, ')
           ..write('framingJson: $framingJson, ')
+          ..write('isFavorite: $isFavorite, ')
+          ..write('ocrText: $ocrText, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -2560,6 +2660,8 @@ typedef $$CapturesTableCreateCompanionBuilder =
       Value<bool> hasAudio,
       Value<String?> thumbnailPath,
       Value<String?> framingJson,
+      Value<bool> isFavorite,
+      Value<String?> ocrText,
       Value<int> rowid,
     });
 typedef $$CapturesTableUpdateCompanionBuilder =
@@ -2576,6 +2678,8 @@ typedef $$CapturesTableUpdateCompanionBuilder =
       Value<bool> hasAudio,
       Value<String?> thumbnailPath,
       Value<String?> framingJson,
+      Value<bool> isFavorite,
+      Value<String?> ocrText,
       Value<int> rowid,
     });
 
@@ -2645,6 +2749,16 @@ class $$CapturesTableFilterComposer
 
   ColumnFilters<String> get framingJson => $composableBuilder(
     column: $table.framingJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isFavorite => $composableBuilder(
+    column: $table.isFavorite,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get ocrText => $composableBuilder(
+    column: $table.ocrText,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -2717,6 +2831,16 @@ class $$CapturesTableOrderingComposer
     column: $table.framingJson,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get isFavorite => $composableBuilder(
+    column: $table.isFavorite,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get ocrText => $composableBuilder(
+    column: $table.ocrText,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$CapturesTableAnnotationComposer
@@ -2769,6 +2893,14 @@ class $$CapturesTableAnnotationComposer
     column: $table.framingJson,
     builder: (column) => column,
   );
+
+  GeneratedColumn<bool> get isFavorite => $composableBuilder(
+    column: $table.isFavorite,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get ocrText =>
+      $composableBuilder(column: $table.ocrText, builder: (column) => column);
 }
 
 class $$CapturesTableTableManager
@@ -2811,6 +2943,8 @@ class $$CapturesTableTableManager
                 Value<bool> hasAudio = const Value.absent(),
                 Value<String?> thumbnailPath = const Value.absent(),
                 Value<String?> framingJson = const Value.absent(),
+                Value<bool> isFavorite = const Value.absent(),
+                Value<String?> ocrText = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CapturesCompanion(
                 id: id,
@@ -2825,6 +2959,8 @@ class $$CapturesTableTableManager
                 hasAudio: hasAudio,
                 thumbnailPath: thumbnailPath,
                 framingJson: framingJson,
+                isFavorite: isFavorite,
+                ocrText: ocrText,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2841,6 +2977,8 @@ class $$CapturesTableTableManager
                 Value<bool> hasAudio = const Value.absent(),
                 Value<String?> thumbnailPath = const Value.absent(),
                 Value<String?> framingJson = const Value.absent(),
+                Value<bool> isFavorite = const Value.absent(),
+                Value<String?> ocrText = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CapturesCompanion.insert(
                 id: id,
@@ -2855,6 +2993,8 @@ class $$CapturesTableTableManager
                 hasAudio: hasAudio,
                 thumbnailPath: thumbnailPath,
                 framingJson: framingJson,
+                isFavorite: isFavorite,
+                ocrText: ocrText,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

@@ -18,6 +18,7 @@ import '../models/app_shortcut.dart';
 import '../models/canvas_framing.dart';
 import '../models/capture_item.dart';
 import '../models/tool_properties.dart';
+import '../services/batch_export_service.dart';
 import '../services/capture_service.dart';
 import '../services/clipboard_service.dart';
 // Gene - Dec, 01, 2026: Import CrashLogService for lightweight capture breadcrumbs.
@@ -26,6 +27,7 @@ import '../services/database_service.dart';
 import '../services/framing_preset_service.dart';
 import '../services/ocr/ocr_engine.dart';
 import '../services/ocr/ocr_service.dart';
+import '../services/ocr_indexer_service.dart';
 import '../services/render_service.dart';
 import '../services/shortcut_service.dart';
 import '../services/storage_service.dart';
@@ -47,6 +49,7 @@ import '../utils/canvas_image_insert.dart';
 import '../utils/canvas_projection.dart';
 // Gene - Nov, 25, 2026: Imported date grouping utility and CaptureHistoryDialog for 7-day tray loading and date-grouped archive browser.
 import '../utils/capture_date_group.dart';
+import '../utils/capture_tags.dart';
 import '../utils/constants.dart';
 // Gene - Dec, 26, 2026: import edge sampler for auto-copy framed captures with inset > 0
 import '../utils/framing_edge_sampler.dart';
@@ -65,9 +68,11 @@ import 'components/tool_sidebar.dart';
 import 'components/update_gate.dart';
 import 'dialogs/about_dialog.dart';
 import 'dialogs/auto_redact_dialog.dart';
+import 'dialogs/batch_export_dialog.dart';
 import 'dialogs/capture_history_dialog.dart';
 import 'dialogs/save_as_dialog.dart';
 import 'dialogs/shortcut_settings_dialog.dart';
+import 'dialogs/tag_editor_dialog.dart';
 import 'dialogs/user_manual_dialog.dart';
 import 'editor_canvas.dart';
 import 'gallery_sidebar.dart';
@@ -348,6 +353,14 @@ class _MainScreenState extends State<MainScreen> {
   // Gene - Dec, 26, 2026: use injected OcrService when provided
   // final OcrService _ocrService = OcrService();
   late final OcrService _ocrService = widget.ocrService ?? OcrService();
+  // Gene - Dec, 26, 2026: add OCR indexer service and smart library UI action state
+  late final OcrIndexerService _ocrIndexer = OcrIndexerService(
+    ocrService: _ocrService,
+  );
+  bool _autoIndexNewCaptures = true;
+  bool _isOpeningHistoryDialog = false;
+  bool _isEditingTags = false;
+  bool _isBatchDeleting = false;
 
   /// Null while the result panel is closed. `OcrResult.empty` with no
   /// [_ocrUnavailableReason] is the genuine "ran, found nothing" state.
@@ -856,6 +869,51 @@ class _MainScreenState extends State<MainScreen> {
   //   unawaited(_captureService.setWindowTheme(darkMode: _darkMode));
   //   unawaited(_registerGlobalHotKeys());
   // }
+  // Gene - Dec, 26, 2026: load auto-index OCR preference alongside startup settings
+  // Future<void> _loadInitialPreferences() async {
+  //   final results = await Future.wait<Object?>([
+  //     ShortcutService.loadShortcuts(),
+  //     DatabaseService.getSetting('theme_mode'),
+  //     DatabaseService.getSetting('auto_copy_after_capture'),
+  //     DatabaseService.getSetting('saved_colors'),
+  //     FramingPresetService.loadCustomPresets(),
+  //     FramingPresetService.loadDefaultCaptureFraming(),
+  //   ]);
+  //   if (!mounted) return;
+  //
+  //   final loadedShortcuts =
+  //       results[0] as Map<AppShortcutAction, CustomShortcut>;
+  //   final themePref = results[1] as String?;
+  //   final autoCopyPref = results[2] as String?;
+  //   final colorsRaw = results[3] as String?;
+  //   final loadedFramingPresets = results[4] as List<FramingPreset>;
+  //   final loadedDefaultFraming = results[5] as CanvasFraming?;
+  //
+  //   final parsedColors = (colorsRaw != null && colorsRaw.isNotEmpty)
+  //       ? <Color>[
+  //           for (final part in colorsRaw.split(','))
+  //             if (int.tryParse(part) case final v?) Color(v),
+  //         ]
+  //       : null;
+  //
+  //   setState(() {
+  //     _shortcuts = loadedShortcuts;
+  //     if (themePref != null) {
+  //       _darkMode = themePref == 'dark';
+  //     }
+  //     if (autoCopyPref != null) {
+  //       _autoCopyAfterCapture = autoCopyPref == 'true';
+  //     }
+  //     if (parsedColors != null) {
+  //       _savedColors = parsedColors;
+  //     }
+  //     _customFramingPresets = loadedFramingPresets;
+  //     _defaultCaptureFraming = loadedDefaultFraming;
+  //   });
+  //   // Gene - Nov, 24, 2026: Sync Windows DWM titlebar dark/light theme on startup.
+  //   unawaited(_captureService.setWindowTheme(darkMode: _darkMode));
+  //   unawaited(_registerGlobalHotKeys());
+  // }
   Future<void> _loadInitialPreferences() async {
     final results = await Future.wait<Object?>([
       ShortcutService.loadShortcuts(),
@@ -864,6 +922,7 @@ class _MainScreenState extends State<MainScreen> {
       DatabaseService.getSetting('saved_colors'),
       FramingPresetService.loadCustomPresets(),
       FramingPresetService.loadDefaultCaptureFraming(),
+      OcrIndexerService.loadAutoIndexEnabled(),
     ]);
     if (!mounted) return;
 
@@ -874,6 +933,7 @@ class _MainScreenState extends State<MainScreen> {
     final colorsRaw = results[3] as String?;
     final loadedFramingPresets = results[4] as List<FramingPreset>;
     final loadedDefaultFraming = results[5] as CanvasFraming?;
+    final loadedAutoIndex = results[6] as bool;
 
     final parsedColors = (colorsRaw != null && colorsRaw.isNotEmpty)
         ? <Color>[
@@ -882,6 +942,7 @@ class _MainScreenState extends State<MainScreen> {
           ]
         : null;
 
+    _ocrIndexer.autoIndexEnabled = loadedAutoIndex;
     setState(() {
       _shortcuts = loadedShortcuts;
       if (themePref != null) {
@@ -895,6 +956,7 @@ class _MainScreenState extends State<MainScreen> {
       }
       _customFramingPresets = loadedFramingPresets;
       _defaultCaptureFraming = loadedDefaultFraming;
+      _autoIndexNewCaptures = loadedAutoIndex;
     });
     // Gene - Nov, 24, 2026: Sync Windows DWM titlebar dark/light theme on startup.
     unawaited(_captureService.setWindowTheme(darkMode: _darkMode));
@@ -949,6 +1011,8 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   void dispose() {
+    // Gene - Dec, 26, 2026: dispose OCR indexer queue on screen teardown
+    _ocrIndexer.dispose();
     _recordingController.dispose();
     _updateController.dispose();
     // Gene - Nov, 20, 2026: Re-enabled scrolling controller disposal on screen teardown.
@@ -2072,11 +2136,26 @@ class _MainScreenState extends State<MainScreen> {
     );
 
     if (!mounted) return;
+    // Gene - Dec, 26, 2026: save full-image OCR text to SQLite FTS and update tray state
+    // Old implementation:
+    // if (isSilent) {
+    //   cb(result);
+    //   return;
+    // }
+    // if (token != _ocrRequestToken) return;
     if (isSilent) {
+      if (imageRegionPx == null &&
+          !result.hasError &&
+          _activeCapture?.id == capture.id) {
+        _persistOcrIndexResult(capture.id, result.plainText.trim());
+      }
       cb(result);
       return;
     }
     if (token != _ocrRequestToken) return;
+    if (imageRegionPx == null && !result.hasError) {
+      _persistOcrIndexResult(capture.id, result.plainText.trim());
+    }
     setState(() {
       _isOcrRunning = false;
       _ocrResult = result;
@@ -2771,8 +2850,15 @@ class _MainScreenState extends State<MainScreen> {
       _selectedAnnotationId = null;
       _selectedAnnotationIds = <String>{};
       _stepCounter = _findMaxStepNumber(snapshot.annotations) + 1;
+      // Gene - Dec, 26, 2026: drop cached OCR text when undo/redo restores a different bitmap
+      if (snapshot.imageBytes != null && capture != null) {
+        _clearInMemoryOcrText(capture.id);
+      }
     });
     _syncCurrentCaptureAnnotations();
+    if (snapshot.imageBytes != null && capture != null) {
+      _invalidateCaptureOcr(capture.id, refreshedItem: _activeCapture);
+    }
   }
 
   Future<void> _undo() async {
@@ -4687,6 +4773,8 @@ class _MainScreenState extends State<MainScreen> {
     _lastPersist = StorageService.saveCaptureItem(newItem);
     unawaited(_lastPersist);
     unawaited(DatabaseService.setSetting('active_capture_id', newItem.id));
+    // Gene - Dec, 26, 2026: queue newly added image captures for background OCR indexing
+    _ocrIndexer.enqueueCapture(newItem, onIndexed: _handleCaptureOcrIndexed);
     // if (_autoCopyAfterCapture) {
     //   CrashLogService.recordBreadcrumb('addCapture:autoCopy');
     //   unawaited(ClipboardService.copyImageToClipboard(path));
@@ -5360,6 +5448,18 @@ class _MainScreenState extends State<MainScreen> {
         _selectedAnnotationId = null;
         _selectedAnnotationIds = <String>{};
         _stepCounter = 1;
+        // Gene - Dec, 26, 2026: clear stale OCR text after flattening annotations into bitmap
+        // Old implementation:
+        // if (dims != null && dims.width > 0 && dims.height > 0) {
+        //   _decodedImage = (
+        //     path: capture.filePath,
+        //     size: Size(dims.width.toDouble(), dims.height.toDouble()),
+        //   );
+        //   _activeCapture = capture.copyWith(
+        //     width: dims.width,
+        //     height: dims.height,
+        //   );
+        // }
         if (dims != null && dims.width > 0 && dims.height > 0) {
           _decodedImage = (
             path: capture.filePath,
@@ -5368,10 +5468,15 @@ class _MainScreenState extends State<MainScreen> {
           _activeCapture = capture.copyWith(
             width: dims.width,
             height: dims.height,
+            ocrText: null,
           );
+        } else {
+          _activeCapture = capture.copyWith(ocrText: null);
         }
+        _clearInMemoryOcrText(capture.id);
       });
       _syncCurrentCaptureAnnotations();
+      _invalidateCaptureOcr(capture.id, refreshedItem: _activeCapture);
 
       _showToast('Canvas flattened! Annotations baked into image.');
     });
@@ -5588,12 +5693,21 @@ class _MainScreenState extends State<MainScreen> {
           _selectedAnnotationId = null;
           _selectedAnnotationIds = <String>{};
           _activeTool = CanvasTool.select;
+          // Gene - Dec, 26, 2026: clear stale OCR text after cropping/expanding bitmap
+          // Old implementation:
+          // _activeCapture = capture.copyWith(
+          //   width: finalWidth,
+          //   height: finalHeight,
+          // );
           _activeCapture = capture.copyWith(
             width: finalWidth,
             height: finalHeight,
+            ocrText: null,
           );
+          _clearInMemoryOcrText(capture.id);
         });
         _syncCurrentCaptureAnnotations();
+        _invalidateCaptureOcr(capture.id, refreshedItem: _activeCapture);
 
         final isExpanded =
             targetLeft < 0 ||
@@ -5792,14 +5906,20 @@ class _MainScreenState extends State<MainScreen> {
       onBeforeCanvasFill: () => _pushUndoState(captureImage: true),
       onImageSizeResolved: _handleImageSizeResolved,
       onExtractText: _handleExtractText,
-      onPerformCanvasFill: (pos) {
-        setState(_bumpImageRevision);
-      },
-      // Cut, move and delete rewrite the file in place
-      // from inside the canvas, at the same path and the
-      // same size, so nothing else here would notice.
+      // Gene - Dec, 26, 2026: invalidate cached OCR text when canvas flood fill or pixel edits rewrite the file
+      // Old implementation:
+      // onPerformCanvasFill: (pos) {
+      //   setState(_bumpImageRevision);
+      // },
+      // // Cut, move and delete rewrite the file in place
+      // // from inside the canvas, at the same path and the
+      // // same size, so nothing else here would notice.
+      // onImageBytesChanged: () {
+      //   setState(_bumpImageRevision);
+      // },
+      onPerformCanvasFill: _handlePerformCanvasFill,
       onImageBytesChanged: () {
-        setState(_bumpImageRevision);
+        _handleActiveBitmapMutated();
       },
       // The canvas drops writes it cannot map into image
       // pixels. Silently losing a stroke is its own bug,
@@ -5967,6 +6087,278 @@ class _MainScreenState extends State<MainScreen> {
     await _removeCaptureFromStateAndDisk(item);
     await _flushPersist();
     await StorageService.deleteCaptureItem(item.id);
+  }
+
+  // Gene - Dec, 26, 2026: OCR index updates, favorites, tags, and batch operations for Phase 2A
+  void _handleCaptureOcrIndexed(String captureId, String ocrText) {
+    if (!mounted) return;
+    setState(() {
+      final idx = _captures.indexWhere((c) => c.id == captureId);
+      if (idx != -1) {
+        _captures[idx] = _captures[idx].copyWith(ocrText: ocrText);
+      }
+      if (_activeCapture?.id == captureId) {
+        _activeCapture = _activeCapture!.copyWith(ocrText: ocrText);
+      }
+    });
+  }
+
+  void _persistOcrIndexResult(String captureId, String text) {
+    unawaited(DatabaseService.updateCaptureOcrText(captureId, text));
+    _handleCaptureOcrIndexed(captureId, text);
+  }
+
+  void _clearInMemoryOcrText(String captureId) {
+    final idx = _captures.indexWhere((c) => c.id == captureId);
+    if (idx != -1 && _captures[idx].ocrText != null) {
+      _captures[idx] = _captures[idx].copyWith(ocrText: null);
+    }
+    if (_activeCapture?.id == captureId && _activeCapture!.ocrText != null) {
+      _activeCapture = _activeCapture!.copyWith(ocrText: null);
+    }
+  }
+
+  void _invalidateCaptureOcr(String captureId, {CaptureItem? refreshedItem}) {
+    final target =
+        refreshedItem ??
+        (_activeCapture?.id == captureId ? _activeCapture : null);
+    unawaited(
+      _ocrIndexer.invalidateCapture(
+        captureId,
+        refreshedItem: target,
+        reEnqueue: _autoIndexNewCaptures,
+        onIndexed: _handleCaptureOcrIndexed,
+      ),
+    );
+  }
+
+  void _handlePerformCanvasFill(Offset pos) {
+    _handleActiveBitmapMutated();
+  }
+
+  void _handleActiveBitmapMutated() {
+    final capture = _activeCapture;
+    setState(() {
+      _bumpImageRevision();
+      if (capture != null) {
+        _clearInMemoryOcrText(capture.id);
+      }
+    });
+    if (capture != null) {
+      _invalidateCaptureOcr(capture.id, refreshedItem: _activeCapture);
+    }
+  }
+
+  void _handleToggleFavorite(CaptureItem item) {
+    final idx = _captures.indexWhere((c) => c.id == item.id);
+    final current = idx != -1
+        ? _captures[idx]
+        : (_activeCapture?.id == item.id ? _activeCapture! : item);
+    final next = !current.isFavorite;
+    setState(() {
+      if (idx != -1) {
+        _captures[idx] = _captures[idx].copyWith(isFavorite: next);
+      }
+      if (_activeCapture?.id == item.id) {
+        _activeCapture = _activeCapture!.copyWith(isFavorite: next);
+      }
+    });
+    unawaited(
+      DatabaseService.updateCaptureMetadata(id: item.id, isFavorite: next),
+    );
+  }
+
+  Future<void> _handleEditTags(CaptureItem item) async {
+    if (_isEditingTags) return;
+    _isEditingTags = true;
+    try {
+      final tagCounts = await DatabaseService.listDistinctTagsWithCounts();
+      if (!mounted) return;
+      final dialogCtx = _dialogContext;
+      if (dialogCtx == null || !dialogCtx.mounted) return;
+
+      final idx = _captures.indexWhere((c) => c.id == item.id);
+      // Gene - Dec, 26, 2026: reload older captures from DB and wait for the metadata write before returning
+      // Old implementation:
+      // final current = idx != -1
+      //     ? _captures[idx]
+      //     : (_activeCapture?.id == item.id ? _activeCapture! : item);
+      // final suggestions = [for (final entry in tagCounts) entry.tag];
+      //
+      // await showDialog<void>(
+      //   context: dialogCtx,
+      //   builder: (_) => TagEditorDialog.single(
+      //     title: current.title,
+      //     initialTags: current.tags,
+      //     suggestions: suggestions,
+      //     onSave: (updatedTags) {
+      //       if (!mounted) return;
+      //       setState(() {
+      //         final liveIdx = _captures.indexWhere((c) => c.id == item.id);
+      //         if (liveIdx != -1) {
+      //           _captures[liveIdx] = _captures[liveIdx].copyWith(
+      //             tags: updatedTags,
+      //           );
+      //         }
+      //         if (_activeCapture?.id == item.id) {
+      //           _activeCapture = _activeCapture!.copyWith(tags: updatedTags);
+      //         }
+      //       });
+      //       unawaited(
+      //         DatabaseService.updateCaptureMetadata(
+      //           id: item.id,
+      //           tags: updatedTags,
+      //         ),
+      //       );
+      //     },
+      //   ),
+      // );
+      final CaptureItem current;
+      if (idx != -1) {
+        current = _captures[idx];
+      } else if (_activeCapture?.id == item.id) {
+        current = _activeCapture!;
+      } else {
+        current = await DatabaseService.loadCaptureByIdFromDb(item.id) ?? item;
+        if (!mounted || !dialogCtx.mounted) return;
+      }
+      final suggestions = [for (final entry in tagCounts) entry.tag];
+
+      Future<void>? pendingSave;
+      await showDialog<void>(
+        context: dialogCtx,
+        builder: (_) => TagEditorDialog.single(
+          title: current.title,
+          initialTags: current.tags,
+          suggestions: suggestions,
+          onSave: (updatedTags) {
+            if (!mounted) return;
+            setState(() {
+              final liveIdx = _captures.indexWhere((c) => c.id == item.id);
+              if (liveIdx != -1) {
+                _captures[liveIdx] = _captures[liveIdx].copyWith(
+                  tags: updatedTags,
+                );
+              }
+              if (_activeCapture?.id == item.id) {
+                _activeCapture = _activeCapture!.copyWith(tags: updatedTags);
+              }
+            });
+            pendingSave = DatabaseService.updateCaptureMetadata(
+              id: item.id,
+              tags: updatedTags,
+            );
+          },
+        ),
+      );
+      if (pendingSave != null) {
+        await pendingSave;
+      }
+    } finally {
+      _isEditingTags = false;
+    }
+  }
+
+  Future<void> _handleBatchUpdateMetadata(
+    List<String> ids, {
+    bool? isFavorite,
+    List<String> addTags = const [],
+    List<String> removeTags = const [],
+  }) async {
+    if (ids.isEmpty) return;
+    await DatabaseService.batchUpdateCaptureMetadata(
+      ids: ids,
+      isFavorite: isFavorite,
+      addTags: addTags,
+      removeTags: removeTags,
+    );
+    if (!mounted) return;
+
+    final idSet = ids.toSet();
+    final normalizedAdd = CaptureTags.normalizeAll(addTags);
+    final normalizedRemove = CaptureTags.normalizeAll(removeTags).toSet();
+    final hasTagChanges =
+        normalizedAdd.isNotEmpty || normalizedRemove.isNotEmpty;
+
+    CaptureItem applyMetadata(CaptureItem item) {
+      var nextTags = item.tags;
+      if (hasTagChanges) {
+        nextTags = [
+          for (final tag in item.tags)
+            if (!normalizedRemove.contains(tag)) tag,
+        ];
+        for (final tagToAdd in normalizedAdd) {
+          if (!nextTags.contains(tagToAdd)) {
+            nextTags.add(tagToAdd);
+          }
+        }
+      }
+      return item.copyWith(
+        isFavorite: isFavorite ?? item.isFavorite,
+        tags: nextTags,
+      );
+    }
+
+    setState(() {
+      for (var i = 0; i < _captures.length; i++) {
+        if (idSet.contains(_captures[i].id)) {
+          _captures[i] = applyMetadata(_captures[i]);
+        }
+      }
+      if (_activeCapture != null && idSet.contains(_activeCapture!.id)) {
+        _activeCapture = applyMetadata(_activeCapture!);
+      }
+    });
+  }
+
+  Future<void> _handleBatchDeleteCaptures(List<CaptureItem> items) async {
+    if (_isBatchDeleting || items.isEmpty) return;
+    _isBatchDeleting = true;
+    try {
+      var deletedCount = 0;
+      for (final item in items) {
+        if (!mounted) return;
+        await _deleteCaptureItem(item);
+        deletedCount++;
+      }
+      if (!mounted) return;
+      if (deletedCount > 0) {
+        _showToast('Deleted $deletedCount capture(s).');
+      }
+    } finally {
+      _isBatchDeleting = false;
+    }
+  }
+
+  Future<void> _handleBatchExport(
+    List<CaptureItem> items,
+    BatchExportMode mode,
+  ) async {
+    final dialogCtx = _dialogContext;
+    if (dialogCtx == null || !dialogCtx.mounted || items.isEmpty) return;
+    _syncCurrentCaptureAnnotations();
+    final active = _activeCapture;
+    final resolvedItems = active == null
+        ? items
+        : [for (final item in items) item.id == active.id ? active : item];
+
+    await showDialog<void>(
+      context: dialogCtx,
+      builder: (_) => BatchExportDialog(
+        items: resolvedItems,
+        editorCanvasSize: _canvasSize,
+        initialMode: mode,
+        onRevealPath: (path) => StorageService.revealFileInFolder(path),
+      ),
+    );
+  }
+
+  void _handleToggleAutoIndexNewCaptures(bool enabled) {
+    setState(() {
+      _autoIndexNewCaptures = enabled;
+    });
+    _ocrIndexer.autoIndexEnabled = enabled;
+    unawaited(OcrIndexerService.saveAutoIndexEnabled(enabled));
   }
 
   Future<void> _openLibraryLocation() async {
@@ -6658,7 +7050,14 @@ class _MainScreenState extends State<MainScreen> {
                       onLoadMore: _hasMoreHistory ? _loadMoreHistory : null,
                       // Gene - Nov, 25, 2026: Wire 7-day older count and date-grouped archive dialog alongside shared selection/delete/folder handlers.
                       olderCount: _olderCapturesCount,
-                      onBrowseArchive: _openHistoryArchiveDialog,
+                      // Gene - Dec, 26, 2026: wire favorites, tag editing, and archive search callbacks into GallerySidebar
+                      // Old implementation:
+                      // onBrowseArchive: _openHistoryArchiveDialog,
+                      onBrowseArchive: _openCaptureHistoryDialog,
+                      onToggleFavorite: _handleToggleFavorite,
+                      onEditTags: _handleEditTags,
+                      onBrowseArchiveWithQuery: (q) =>
+                          _openCaptureHistoryDialog(initialQuery: q),
                       onToggleCollapse: () =>
                           setState(() => _isSidebarOpen = !_isSidebarOpen),
                       // Old implementation: inline onSelectItem, onDeleteItem, onOpenLibraryLocation, onRevealItemInFolder callbacks.
@@ -6691,26 +7090,88 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
-  Future<void> _openHistoryArchiveDialog() async {
-    // Gene - Nov, 27, 2026: Route archive dialog through _dialogContext inside MainScreen's MaterialApp and SnipThemeScope.
-    if (_dialogContext == null) return;
-    await showDialog<void>(
-      // context: context,
-      context: _dialogContext!,
-      builder: (_) => CaptureHistoryDialog(
-        recentCutoff: _recentHistoryCutoff,
-        olderCount: _olderCapturesCount,
-        activeItem: _activeCapture,
-        imageRevision: _imageRevision,
-        onSelectItem: _selectCaptureItem,
-        onDeleteItem: _deleteCaptureItem,
-        // Gene - Nov, 27, 2026: Allow inserting archived screenshots onto the active image canvas.
-        onInsertItemOnCanvas: _canInsertImageOnActiveCanvas
-            ? _handleInsertCaptureItemOnCanvas
-            : null,
-        onOpenLibraryLocation: _openLibraryLocation,
-        onRevealItemInFolder: _revealCaptureInFolder,
-      ),
-    );
+  // Gene - Dec, 26, 2026: pass smart library query, metadata, batch export, and OCR indexing callbacks into CaptureHistoryDialog
+  // Old implementation:
+  // Future<void> _openHistoryArchiveDialog() async {
+  //   // Gene - Nov, 27, 2026: Route archive dialog through _dialogContext inside MainScreen's MaterialApp and SnipThemeScope.
+  //   if (_dialogContext == null) return;
+  //   await showDialog<void>(
+  //     // context: context,
+  //     context: _dialogContext!,
+  //     builder: (_) => CaptureHistoryDialog(
+  //       recentCutoff: _recentHistoryCutoff,
+  //       olderCount: _olderCapturesCount,
+  //       activeItem: _activeCapture,
+  //       imageRevision: _imageRevision,
+  //       onSelectItem: _selectCaptureItem,
+  //       onDeleteItem: _deleteCaptureItem,
+  //       // Gene - Nov, 27, 2026: Allow inserting archived screenshots onto the active image canvas.
+  //       onInsertItemOnCanvas: _canInsertImageOnActiveCanvas
+  //           ? _handleInsertCaptureItemOnCanvas
+  //           : null,
+  //       onOpenLibraryLocation: _openLibraryLocation,
+  //       onRevealItemInFolder: _revealCaptureInFolder,
+  //     ),
+  //   );
+  // }
+  Future<void> _openCaptureHistoryDialog({String initialQuery = ''}) async {
+    if (_isOpeningHistoryDialog) return;
+    _isOpeningHistoryDialog = true;
+    try {
+      final unindexed = await DatabaseService.countUnindexedImageCaptures();
+      if (!mounted) return;
+      if (_dialogContext == null || !_dialogContext!.mounted) return;
+
+      await showDialog<void>(
+        context: _dialogContext!,
+        builder: (_) => CaptureHistoryDialog(
+          recentCutoff: _recentHistoryCutoff,
+          olderCount: _olderCapturesCount,
+          activeItem: _activeCapture,
+          imageRevision: _imageRevision,
+          onSelectItem: _selectCaptureItem,
+          onDeleteItem: _deleteCaptureItem,
+          onInsertItemOnCanvas: _canInsertImageOnActiveCanvas
+              ? _handleInsertCaptureItemOnCanvas
+              : null,
+          onOpenLibraryLocation: _openLibraryLocation,
+          onRevealItemInFolder: _revealCaptureInFolder,
+          initialQuery: initialQuery,
+          onToggleFavorite: _handleToggleFavorite,
+          onEditTags: _handleEditTags,
+          onBatchUpdateMetadata: _handleBatchUpdateMetadata,
+          onBatchDelete: _handleBatchDeleteCaptures,
+          onBatchExport: _handleBatchExport,
+          unindexedImageCount: unindexed,
+          autoIndexNewCaptures: _autoIndexNewCaptures,
+          onToggleAutoIndexNewCaptures: _handleToggleAutoIndexNewCaptures,
+          onIndexOlderCaptures: (onProgress, isCancelled) async {
+            if (isCancelled()) return;
+            Timer? cancelPoll;
+            cancelPoll = Timer.periodic(const Duration(milliseconds: 50), (_) {
+              if (isCancelled()) {
+                _ocrIndexer.cancelBatch();
+                cancelPoll?.cancel();
+              }
+            });
+            try {
+              await _ocrIndexer.indexUnindexedCaptures(
+                onProgress: (progress) {
+                  if (isCancelled()) {
+                    _ocrIndexer.cancelBatch();
+                  }
+                  onProgress(progress);
+                },
+                onIndexed: _handleCaptureOcrIndexed,
+              );
+            } finally {
+              cancelPoll.cancel();
+            }
+          },
+        ),
+      );
+    } finally {
+      _isOpeningHistoryDialog = false;
+    }
   }
 }

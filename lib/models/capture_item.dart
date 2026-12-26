@@ -1,3 +1,4 @@
+import '../utils/capture_tags.dart';
 import 'annotation.dart';
 import 'canvas_framing.dart';
 
@@ -37,6 +38,11 @@ class CaptureItem {
   // Gene - Dec, 26, 2026: optional canvas framing config persisted with the capture
   final CanvasFraming? framing;
 
+  // Gene - Dec, 26, 2026: tag, favorite, and cached OCR text fields for library search
+  final List<String> tags;
+  final bool isFavorite;
+  final String? ocrText;
+
   bool get isVideo => mediaType == CaptureMediaType.video;
   bool get isImage => mediaType == CaptureMediaType.image;
 
@@ -67,6 +73,22 @@ class CaptureItem {
   //   this.hasAudio = false,
   //   this.thumbnailPath,
   // });
+  // Gene - Dec, 26, 2026: add tags, isFavorite, and ocrText to CaptureItem constructor
+  // CaptureItem({
+  //   required this.id,
+  //   required this.filePath,
+  //   required this.title,
+  //   required this.createdAt,
+  //   this.width = 0,
+  //   this.height = 0,
+  //   this.annotations = const [],
+  //   this.annotationsNeedConversion = false,
+  //   this.mediaType = CaptureMediaType.image,
+  //   this.durationMs = 0,
+  //   this.hasAudio = false,
+  //   this.thumbnailPath,
+  //   this.framing,
+  // });
   CaptureItem({
     required this.id,
     required this.filePath,
@@ -81,6 +103,9 @@ class CaptureItem {
     this.hasAudio = false,
     this.thumbnailPath,
     this.framing,
+    this.tags = const [],
+    this.isFavorite = false,
+    this.ocrText,
   });
 
   /// True when both dimensions were recorded. Captures created before
@@ -142,6 +167,41 @@ class CaptureItem {
   //     thumbnailPath: thumbnailPath ?? this.thumbnailPath,
   //   );
   // }
+  // Gene - Dec, 26, 2026: support updating tags, isFavorite, and clearing ocrText in copyWith
+  // CaptureItem copyWith({
+  //   String? id,
+  //   String? filePath,
+  //   String? title,
+  //   DateTime? createdAt,
+  //   int? width,
+  //   int? height,
+  //   List<Annotation>? annotations,
+  //   bool? annotationsNeedConversion,
+  //   CaptureMediaType? mediaType,
+  //   int? durationMs,
+  //   bool? hasAudio,
+  //   String? thumbnailPath,
+  //   Object? framing = _unset,
+  // }) {
+  //   return CaptureItem(
+  //     id: id ?? this.id,
+  //     filePath: filePath ?? this.filePath,
+  //     title: title ?? this.title,
+  //     createdAt: createdAt ?? this.createdAt,
+  //     width: width ?? this.width,
+  //     height: height ?? this.height,
+  //     annotations: annotations ?? this.annotations,
+  //     annotationsNeedConversion:
+  //         annotationsNeedConversion ?? this.annotationsNeedConversion,
+  //     mediaType: mediaType ?? this.mediaType,
+  //     durationMs: durationMs ?? this.durationMs,
+  //     hasAudio: hasAudio ?? this.hasAudio,
+  //     thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+  //     framing: identical(framing, _unset)
+  //         ? this.framing
+  //         : framing as CanvasFraming?,
+  //   );
+  // }
   CaptureItem copyWith({
     String? id,
     String? filePath,
@@ -156,6 +216,9 @@ class CaptureItem {
     bool? hasAudio,
     String? thumbnailPath,
     Object? framing = _unset,
+    List<String>? tags,
+    bool? isFavorite,
+    Object? ocrText = _unset,
   }) {
     return CaptureItem(
       id: id ?? this.id,
@@ -174,6 +237,9 @@ class CaptureItem {
       framing: identical(framing, _unset)
           ? this.framing
           : framing as CanvasFraming?,
+      tags: tags ?? this.tags,
+      isFavorite: isFavorite ?? this.isFavorite,
+      ocrText: identical(ocrText, _unset) ? this.ocrText : ocrText as String?,
     );
   }
 
@@ -204,6 +270,22 @@ class CaptureItem {
   //     if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
   //   };
   // }
+  // Gene - Dec, 26, 2026: include tags, isFavorite, and ocrText in CaptureItem.toJson
+  // Map<String, dynamic> toJson() {
+  //   return {
+  //     'id': id,
+  //     'filePath': filePath,
+  //     'title': title,
+  //     'createdAt': createdAt.toIso8601String(),
+  //     'width': width,
+  //     'height': height,
+  //     'mediaType': mediaType.name,
+  //     'durationMs': durationMs,
+  //     'hasAudio': hasAudio,
+  //     if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
+  //     if (framing != null) 'framing': framing!.toJson(),
+  //   };
+  // }
   Map<String, dynamic> toJson() {
     return {
       'id': id,
@@ -217,6 +299,9 @@ class CaptureItem {
       'hasAudio': hasAudio,
       if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
       if (framing != null) 'framing': framing!.toJson(),
+      if (tags.isNotEmpty) 'tags': tags,
+      if (isFavorite) 'isFavorite': isFavorite,
+      if (ocrText != null) 'ocrText': ocrText,
     };
   }
 
@@ -235,6 +320,22 @@ class CaptureItem {
   //     thumbnailPath: json['thumbnailPath'] as String?,
   //   );
   // }
+  // Gene - Dec, 26, 2026: parse tags, isFavorite, and ocrText in CaptureItem.fromJson
+  // factory CaptureItem.fromJson(Map<String, dynamic> json) {
+  //   return CaptureItem(
+  //     id: json['id'] as String,
+  //     filePath: json['filePath'] as String,
+  //     title: json['title'] as String,
+  //     createdAt: DateTime.parse(json['createdAt'] as String),
+  //     width: json['width'] as int? ?? 0,
+  //     height: json['height'] as int? ?? 0,
+  //     mediaType: CaptureMediaType.fromString(json['mediaType'] as String?),
+  //     durationMs: json['durationMs'] as int? ?? 0,
+  //     hasAudio: json['hasAudio'] as bool? ?? false,
+  //     thumbnailPath: json['thumbnailPath'] as String?,
+  //     framing: CanvasFraming.tryFromJson(json['framing']),
+  //   );
+  // }
   factory CaptureItem.fromJson(Map<String, dynamic> json) {
     return CaptureItem(
       id: json['id'] as String,
@@ -248,6 +349,22 @@ class CaptureItem {
       hasAudio: json['hasAudio'] as bool? ?? false,
       thumbnailPath: json['thumbnailPath'] as String?,
       framing: CanvasFraming.tryFromJson(json['framing']),
+      tags: _parseJsonTags(json['tags']),
+      isFavorite: json['isFavorite'] is bool
+          ? json['isFavorite'] as bool
+          : false,
+      ocrText: json['ocrText'] is String ? json['ocrText'] as String : null,
     );
+  }
+
+  // Gene - Dec, 26, 2026: accept either a JSON list or comma-separated string for tags
+  static List<String> _parseJsonTags(Object? raw) {
+    if (raw is List) {
+      return CaptureTags.normalizeAll(raw.whereType<String>());
+    }
+    if (raw is String) {
+      return CaptureTags.parse(raw);
+    }
+    return const <String>[];
   }
 }

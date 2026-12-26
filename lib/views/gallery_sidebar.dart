@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../models/capture_item.dart';
 import '../services/storage_service.dart';
 // Gene - Nov, 25, 2026: Imported date grouping utility for tray date rails and 7-day archive end card.
+// Gene - Dec, 26, 2026: import date formatting helpers for tray search matching
 import '../utils/capture_date_group.dart';
 import '../utils/image_eviction.dart';
 import '../utils/snip_theme.dart';
@@ -61,6 +62,11 @@ class GallerySidebar extends StatefulWidget {
   // Gene - Dec, 20, 2026: optional shortcut label for toggling the screenshots tray
   final String? toggleHistoryShortcutLabel;
 
+  // Gene - Dec, 26, 2026: optional callbacks for favorites, tag editing, and archive query handoff
+  final ValueChanged<CaptureItem>? onToggleFavorite;
+  final ValueChanged<CaptureItem>? onEditTags;
+  final ValueChanged<String>? onBrowseArchiveWithQuery;
+
   @visibleForTesting
   final DateTime? nowOverride;
 
@@ -91,6 +97,34 @@ class GallerySidebar extends StatefulWidget {
   //   this.batchIncrement = kGalleryBatchIncrement,
   //   this.onLoadMore,
   // });
+  // Gene - Dec, 26, 2026: accept optional favorite, tag edit, and archive search callbacks
+  // const GallerySidebar({
+  //   super.key,
+  //   required this.items,
+  //   required this.activeItem,
+  //   required this.onSelectItem,
+  //   required this.onDeleteItem,
+  //   required this.onClose,
+  //   this.onOpenLibraryLocation,
+  //   this.onRevealItemInFolder,
+  //   this.onRenameItem,
+  //   this.zoomScale = 1.0,
+  //   this.onZoomScaleChanged,
+  //   // Gene - Nov, 20, 2026: Dynamic upper zoom bound for long panoramic captures.
+  //   this.maxZoom = 4.0,
+  //   this.imageRevision = 0,
+  //   this.isOpen = true,
+  //   this.onToggleCollapse,
+  //   this.initialBatchSize = kGalleryInitialBatchSize,
+  //   this.batchIncrement = kGalleryBatchIncrement,
+  //   this.onLoadMore,
+  //   this.olderCount = 0,
+  //   this.onBrowseArchive,
+  //   // Gene - Nov, 27, 2026: Accept optional onInsertItemOnCanvas callback.
+  //   this.onInsertItemOnCanvas,
+  //   this.toggleHistoryShortcutLabel,
+  //   this.nowOverride,
+  // });
   const GallerySidebar({
     super.key,
     required this.items,
@@ -116,6 +150,9 @@ class GallerySidebar extends StatefulWidget {
     // Gene - Nov, 27, 2026: Accept optional onInsertItemOnCanvas callback.
     this.onInsertItemOnCanvas,
     this.toggleHistoryShortcutLabel,
+    this.onToggleFavorite,
+    this.onEditTags,
+    this.onBrowseArchiveWithQuery,
     this.nowOverride,
   });
 
@@ -158,6 +195,10 @@ class _GalleryArchiveEndEntry extends _GalleryListEntry {
 
 class _GallerySidebarState extends State<GallerySidebar> {
   GalleryMediaFilter _filter = GalleryMediaFilter.all;
+  // Gene - Dec, 26, 2026: favorites filter and local tray search state
+  bool _favoritesOnly = false;
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
   String? _editingItemId;
   final TextEditingController _renameController = TextEditingController();
 
@@ -169,6 +210,8 @@ class _GallerySidebarState extends State<GallerySidebar> {
   List<CaptureItem>? _lastItemsRef;
   int? _lastItemsLength;
   GalleryMediaFilter? _lastFilter;
+  bool? _lastFavoritesOnly;
+  String? _lastSearchQuery;
 
   @override
   void initState() {
@@ -188,17 +231,26 @@ class _GallerySidebarState extends State<GallerySidebar> {
       }
       _cachedFilteredItems = null;
     }
+    // Gene - Dec, 26, 2026: invalidate cached tray items when nowOverride changes
+    // if (oldWidget.items != widget.items ||
+    //     oldWidget.items.length != widget.items.length ||
+    //     oldWidget.activeItem != widget.activeItem) {
+    //   _cachedFilteredItems = null;
+    // }
     if (oldWidget.items != widget.items ||
         oldWidget.items.length != widget.items.length ||
-        oldWidget.activeItem != widget.activeItem) {
+        oldWidget.activeItem != widget.activeItem ||
+        oldWidget.nowOverride != widget.nowOverride) {
       _cachedFilteredItems = null;
     }
   }
 
   // Gene - Nov, 17, 2026: Dispose horizontal scroll controller alongside rename controller.
-  // Old implementation:
+  // Gene - Dec, 26, 2026: dispose tray search controller as well
   // @override
   // void dispose() {
+  //   _scrollController.removeListener(_onScroll);
+  //   _scrollController.dispose();
   //   _renameController.dispose();
   //   super.dispose();
   // }
@@ -206,6 +258,7 @@ class _GallerySidebarState extends State<GallerySidebar> {
   void dispose() {
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
+    _searchController.dispose();
     _renameController.dispose();
     super.dispose();
   }
@@ -265,25 +318,91 @@ class _GallerySidebarState extends State<GallerySidebar> {
   //       widget.items.where((i) => i.isVideo).toList(),
   //   };
   // }
+  // Gene - Dec, 26, 2026: include favorites toggle and local search query in tray filtering
+  // List<CaptureItem> get _filteredItems {
+  //   if (_cachedFilteredItems != null &&
+  //       identical(_lastItemsRef, widget.items) &&
+  //       _lastItemsLength == widget.items.length &&
+  //       _lastFilter == _filter) {
+  //     return _cachedFilteredItems!;
+  //   }
+  //   final computed = switch (_filter) {
+  //     GalleryMediaFilter.all => widget.items,
+  //     GalleryMediaFilter.images =>
+  //       widget.items.where((i) => !i.isVideo).toList(),
+  //     GalleryMediaFilter.videos =>
+  //       widget.items.where((i) => i.isVideo).toList(),
+  //   };
+  //   _cachedFilteredItems = computed;
+  //   _lastItemsRef = widget.items;
+  //   _lastItemsLength = widget.items.length;
+  //   _lastFilter = _filter;
+  //   return computed;
+  // }
+  bool _matchesTraySearch(CaptureItem item, String query) {
+    if (query.isEmpty) return true;
+    if (item.title.toLowerCase().contains(query)) return true;
+    for (final tag in item.tags) {
+      final lowerTag = tag.toLowerCase();
+      if (lowerTag.contains(query) || '#$lowerTag'.contains(query)) {
+        return true;
+      }
+    }
+    if ((item.ocrText ?? '').toLowerCase().contains(query)) return true;
+    final day = calendarDay(item.createdAt);
+    final key = formatDateGroupKey(day);
+    final shortLabel = formatDateGroupShortLabel(
+      day,
+      now: widget.nowOverride,
+    ).toLowerCase();
+    final longLabel = formatDateGroupLongLabel(
+      day,
+      now: widget.nowOverride,
+    ).toLowerCase();
+    return key.contains(query) ||
+        shortLabel.contains(query) ||
+        longLabel.contains(query);
+  }
+
   List<CaptureItem> get _filteredItems {
     if (_cachedFilteredItems != null &&
         identical(_lastItemsRef, widget.items) &&
         _lastItemsLength == widget.items.length &&
-        _lastFilter == _filter) {
+        _lastFilter == _filter &&
+        _lastFavoritesOnly == _favoritesOnly &&
+        _lastSearchQuery == _searchQuery) {
       return _cachedFilteredItems!;
     }
-    final computed = switch (_filter) {
-      GalleryMediaFilter.all => widget.items,
-      GalleryMediaFilter.images =>
-        widget.items.where((i) => !i.isVideo).toList(),
-      GalleryMediaFilter.videos =>
-        widget.items.where((i) => i.isVideo).toList(),
-    };
+    final query = _searchQuery.trim().toLowerCase();
+    final computed = widget.items.where((item) {
+      final matchesMedia = switch (_filter) {
+        GalleryMediaFilter.all => true,
+        GalleryMediaFilter.images => !item.isVideo,
+        GalleryMediaFilter.videos => item.isVideo,
+      };
+      if (!matchesMedia) return false;
+      if (_favoritesOnly && !item.isFavorite) return false;
+      return _matchesTraySearch(item, query);
+    }).toList();
     _cachedFilteredItems = computed;
     _lastItemsRef = widget.items;
     _lastItemsLength = widget.items.length;
     _lastFilter = _filter;
+    _lastFavoritesOnly = _favoritesOnly;
+    _lastSearchQuery = _searchQuery;
     return computed;
+  }
+
+  void _resetTrayScrollForFilterChange() {
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0.0);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_filteredItems.length < widget.initialBatchSize) {
+        widget.onLoadMore?.call();
+      }
+    });
   }
 
   String _formatDurationBadge(int? durationMs) {
@@ -560,6 +679,68 @@ class _GallerySidebarState extends State<GallerySidebar> {
       );
     }
 
+    // Gene - Dec, 26, 2026: show Search archive action in empty tray state when query is active
+    // final message = widget.items.isEmpty
+    //     ? 'No captures in the last 7 days.'
+    //     : 'No matching items in this filter.';
+    // return Center(
+    //   child: Wrap(
+    //     alignment: WrapAlignment.center,
+    //     crossAxisAlignment: WrapCrossAlignment.center,
+    //     spacing: 10,
+    //     runSpacing: 6,
+    //     children: [
+    //       Text(
+    //         message,
+    //         textAlign: TextAlign.center,
+    //         style: TextStyle(color: t.inkMuted, fontSize: 12.5),
+    //       ),
+    //       if (widget.olderCount > 0 && widget.onBrowseArchive != null)
+    //         OutlinedButton.icon(
+    //           key: const ValueKey('gallery-empty-browse-older'),
+    //           onPressed: widget.onBrowseArchive,
+    //           icon: Icon(Icons.history_rounded, size: 14, color: t.ink),
+    //           label: Text(
+    //             widget.items.isEmpty
+    //                 ? 'Browse ${widget.olderCount} older by date'
+    //                 : 'Browse older by date',
+    //             style: TextStyle(color: t.ink, fontSize: 11.5),
+    //           ),
+    //           style: OutlinedButton.styleFrom(
+    //             side: BorderSide(color: t.borderStrong),
+    //             padding: const EdgeInsets.symmetric(
+    //               horizontal: 10,
+    //               vertical: 4,
+    //             ),
+    //             minimumSize: const Size(0, 28),
+    //           ),
+    //         ),
+    //       if (widget.items.isEmpty && widget.olderCount > 0)
+    //         OutlinedButton.icon(
+    //           key: const ValueKey('gallery-empty-open-folder'),
+    //           onPressed: _openFolder,
+    //           icon: Icon(Icons.folder_open_rounded, size: 14, color: t.ink),
+    //           label: Text(
+    //             'Open Folder',
+    //             style: TextStyle(color: t.ink, fontSize: 11.5),
+    //           ),
+    //           style: OutlinedButton.styleFrom(
+    //             side: BorderSide(color: t.border),
+    //             padding: const EdgeInsets.symmetric(
+    //               horizontal: 10,
+    //               vertical: 4,
+    //             ),
+    //             minimumSize: const Size(0, 28),
+    //           ),
+    //         ),
+    //     ],
+    //   ),
+    // );
+    final trimmedQuery = _searchQuery.trim();
+    final showSearchArchive =
+        trimmedQuery.isNotEmpty &&
+        widget.olderCount > 0 &&
+        widget.onBrowseArchiveWithQuery != null;
     final message = widget.items.isEmpty
         ? 'No captures in the last 7 days.'
         : 'No matching items in this filter.';
@@ -575,7 +756,27 @@ class _GallerySidebarState extends State<GallerySidebar> {
             textAlign: TextAlign.center,
             style: TextStyle(color: t.inkMuted, fontSize: 12.5),
           ),
-          if (widget.olderCount > 0 && widget.onBrowseArchive != null)
+          if (showSearchArchive)
+            OutlinedButton.icon(
+              key: const ValueKey('gallery-search-archive-pill'),
+              onPressed: () => widget.onBrowseArchiveWithQuery!(trimmedQuery),
+              icon: Icon(Icons.search_rounded, size: 14, color: t.ink),
+              label: Text(
+                'Search archive',
+                style: TextStyle(color: t.ink, fontSize: 11.5),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(color: t.borderStrong),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                minimumSize: const Size(0, 28),
+              ),
+            ),
+          if (!showSearchArchive &&
+              widget.olderCount > 0 &&
+              widget.onBrowseArchive != null)
             OutlinedButton.icon(
               key: const ValueKey('gallery-empty-browse-older'),
               onPressed: widget.onBrowseArchive,
@@ -653,6 +854,573 @@ class _GallerySidebarState extends State<GallerySidebar> {
         child: Column(
           children: [
             // Snagit-style Tray Sub-Header Bar
+            // Gene - Dec, 26, 2026: make tray header responsive with favorites toggle and search field
+            // Container(
+            //   height: 32,
+            //   padding: const EdgeInsets.symmetric(horizontal: 12),
+            //   decoration: BoxDecoration(
+            //     color: t.surfaceRaised,
+            //     border: Border(bottom: BorderSide(color: t.border)),
+            //   ),
+            //   child: Row(
+            Container(
+              height: 32,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: t.surfaceRaised,
+                border: Border(bottom: BorderSide(color: t.border)),
+              ),
+              child: LayoutBuilder(
+                builder: (context, headerConstraints) {
+                  final headerWidth = headerConstraints.maxWidth;
+                  final showSearch = widget.isOpen && headerWidth >= 760;
+                  final trimmedQuery = _searchQuery.trim();
+                  final showHeaderSearchArchive =
+                      showSearch &&
+                      trimmedQuery.isNotEmpty &&
+                      widget.olderCount > 0 &&
+                      widget.onBrowseArchiveWithQuery != null &&
+                      filtered.isNotEmpty;
+                  final showZoomControls =
+                      widget.onZoomScaleChanged != null && headerWidth >= 680;
+                  final zoomSliderWidth = headerWidth >= 1220 ? 200.0 : 0.0;
+                  final showOpenFolderLabel =
+                      !(showSearch && showZoomControls && headerWidth < 1160) &&
+                      headerWidth >= 560;
+
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Tooltip(
+                                // Gene - Dec, 20, 2026: show Ctrl+H on Windows/Linux or the custom shortcut label
+                                message: () {
+                                  final historyShortcut =
+                                      widget.toggleHistoryShortcutLabel ??
+                                      ((GallerySidebar.debugIsMacOSOverride ??
+                                              Platform.isMacOS)
+                                          ? 'Cmd+H'
+                                          : 'Ctrl+H');
+                                  return widget.isOpen
+                                      ? 'Hide Screenshots Tray ($historyShortcut)'
+                                      : 'Show Screenshots Tray ($historyShortcut)';
+                                }(),
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(6),
+                                    hoverColor: t.hoverFill,
+                                    onTap:
+                                        widget.onToggleCollapse ??
+                                        widget.onClose,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 3,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            widget.isOpen
+                                                ? Icons
+                                                      .keyboard_arrow_down_rounded
+                                                : Icons
+                                                      .keyboard_arrow_up_rounded,
+                                            color: t.ink,
+                                            size: 16,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Icon(
+                                            Icons.photo_library_rounded,
+                                            color: t.ink,
+                                            size: 15,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            'Screenshots',
+                                            style: TextStyle(
+                                              color: t.ink,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+
+                              // Open Screenshots Library Folder Button
+                              Tooltip(
+                                message:
+                                    'Open Screenshots Library Folder in Finder/Explorer',
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(6),
+                                    hoverColor: t.hoverFill,
+                                    onTap: () {
+                                      if (widget.onOpenLibraryLocation !=
+                                          null) {
+                                        widget.onOpenLibraryLocation!();
+                                      } else {
+                                        StorageService.openLibraryFolder();
+                                      }
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: t.surfaceRaised,
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: t.border),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.folder_open_rounded,
+                                            size: 13,
+                                            color: t.ink,
+                                          ),
+                                          if (showOpenFolderLabel) ...[
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              'Open Folder',
+                                              style: TextStyle(
+                                                color: t.ink,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+
+                              // Gene - Nov, 08, 2026: Media filter pills (All / Images / Videos) in tray sub-header.
+                              for (final entry in const [
+                                (GalleryMediaFilter.all, 'All'),
+                                (GalleryMediaFilter.images, 'Images'),
+                                (GalleryMediaFilter.videos, 'Videos'),
+                              ]) ...[
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      key: ValueKey(
+                                        'gallery-filter-${entry.$1.name}',
+                                      ),
+                                      borderRadius: BorderRadius.circular(5),
+                                      hoverColor: t.hoverFill,
+                                      onTap: () {
+                                        setState(() {
+                                          _filter = entry.$1;
+                                          _visibleLimit =
+                                              widget.initialBatchSize;
+                                          _cachedFilteredItems = null;
+                                        });
+                                        _resetTrayScrollForFilterChange();
+                                      },
+                                      child: DecoratedBox(
+                                        decoration: t.controlDecoration(
+                                          active: _filter == entry.$1,
+                                          exclusive: false,
+                                          radius: 5,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 2,
+                                          ),
+                                          child: Text(
+                                            entry.$2,
+                                            style: TextStyle(
+                                              color: t.controlForeground(
+                                                active: _filter == entry.$1,
+                                                exclusive: false,
+                                              ),
+                                              fontSize: 10.5,
+                                              fontWeight: _filter == entry.$1
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+
+                              // Favorites filter toggle chip
+                              Tooltip(
+                                message: 'Favorites Only',
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    key: const ValueKey(
+                                      'gallery-filter-favorites',
+                                    ),
+                                    borderRadius: BorderRadius.circular(5),
+                                    hoverColor: t.hoverFill,
+                                    onTap: () {
+                                      setState(() {
+                                        _favoritesOnly = !_favoritesOnly;
+                                        _visibleLimit = widget.initialBatchSize;
+                                        _cachedFilteredItems = null;
+                                      });
+                                      _resetTrayScrollForFilterChange();
+                                    },
+                                    child: DecoratedBox(
+                                      decoration: t.controlDecoration(
+                                        active: _favoritesOnly,
+                                        exclusive: false,
+                                        radius: 5,
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        child: Icon(
+                                          _favoritesOnly
+                                              ? Icons.star_rounded
+                                              : Icons.star_border_rounded,
+                                          size: 13,
+                                          color: t.controlForeground(
+                                            active: _favoritesOnly,
+                                            exclusive: false,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+
+                              if (showSearch) ...[
+                                const SizedBox(width: 8),
+                                SizedBox(
+                                  width: 170,
+                                  height: 24,
+                                  child: TextField(
+                                    key: const ValueKey('gallery-tray-search'),
+                                    controller: _searchController,
+                                    onChanged: (value) {
+                                      setState(() {
+                                        _searchQuery = value;
+                                        _visibleLimit = widget.initialBatchSize;
+                                        _cachedFilteredItems = null;
+                                      });
+                                      _resetTrayScrollForFilterChange();
+                                    },
+                                    style: TextStyle(
+                                      color: t.ink,
+                                      fontSize: 11,
+                                    ),
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      hintText: 'Search tray...',
+                                      hintStyle: TextStyle(
+                                        color: t.inkMuted,
+                                        fontSize: 10.5,
+                                      ),
+                                      prefixIcon: Icon(
+                                        Icons.search_rounded,
+                                        size: 13,
+                                        color: t.inkMuted,
+                                      ),
+                                      prefixIconConstraints:
+                                          const BoxConstraints(
+                                            minWidth: 24,
+                                            maxHeight: 22,
+                                          ),
+                                      suffixIcon: _searchQuery.isNotEmpty
+                                          ? IconButton(
+                                              key: const ValueKey(
+                                                'gallery-tray-search-clear',
+                                              ),
+                                              icon: Icon(
+                                                Icons.clear_rounded,
+                                                size: 12,
+                                                color: t.inkMuted,
+                                              ),
+                                              onPressed: () {
+                                                _searchController.clear();
+                                                setState(() {
+                                                  _searchQuery = '';
+                                                  _visibleLimit =
+                                                      widget.initialBatchSize;
+                                                  _cachedFilteredItems = null;
+                                                });
+                                                _resetTrayScrollForFilterChange();
+                                              },
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(
+                                                minWidth: 20,
+                                                maxHeight: 22,
+                                              ),
+                                            )
+                                          : null,
+                                      suffixIconConstraints:
+                                          const BoxConstraints(
+                                            minWidth: 22,
+                                            maxHeight: 22,
+                                          ),
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 4,
+                                          ),
+                                      filled: true,
+                                      fillColor: t.surface,
+                                      enabledBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(5),
+                                        borderSide: BorderSide(color: t.border),
+                                      ),
+                                      focusedBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(5),
+                                        borderSide: BorderSide(
+                                          color: t.borderStrong,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+
+                              if (showHeaderSearchArchive) ...[
+                                const SizedBox(width: 6),
+                                Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    key: const ValueKey(
+                                      'gallery-search-archive-pill',
+                                    ),
+                                    borderRadius: BorderRadius.circular(5),
+                                    hoverColor: t.hoverFill,
+                                    onTap: () =>
+                                        widget.onBrowseArchiveWithQuery!(
+                                          trimmedQuery,
+                                        ),
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: t.surface,
+                                        borderRadius: BorderRadius.circular(5),
+                                        border: Border.all(
+                                          color: t.borderStrong,
+                                        ),
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 3,
+                                        ),
+                                        child: Text(
+                                          'Search archive',
+                                          style: TextStyle(
+                                            color: t.ink,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      // Middle: Zoom Slider Controls in the Sub-Header Bar of Screenshot History Tray
+                      if (showZoomControls) ...[
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.remove_rounded, size: 14),
+                          color: widget.zoomScale > 0.2 ? t.ink : t.inkFaint,
+                          tooltip: 'Zoom Out',
+                          onPressed: widget.zoomScale > 0.2
+                              ? () {
+                                  final upper = widget.maxZoom >= 0.2
+                                      ? widget.maxZoom
+                                      : 4.0;
+                                  final step = widget.zoomScale > 4.25
+                                      ? widget.zoomScale * 0.2
+                                      : 0.25;
+                                  widget.onZoomScaleChanged!(
+                                    (widget.zoomScale - step).clamp(0.2, upper),
+                                  );
+                                }
+                              : null,
+                          constraints: const BoxConstraints(
+                            minWidth: 24,
+                            minHeight: 24,
+                          ),
+                          padding: EdgeInsets.zero,
+                        ),
+                        if (zoomSliderWidth > 0)
+                          SizedBox(
+                            width: zoomSliderWidth,
+                            child: SliderTheme(
+                              data: sliderThemeData,
+                              child: Slider(
+                                value: widget.zoomScale.clamp(
+                                  0.2,
+                                  widget.maxZoom >= 0.2 ? widget.maxZoom : 4.0,
+                                ),
+                                min: 0.2,
+                                max: widget.maxZoom >= 0.2
+                                    ? widget.maxZoom
+                                    : 4.0,
+                                onChanged: widget.onZoomScaleChanged,
+                              ),
+                            ),
+                          ),
+                        IconButton(
+                          icon: const Icon(Icons.add_rounded, size: 14),
+                          color:
+                              widget.zoomScale <
+                                  (widget.maxZoom >= 0.2 ? widget.maxZoom : 4.0)
+                              ? t.ink
+                              : t.inkFaint,
+                          tooltip: 'Zoom In',
+                          onPressed:
+                              widget.zoomScale <
+                                  (widget.maxZoom >= 0.2 ? widget.maxZoom : 4.0)
+                              ? () {
+                                  final upper = widget.maxZoom >= 0.2
+                                      ? widget.maxZoom
+                                      : 4.0;
+                                  final step = widget.zoomScale >= 4.0
+                                      ? widget.zoomScale * 0.25
+                                      : 0.25;
+                                  widget.onZoomScaleChanged!(
+                                    (widget.zoomScale + step).clamp(0.2, upper),
+                                  );
+                                }
+                              : null,
+                          constraints: const BoxConstraints(
+                            minWidth: 24,
+                            minHeight: 24,
+                          ),
+                          padding: EdgeInsets.zero,
+                        ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          message: 'Reset Zoom to 100%',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () => widget.onZoomScaleChanged!(1.0),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: t.controlDecoration(
+                                active: widget.zoomScale == 1.0,
+                                exclusive: false,
+                                radius: 6,
+                              ),
+                              child: Text(
+                                '${(widget.zoomScale * 100).round()}%',
+                                style: TextStyle(
+                                  color: t.controlForeground(
+                                    active: widget.zoomScale == 1.0,
+                                    exclusive: false,
+                                  ),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.center_focus_strong_rounded,
+                            size: 14,
+                          ),
+                          color: widget.zoomScale == 1.0 ? t.ink : t.inkMuted,
+                          tooltip: 'Reset Zoom (100%)',
+                          onPressed: () => widget.onZoomScaleChanged!(1.0),
+                          constraints: const BoxConstraints(
+                            minWidth: 24,
+                            minHeight: 24,
+                          ),
+                          padding: EdgeInsets.zero,
+                        ),
+                      ],
+
+                      // Right: Resolution & Close Button
+                      if (widget.activeItem != null &&
+                          widget.activeItem!.width > 0 &&
+                          widget.activeItem!.height > 0) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: t.surfaceRaised,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: t.border),
+                          ),
+                          child: Text(
+                            '${widget.activeItem!.width} x ${widget.activeItem!.height}',
+                            style: TextStyle(
+                              color: t.inkMuted,
+                              fontSize: 11,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+
+                      IconButton(
+                        icon: Icon(
+                          widget.isOpen
+                              ? Icons.keyboard_arrow_down_rounded
+                              : Icons.keyboard_arrow_up_rounded,
+                          color: t.inkMuted,
+                          size: 18,
+                        ),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 24,
+                          minHeight: 24,
+                        ),
+                        tooltip: widget.isOpen
+                            ? 'Hide Screenshots Tray'
+                            : 'Show Screenshots Tray',
+                        onPressed: widget.onToggleCollapse ?? widget.onClose,
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            /*
             Container(
               height: 32,
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1068,6 +1836,7 @@ class _GallerySidebarState extends State<GallerySidebar> {
                 ],
               ),
             ),
+            */
 
             // Horizontal Captures List
             // Gene - Oct, 27, 2026: Only render the thumbnail list if isOpen is true.
@@ -1417,6 +2186,68 @@ class _GallerySidebarState extends State<GallerySidebar> {
                                                                   ),
                                                                 ),
                                                               ),
+                                                            // Gene - Dec, 26, 2026: star toggle button on tray thumbnail
+                                                            if (widget.onToggleFavorite !=
+                                                                    null ||
+                                                                item.isFavorite)
+                                                              Positioned(
+                                                                top: 4,
+                                                                left: isSelected
+                                                                    ? 24
+                                                                    : 4,
+                                                                child: Tooltip(
+                                                                  message:
+                                                                      item.isFavorite
+                                                                      ? 'Remove Favorite'
+                                                                      : 'Add to Favorites',
+                                                                  child: Material(
+                                                                    color:
+                                                                        item.isFavorite
+                                                                        ? t.ink
+                                                                        : t.surfaceRaised.withValues(
+                                                                            alpha:
+                                                                                0.85,
+                                                                          ),
+                                                                    borderRadius:
+                                                                        BorderRadius.circular(
+                                                                          4,
+                                                                        ),
+                                                                    child: InkWell(
+                                                                      key: ValueKey(
+                                                                        'gallery-favorite-${item.id}',
+                                                                      ),
+                                                                      borderRadius:
+                                                                          BorderRadius.circular(
+                                                                            4,
+                                                                          ),
+                                                                      onTap:
+                                                                          widget.onToggleFavorite !=
+                                                                              null
+                                                                          ? () => widget.onToggleFavorite!(
+                                                                              item,
+                                                                            )
+                                                                          : null,
+                                                                      child: Padding(
+                                                                        padding:
+                                                                            const EdgeInsets.all(
+                                                                              2.5,
+                                                                            ),
+                                                                        child: Icon(
+                                                                          item.isFavorite
+                                                                              ? Icons.star_rounded
+                                                                              : Icons.star_border_rounded,
+                                                                          size:
+                                                                              11,
+                                                                          color:
+                                                                              item.isFavorite
+                                                                              ? t.onActive
+                                                                              : t.inkMuted,
+                                                                        ),
+                                                                      ),
+                                                                    ),
+                                                                  ),
+                                                                ),
+                                                              ),
                                                             // Gene - Nov, 27, 2026: Quick-insert overlay button on non-active image thumbnails to paste onto the active image canvas.
                                                             if (!isSelected &&
                                                                 !item.isVideo &&
@@ -1614,6 +2445,59 @@ class _GallerySidebarState extends State<GallerySidebar> {
                                                                       ),
                                                                     ),
                                                             ),
+                                                            if (widget.onEditTags !=
+                                                                    null &&
+                                                                _editingItemId !=
+                                                                    item.id)
+                                                              IconButton(
+                                                                key: ValueKey(
+                                                                  'gallery-edit-tags-${item.id}',
+                                                                ),
+                                                                icon: const Icon(
+                                                                  Icons
+                                                                      .label_outline_rounded,
+                                                                  size: 13,
+                                                                ),
+                                                                color:
+                                                                    t.inkMuted,
+                                                                hoverColor:
+                                                                    t.hoverFill,
+                                                                tooltip:
+                                                                    'Edit Tags…',
+                                                                onPressed: () =>
+                                                                    widget
+                                                                        .onEditTags!(
+                                                                      item,
+                                                                    ),
+                                                                padding:
+                                                                    EdgeInsets
+                                                                        .zero,
+                                                                style: IconButton.styleFrom(
+                                                                  minimumSize:
+                                                                      const Size(
+                                                                        18,
+                                                                        18,
+                                                                      ),
+                                                                  maximumSize:
+                                                                      const Size(
+                                                                        20,
+                                                                        20,
+                                                                      ),
+                                                                  padding:
+                                                                      EdgeInsets
+                                                                          .zero,
+                                                                  tapTargetSize:
+                                                                      MaterialTapTargetSize
+                                                                          .shrinkWrap,
+                                                                ),
+                                                                constraints:
+                                                                    const BoxConstraints(
+                                                                      minWidth:
+                                                                          18,
+                                                                      minHeight:
+                                                                          18,
+                                                                    ),
+                                                              ),
                                                             if (widget.onRenameItem !=
                                                                     null &&
                                                                 _editingItemId !=
@@ -1778,6 +2662,77 @@ class _GallerySidebarState extends State<GallerySidebar> {
                                                             ),
                                                           ],
                                                         ),
+                                                        // Gene - Dec, 26, 2026: show up to 2 compact tag pills inside card metadata
+                                                        if (item
+                                                                .tags
+                                                                .isNotEmpty &&
+                                                            cardConstraints
+                                                                    .maxHeight >=
+                                                                60.0) ...[
+                                                          const SizedBox(
+                                                            height: 3,
+                                                          ),
+                                                          Row(
+                                                            children: [
+                                                              for (final tag
+                                                                  in item.tags
+                                                                      .take(2)
+                                                                      .toList()
+                                                                      .asMap()
+                                                                      .entries)
+                                                                Flexible(
+                                                                  child: Padding(
+                                                                    padding: EdgeInsets.only(
+                                                                      right:
+                                                                          tag.key ==
+                                                                              0
+                                                                          ? 4
+                                                                          : 0,
+                                                                    ),
+                                                                    child: DecoratedBox(
+                                                                      decoration: BoxDecoration(
+                                                                        color: t
+                                                                            .surface,
+                                                                        borderRadius:
+                                                                            BorderRadius.circular(
+                                                                              4,
+                                                                            ),
+                                                                        border: Border.all(
+                                                                          color:
+                                                                              t.border,
+                                                                          width:
+                                                                              t.hairline,
+                                                                        ),
+                                                                      ),
+                                                                      child: Padding(
+                                                                        padding: const EdgeInsets.symmetric(
+                                                                          horizontal:
+                                                                              4,
+                                                                          vertical:
+                                                                              0.5,
+                                                                        ),
+                                                                        child: Text(
+                                                                          '#${tag.value}',
+                                                                          maxLines:
+                                                                              1,
+                                                                          overflow:
+                                                                              TextOverflow.ellipsis,
+                                                                          style: TextStyle(
+                                                                            color:
+                                                                                t.inkMuted,
+                                                                            fontSize:
+                                                                                8.5,
+                                                                            fontWeight:
+                                                                                FontWeight.w500,
+                                                                          ),
+                                                                        ),
+                                                                      ),
+                                                                    ),
+                                                                  ),
+                                                                ),
+                                                            ],
+                                                          ),
+                                                        ],
                                                       ],
                                                     ],
                                                   );

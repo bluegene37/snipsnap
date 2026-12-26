@@ -1,8 +1,11 @@
 import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
+// Gene - Dec, 26, 2026: import foundation for visibleForTesting and CaptureTags for tag normalization
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import '../utils/capture_tags.dart';
 
 part 'app_database.g.dart';
 
@@ -23,6 +26,10 @@ class Captures extends Table {
 
   // Gene - Dec, 26, 2026: store optional CanvasFraming JSON on each capture
   TextColumn get framingJson => text().nullable()();
+
+  // Gene - Dec, 26, 2026: store favorite flag and cached OCR text for v9 search
+  BoolColumn get isFavorite => boolean().withDefault(const Constant(false))();
+  TextColumn get ocrText => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -111,8 +118,18 @@ class AppDatabase extends _$AppDatabase {
   // Gene - Dec, 26, 2026: bump schemaVersion to 8 for capture framing_json column
   // @override
   // int get schemaVersion => 7;
+  // Gene - Dec, 26, 2026: bump schemaVersion to 9 for favorites, OCR text, and FTS5 search
+  // @override
+  // int get schemaVersion => 8;
   @override
-  int get schemaVersion => 8;
+  int get schemaVersion => 9;
+
+  // Gene - Dec, 26, 2026: track FTS5 availability with test override for LIKE fallback
+  bool _ftsAvailable = false;
+  bool get isFtsAvailable => _ftsAvailable;
+
+  @visibleForTesting
+  bool debugForceLikeFallback = false;
 
   // Gene - Nov, 09, 2026: Made schema migrations idempotent by checking PRAGMA table_info before calling m.addColumn, preventing "duplicate column name" crashes when a column already exists prior to user_version bump.
   // Old implementation:
@@ -162,7 +179,18 @@ class AppDatabase extends _$AppDatabase {
   }
 
   // Gene - Dec, 20, 2026: add indexes for date-ordered tray queries and per-capture annotation loads
-  Future<void> _ensureIndexes() async {
+  // Future<void> _ensureIndexes() async {
+  //   await customStatement(
+  //     'CREATE INDEX IF NOT EXISTS idx_captures_created_at '
+  //     'ON captures (created_at DESC);',
+  //   );
+  //   await customStatement(
+  //     'CREATE INDEX IF NOT EXISTS idx_annotations_capture_id_order '
+  //     'ON annotations (capture_id, z_index, created_at);',
+  //   );
+  // }
+  // Gene - Dec, 26, 2026: split base v7 indexes from v9 favorite/FTS indexes so v6->v9 upgrades add columns first
+  Future<void> _ensureBaseIndexes() async {
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_captures_created_at '
       'ON captures (created_at DESC);',
@@ -170,6 +198,81 @@ class AppDatabase extends _$AppDatabase {
     await customStatement(
       'CREATE INDEX IF NOT EXISTS idx_annotations_capture_id_order '
       'ON annotations (capture_id, z_index, created_at);',
+    );
+  }
+
+  // Gene - Dec, 26, 2026: add favorite+created index and FTS5 virtual table with safe fallback
+  Future<void> _ensureIndexes() async {
+    await _ensureBaseIndexes();
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_captures_favorite_created '
+      'ON captures (is_favorite, created_at DESC);',
+    );
+    try {
+      await customStatement(
+        'CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts USING fts5('
+        'capture_id UNINDEXED, '
+        'title, '
+        'tags, '
+        'ocr_text, '
+        "tokenize = 'unicode61 remove_diacritics 2'"
+        ');',
+      );
+      _ftsAvailable = true;
+    } catch (_) {
+      _ftsAvailable = false;
+    }
+  }
+
+  // Gene - Dec, 26, 2026: populate captures_fts from existing rows if the index is empty
+  Future<void> backfillFtsIfNeeded() async {
+    if (!_ftsAvailable) return;
+    final capturesRow = await customSelect(
+      'SELECT COUNT(*) AS cnt FROM captures;',
+    ).getSingle();
+    final ftsRow = await customSelect(
+      'SELECT COUNT(*) AS cnt FROM captures_fts;',
+    ).getSingle();
+    final captureCount = capturesRow.read<int>('cnt');
+    final ftsCount = ftsRow.read<int>('cnt');
+    if (captureCount > 0 && ftsCount == 0) {
+      await customStatement(
+        'INSERT INTO captures_fts (capture_id, title, tags, ocr_text) '
+        "SELECT id, title, COALESCE(tags, ''), COALESCE(ocr_text, '') "
+        'FROM captures;',
+      );
+    }
+  }
+
+  // Gene - Dec, 26, 2026: keep captures_fts rows synced on capture writes and deletes
+  Future<void> upsertFtsRow({
+    required String id,
+    required String title,
+    String? tags,
+    String? ocrText,
+  }) async {
+    if (!_ftsAvailable) return;
+    await customUpdate(
+      'DELETE FROM captures_fts WHERE capture_id = ?;',
+      variables: [Variable.withString(id)],
+    );
+    await customInsert(
+      'INSERT INTO captures_fts (capture_id, title, tags, ocr_text) '
+      'VALUES (?, ?, ?, ?);',
+      variables: [
+        Variable.withString(id),
+        Variable.withString(title),
+        Variable.withString(tags ?? ''),
+        Variable.withString(ocrText ?? ''),
+      ],
+    );
+  }
+
+  Future<void> deleteFtsRow(String id) async {
+    if (!_ftsAvailable) return;
+    await customUpdate(
+      'DELETE FROM captures_fts WHERE capture_id = ?;',
+      variables: [Variable.withString(id)],
     );
   }
 
@@ -238,12 +341,24 @@ class AppDatabase extends _$AppDatabase {
           await _addColumnIfNotExists(m, captures, captures.thumbnailPath);
         }
         if (from < 7) {
-          await _ensureIndexes();
+          await _ensureBaseIndexes();
         }
         // Gene - Dec, 26, 2026: add framing_json column when upgrading from v7 or earlier
         if (from < 8) {
           await _addColumnIfNotExists(m, captures, captures.framingJson);
         }
+        // Gene - Dec, 26, 2026: add v9 columns, indexes, and FTS5 backfill on upgrade
+        if (from < 9) {
+          await _addColumnIfNotExists(m, captures, captures.isFavorite);
+          await _addColumnIfNotExists(m, captures, captures.ocrText);
+          await _ensureIndexes();
+          await backfillFtsIfNeeded();
+        }
+      },
+      // Gene - Dec, 26, 2026: init FTS availability and backfill on every open
+      beforeOpen: (details) async {
+        await _ensureIndexes();
+        await backfillFtsIfNeeded();
       },
     );
   }
@@ -328,14 +443,223 @@ class AppDatabase extends _$AppDatabase {
     ];
   }
 
-  Future<void> insertOrUpdateCapture(CapturesCompanion capture) =>
-      into(captures).insertOnConflictUpdate(capture);
+  // Gene - Dec, 26, 2026: wrap capture upsert and FTS index sync in one transaction
+  // Future<void> insertOrUpdateCapture(CapturesCompanion capture) =>
+  //     into(captures).insertOnConflictUpdate(capture);
+  Future<void> insertOrUpdateCapture(CapturesCompanion capture) async {
+    await transaction(() async {
+      await into(captures).insertOnConflictUpdate(capture);
+      final id = capture.id.present ? capture.id.value : null;
+      if (id != null) {
+        final row = await getCaptureById(id);
+        if (row != null) {
+          await upsertFtsRow(
+            id: row.id,
+            title: row.title,
+            tags: row.tags,
+            ocrText: row.ocrText,
+          );
+        }
+      }
+    });
+  }
 
+  // Gene - Dec, 26, 2026: delete matching captures_fts row alongside capture and annotations
+  // Future<void> deleteCaptureItem(String id) async {
+  //   await transaction(() async {
+  //     await (delete(annotations)..where((t) => t.captureId.equals(id))).go();
+  //     await (delete(captures)..where((t) => t.id.equals(id))).go();
+  //   });
+  // }
   Future<void> deleteCaptureItem(String id) async {
     await transaction(() async {
       await (delete(annotations)..where((t) => t.captureId.equals(id))).go();
       await (delete(captures)..where((t) => t.id.equals(id))).go();
+      await deleteFtsRow(id);
     });
+  }
+
+  // Gene - Dec, 26, 2026: update favorite/tags without touching annotations or patchBytes
+  Future<void> updateCaptureMetadataRow({
+    required String id,
+    bool? isFavorite,
+    String? tags,
+    bool updateTags = false,
+  }) async {
+    if (isFavorite == null && !updateTags) return;
+    await transaction(() async {
+      await (update(captures)..where((t) => t.id.equals(id))).write(
+        CapturesCompanion(
+          isFavorite: isFavorite != null
+              ? Value(isFavorite)
+              : const Value.absent(),
+          tags: updateTags ? Value(tags) : const Value.absent(),
+        ),
+      );
+      final row = await getCaptureById(id);
+      if (row != null) {
+        await upsertFtsRow(
+          id: row.id,
+          title: row.title,
+          tags: row.tags,
+          ocrText: row.ocrText,
+        );
+      }
+    });
+  }
+
+  // Gene - Dec, 26, 2026: update cached OCR text without touching annotations
+  Future<void> updateCaptureOcrTextRow(String id, String? ocrText) async {
+    await transaction(() async {
+      await (update(captures)..where((t) => t.id.equals(id))).write(
+        CapturesCompanion(ocrText: Value(ocrText)),
+      );
+      final row = await getCaptureById(id);
+      if (row != null) {
+        await upsertFtsRow(
+          id: row.id,
+          title: row.title,
+          tags: row.tags,
+          ocrText: row.ocrText,
+        );
+      }
+    });
+  }
+
+  // Gene - Dec, 26, 2026: queries for background OCR indexing, tag aggregation, and search
+  Future<List<Capture>> getUnindexedImageCaptureRows({int limit = 200}) =>
+      (select(captures)
+            ..where((t) => t.mediaType.equals('image') & t.ocrText.isNull())
+            ..orderBy([
+              (t) => OrderingTerm(
+                expression: t.createdAt,
+                mode: OrderingMode.desc,
+              ),
+            ])
+            ..limit(limit))
+          .get();
+
+  Future<int> countUnindexedImageCaptureRows() async {
+    final countExp = captures.id.count();
+    final query = selectOnly(captures)
+      ..addColumns([countExp])
+      ..where(captures.mediaType.equals('image') & captures.ocrText.isNull());
+    final row = await query.getSingle();
+    return row.read(countExp) ?? 0;
+  }
+
+  Future<List<String?>> getAllRawTagStrings() async {
+    final query = selectOnly(captures)
+      ..addColumns([captures.tags])
+      ..where(captures.tags.isNotNull() & captures.tags.isNotValue(''));
+    final rows = await query.get();
+    return [for (final row in rows) row.read(captures.tags)];
+  }
+
+  static String _escapeLike(String value) {
+    return value
+        .toLowerCase()
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+  }
+
+  Future<List<Capture>> searchCaptureRows({
+    String ftsMatchQuery = '',
+    String likeQuery = '',
+    bool favoritesOnly = false,
+    String? tag,
+    String? mediaType,
+    DateTime? before,
+    required int limit,
+    int offset = 0,
+  }) async {
+    final safeLimit = limit < 1 ? 1 : limit;
+    final safeOffset = offset < 0 ? 0 : offset;
+    final trimmedFts = ftsMatchQuery.trim();
+    final trimmedLike = likeQuery.trim();
+    final useFts =
+        _ftsAvailable && !debugForceLikeFallback && trimmedFts.isNotEmpty;
+
+    final whereClauses = <String>[];
+    final variables = <Variable<Object>>[];
+    final buffer = StringBuffer('SELECT c.* FROM captures c');
+
+    if (useFts) {
+      buffer.write(
+        ' INNER JOIN captures_fts ON captures_fts.capture_id = c.id',
+      );
+      whereClauses.add('captures_fts MATCH ?');
+      variables.add(Variable.withString(trimmedFts));
+    } else if (trimmedLike.isNotEmpty || trimmedFts.isNotEmpty) {
+      final rawTerm = trimmedLike.isNotEmpty ? trimmedLike : trimmedFts;
+      // Gene - Dec, 26, 2026: split LIKE fallback queries into AND-joined token clauses for parity with FTS5
+      // Old implementation:
+      // final pattern = '%${_escapeLike(rawTerm)}%';
+      // whereClauses.add(
+      //   "(LOWER(c.title) LIKE ? ESCAPE '\\' "
+      //   "OR LOWER(COALESCE(c.tags, '')) LIKE ? ESCAPE '\\' "
+      //   "OR LOWER(COALESCE(c.ocr_text, '')) LIKE ? ESCAPE '\\')",
+      // );
+      // variables.add(Variable.withString(pattern));
+      // variables.add(Variable.withString(pattern));
+      // variables.add(Variable.withString(pattern));
+      final tokenMatches = RegExp(
+        r'[\p{L}\p{N}_%]+',
+        unicode: true,
+      ).allMatches(rawTerm);
+      final tokens = [for (final match in tokenMatches) match.group(0)!];
+      final effectiveTokens = tokens.isNotEmpty ? tokens : <String>[rawTerm];
+      for (final token in effectiveTokens) {
+        final pattern = '%${_escapeLike(token)}%';
+        whereClauses.add(
+          "(LOWER(c.title) LIKE ? ESCAPE '\\' "
+          "OR LOWER(COALESCE(c.tags, '')) LIKE ? ESCAPE '\\' "
+          "OR LOWER(COALESCE(c.ocr_text, '')) LIKE ? ESCAPE '\\')",
+        );
+        variables.add(Variable.withString(pattern));
+        variables.add(Variable.withString(pattern));
+        variables.add(Variable.withString(pattern));
+      }
+    }
+
+    if (favoritesOnly) {
+      whereClauses.add('c.is_favorite = 1');
+    }
+    if (mediaType != null && mediaType.isNotEmpty) {
+      whereClauses.add('c.media_type = ?');
+      variables.add(Variable.withString(mediaType));
+    }
+    if (before != null) {
+      whereClauses.add('c.created_at < ?');
+      variables.add(Variable.withDateTime(before));
+    }
+    if (tag != null && tag.trim().isNotEmpty) {
+      final normalizedTag = CaptureTags.normalizeOne(tag);
+      if (normalizedTag != null) {
+        whereClauses.add(
+          "(',' || LOWER(COALESCE(c.tags, '')) || ',') LIKE ? ESCAPE '\\'",
+        );
+        variables.add(Variable.withString('%,${_escapeLike(normalizedTag)},%'));
+      }
+    }
+
+    if (whereClauses.isNotEmpty) {
+      buffer.write(' WHERE ');
+      buffer.write(whereClauses.join(' AND '));
+    }
+
+    buffer.write(' ORDER BY c.created_at DESC LIMIT ? OFFSET ?');
+    variables.add(Variable.withInt(safeLimit + 1));
+    variables.add(Variable.withInt(safeOffset));
+
+    final rows = await customSelect(
+      buffer.toString(),
+      variables: variables,
+      readsFrom: {captures},
+    ).get();
+
+    return [for (final row in rows) await captures.mapFromRow(row)];
   }
 
   // Annotations CRUD
