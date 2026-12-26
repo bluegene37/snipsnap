@@ -2,6 +2,8 @@ import AppKit
 // Gene - Nov, 08, 2026: Added AVFoundation and CoreMedia imports for native H.264 MP4 screen & area recording, frame extraction, and video trimming.
 // Gene - Nov, 13, 2026: Added ScreenCaptureKit, ImageIO, and UniformTypeIdentifiers for 60fps system-audio screen recording and GIF export.
 import AVFoundation
+// Gene - Dec, 26, 2026: import Carbon.HIToolbox for IsSecureEventInputEnabled and virtual key codes
+import Carbon.HIToolbox
 import CoreAudio
 import CoreGraphics
 import CoreMedia
@@ -25,6 +27,14 @@ struct OverlayRecordOptions {
 // Gene - Nov, 13, 2026: Lightweight @unchecked Sendable wrapper for non-Sendable AVAssetExportSession across completion closures.
 private struct UncheckedSendableBox<T>: @unchecked Sendable {
   let value: T
+}
+
+// Gene - Dec, 26, 2026: weak @unchecked Sendable wrapper for CapturePlugin callbacks
+private final class WeakSendableBox<T: AnyObject>: @unchecked Sendable {
+  weak var value: T?
+  init(_ value: T) {
+    self.value = value
+  }
 }
 
 /// Native macOS Screen Capture Plugin.
@@ -118,6 +128,9 @@ class CapturePlugin: NSObject {
   static func prepareForTermination() {
     guard let inst = sharedInstance else { return }
     inst.isForceQuitting = true
+    // Gene - Dec, 26, 2026: cancel any active studio export on quit
+    inst.studioExporter?.cancel()
+    inst.studioExporter = nil
     // Gene - Dec, 20, 2026: close floating pin panels on quit without firing removal callbacks
     // Gene - Dec, 26, 2026: dismiss quick-access floating cards on quit
     inst.quickAccessController.dismissAll(notifyDart: false)
@@ -145,8 +158,10 @@ class CapturePlugin: NSObject {
     super.init()
   }
 
-  // Gene - Dec, 26, 2026: clear floating quick-access overlays if plugin is deallocated
+  // Gene - Dec, 26, 2026: clear floating quick-access overlays and cancel studio export if plugin is deallocated
   deinit {
+    studioExporter?.cancel()
+    studioExporter = nil
     quickAccessController.dismissAll(notifyDart: false)
   }
 
@@ -320,6 +335,8 @@ class CapturePlugin: NSObject {
   private var recordingSession: MacScreenRecordingSession?
   // Gene - Nov, 13, 2026: Retain session strongly in stoppingSession until AVAssetWriter.finishWriting completes.
   private var stoppingSession: MacScreenRecordingSession?
+  // Gene - Dec, 26, 2026: track active studio exporter for cancellation and quit cleanup
+  private var studioExporter: VideoStudioExporter?
   private var videoPlayers: [Int64: MacVideoTexturePlayer] = [:]
   // Gene - Dec, 20, 2026: active floating pin panels keyed by id
   private var pinnedPanels: [String: PinnedImagePanel] = [:]
@@ -1044,8 +1061,25 @@ class CapturePlugin: NSObject {
       let recordSystemAudio = (args["recordSystemAudio"] as? Bool) ?? true
       let recordCursor = (args["recordCursor"] as? Bool) ?? true
       let highlightClicks = (args["highlightClicks"] as? Bool) ?? true
+      // Gene - Dec, 26, 2026: parse opt-in recordKeystrokes flag for studio keystroke capture
+      let recordKeystrokes = (args["recordKeystrokes"] as? Bool) ?? false
       let countdownSeconds = (args["countdownSeconds"] as? NSNumber)?.intValue ?? (args["countdownSeconds"] as? Int) ?? 0
 
+      // Gene - Dec, 26, 2026: forward recordKeystrokes flag to startNativeScreenRecording
+      // startNativeScreenRecording(
+      //   targetPath: targetPath,
+      //   thumbnailPath: thumbnailPath,
+      //   fullScreen: fullScreen,
+      //   rect: CGRect(x: xVal, y: yVal, width: wVal, height: hVal),
+      //   fps: fps,
+      //   recordAudio: recordAudio,
+      //   microphoneDeviceId: micDeviceId,
+      //   recordSystemAudio: recordSystemAudio,
+      //   recordCursor: recordCursor,
+      //   highlightClicks: highlightClicks,
+      //   countdownSeconds: countdownSeconds,
+      //   result: result
+      // )
       startNativeScreenRecording(
         targetPath: targetPath,
         thumbnailPath: thumbnailPath,
@@ -1057,6 +1091,7 @@ class CapturePlugin: NSObject {
         recordSystemAudio: recordSystemAudio,
         recordCursor: recordCursor,
         highlightClicks: highlightClicks,
+        recordKeystrokes: recordKeystrokes,
         countdownSeconds: countdownSeconds,
         result: result
       )
@@ -1133,6 +1168,31 @@ class CapturePlugin: NSObject {
       let gifFps = (args["fps"] as? NSNumber)?.intValue ?? (args["fps"] as? Int) ?? 15
       let maxWidth = (args["maxWidth"] as? NSNumber)?.intValue ?? (args["maxWidth"] as? Int) ?? 0
       exportVideoAsGif(videoPath: videoPath, targetPath: targetPath, startMs: startMs, endMs: endMs, fps: gifFps, maxWidth: maxWidth, result: result)
+
+    // Gene - Dec, 26, 2026: wire Phase 3A studio video/GIF export and cancellation handlers
+    case "exportStudioVideo":
+      guard
+        let args = call.arguments as? [String: Any],
+        let recipe = StudioExportRecipe.parse(args)
+      else {
+        result(nil)
+        return
+      }
+      startStudioExport(recipe: recipe, asGif: false, result: result)
+
+    case "exportStudioGif":
+      guard
+        let args = call.arguments as? [String: Any],
+        let recipe = StudioExportRecipe.parse(args)
+      else {
+        result(nil)
+        return
+      }
+      startStudioExport(recipe: recipe, asGif: true, result: result)
+
+    case "cancelStudioExport":
+      studioExporter?.cancel()
+      result(nil)
 
     case "createVideoPlayer":
       guard
@@ -2121,6 +2181,21 @@ class CapturePlugin: NSObject {
     return lastHiddenMainWindowScreen ?? NSScreen.main ?? screens.first!
   }
 
+  // Gene - Dec, 26, 2026: add recordKeystrokes param and pass it to MacScreenRecordingSession
+  // private func startNativeScreenRecording(
+  //   targetPath: String,
+  //   thumbnailPath: String,
+  //   fullScreen: Bool,
+  //   rect: CGRect,
+  //   fps: Int,
+  //   recordAudio: Bool,
+  //   microphoneDeviceId: String?,
+  //   recordSystemAudio: Bool,
+  //   recordCursor: Bool,
+  //   highlightClicks: Bool,
+  //   countdownSeconds: Int,
+  //   result: @escaping FlutterResult
+  // ) {
   private func startNativeScreenRecording(
     targetPath: String,
     thumbnailPath: String,
@@ -2132,6 +2207,7 @@ class CapturePlugin: NSObject {
     recordSystemAudio: Bool,
     recordCursor: Bool,
     highlightClicks: Bool,
+    recordKeystrokes: Bool,
     countdownSeconds: Int,
     result: @escaping FlutterResult
   ) {
@@ -2178,6 +2254,7 @@ class CapturePlugin: NSObject {
         microphoneDeviceId: microphoneDeviceId,
         recordSystemAudio: recordSystemAudio,
         recordCursor: recordCursor,
+        recordKeystrokes: recordKeystrokes,
         onTick: { [weak self] elapsedMs, isPaused in
           DispatchQueue.main.async {
             guard let strongSelf = self else { return }
@@ -3115,6 +3192,51 @@ class CapturePlugin: NSObject {
           result(finalized ? targetPath : nil)
         }
       }
+    }
+  }
+
+  // Gene - Dec, 26, 2026: launch Phase 3A VideoStudioExporter on background queue with main-thread progress forwarding
+  private func startStudioExport(
+    recipe: StudioExportRecipe,
+    asGif: Bool,
+    result: @escaping FlutterResult
+  ) {
+    studioExporter?.cancel()
+    let exporter = VideoStudioExporter(
+      recipe: recipe,
+      onProgress: { [weak self] progress in
+        DispatchQueue.main.async {
+          self?.channel?.invokeMethod("onStudioExportProgress", arguments: [
+            "progress": progress
+          ])
+        }
+      }
+    )
+    studioExporter = exporter
+
+    // Gene - Dec, 26, 2026: wrap weak self and FlutterResult for strict Sendable compliance
+    // let finish: @Sendable (String?) -> Void = { [weak self] outputPath in
+    //   DispatchQueue.main.async {
+    //     if let strongSelf = self, strongSelf.studioExporter === exporter {
+    //       strongSelf.studioExporter = nil
+    //     }
+    //     result(outputPath)
+    //   }
+    // }
+    let pluginBox = WeakSendableBox(self)
+    let resultBox = UncheckedSendableBox(value: result)
+    let finish: @Sendable (String?) -> Void = { outputPath in
+      DispatchQueue.main.async {
+        if let strongSelf = pluginBox.value, strongSelf.studioExporter === exporter {
+          strongSelf.studioExporter = nil
+        }
+        resultBox.value(outputPath)
+      }
+    }
+    if asGif {
+      exporter.exportGif(completion: finish)
+    } else {
+      exporter.exportVideo(completion: finish)
     }
   }
 
@@ -6847,8 +6969,23 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
   let microphoneDeviceId: String?
   let recordSystemAudio: Bool
   let recordCursor: Bool
+  // Gene - Dec, 26, 2026: store opt-in keystroke capture flag and event capture state
+  let recordKeystrokes: Bool
   let onTick: (Int, Bool) -> Void
   let onStreamError: (String) -> Void
+
+  private let eventLock = NSLock()
+  private var monitorsStopped: Bool = false
+  private var recordedClickEvents: [[String: Any]] = []
+  private var recordedKeystrokeEvents: [[String: Any]] = []
+  private var clickGlobalMonitor: Any?
+  private var clickLocalMonitor: Any?
+  private var keyGlobalMonitor: Any?
+  private var keyLocalMonitor: Any?
+  private var lastClickEventNumber: Int = 0
+  private var lastKeystrokeLabel: String = ""
+  private var lastKeystrokeMonotonicNs: UInt64 = 0
+  private let maxRecordedEvents = 5000
 
   private let writerQueue = DispatchQueue(label: "com.snipsnap.screcorder.writer", qos: .userInteractive)
   private let audioSampleQueue = DispatchQueue(label: "com.snipsnap.screcorder.audio", qos: .userInitiated)
@@ -6890,6 +7027,22 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
   private(set) var pixelWidth: Int = 0
   private(set) var pixelHeight: Int = 0
 
+  // Gene - Dec, 26, 2026: accept recordKeystrokes and synchronize timing fields for main-thread event capture
+  // init(
+  //   targetPath: String,
+  //   thumbnailPath: String,
+  //   displayID: CGDirectDisplayID,
+  //   screenQuartzFrame: CGRect,
+  //   pointRect: CGRect,
+  //   scale: CGFloat,
+  //   fps: Int,
+  //   recordAudio: Bool,
+  //   microphoneDeviceId: String?,
+  //   recordSystemAudio: Bool,
+  //   recordCursor: Bool,
+  //   onTick: @escaping (Int, Bool) -> Void,
+  //   onStreamError: @escaping (String) -> Void
+  // ) {
   init(
     targetPath: String,
     thumbnailPath: String,
@@ -6902,6 +7055,7 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
     microphoneDeviceId: String?,
     recordSystemAudio: Bool,
     recordCursor: Bool,
+    recordKeystrokes: Bool,
     onTick: @escaping (Int, Bool) -> Void,
     onStreamError: @escaping (String) -> Void
   ) {
@@ -6916,6 +7070,7 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
     self.microphoneDeviceId = microphoneDeviceId
     self.recordSystemAudio = recordSystemAudio
     self.recordCursor = recordCursor
+    self.recordKeystrokes = recordKeystrokes
     self.onTick = onTick
     self.onStreamError = onStreamError
     super.init()
@@ -6924,6 +7079,10 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
     let rawH = max(64, Int((pointRect.height * scale).rounded()))
     self.pixelWidth = rawW & ~1
     self.pixelHeight = rawH & ~1
+  }
+
+  deinit {
+    removeInputMonitors()
   }
 
   func checkStopped() -> Bool {
@@ -6949,19 +7108,43 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
     audioMixer?.setMicrophoneMuted(muted)
   }
 
+  // Gene - Dec, 26, 2026: lock timing reads so main-thread event monitors read pause-adjusted elapsed ms safely
+  // func currentElapsedMs() -> Int {
+  //   guard startTimestampNs > 0 else { return 0 }
+  //   let now = DispatchTime.now().uptimeNanoseconds
+  //   let effectiveNow = isPaused ? pauseStartNs : now
+  //   guard effectiveNow > startTimestampNs + totalPausedNs else { return 0 }
+  //   return Int((effectiveNow - startTimestampNs - totalPausedNs) / 1_000_000)
+  // }
   func currentElapsedMs() -> Int {
-    guard startTimestampNs > 0 else { return 0 }
+    stateLock.lock()
+    let startNs = startTimestampNs
+    let paused = _isPaused
+    let pStartNs = pauseStartNs
+    let totPausedNs = totalPausedNs
+    stateLock.unlock()
+    guard startNs > 0 else { return 0 }
     let now = DispatchTime.now().uptimeNanoseconds
-    let effectiveNow = isPaused ? pauseStartNs : now
-    guard effectiveNow > startTimestampNs + totalPausedNs else { return 0 }
-    return Int((effectiveNow - startTimestampNs - totalPausedNs) / 1_000_000)
+    let effectiveNow = paused ? pStartNs : now
+    guard effectiveNow > startNs + totPausedNs else { return 0 }
+    return Int((effectiveNow - startNs - totPausedNs) / 1_000_000)
   }
 
+  // Gene - Dec, 26, 2026: hold stateLock across pause/resume timing updates so event monitors never race
   func pause() {
     writerQueue.async { [weak self] in
-      guard let strongSelf = self, !strongSelf.isPaused, !strongSelf.isStopped else { return }
-      strongSelf.isPaused = true
+      // guard let strongSelf = self, !strongSelf.isPaused, !strongSelf.isStopped else { return }
+      // strongSelf.isPaused = true
+      // strongSelf.pauseStartNs = DispatchTime.now().uptimeNanoseconds
+      guard let strongSelf = self else { return }
+      strongSelf.stateLock.lock()
+      if strongSelf._isPaused || strongSelf.isStopped {
+        strongSelf.stateLock.unlock()
+        return
+      }
+      strongSelf._isPaused = true
       strongSelf.pauseStartNs = DispatchTime.now().uptimeNanoseconds
+      strongSelf.stateLock.unlock()
       strongSelf.audioMixer?.setPaused(true)
       strongSelf.onTick(strongSelf.currentElapsedMs(), true)
     }
@@ -6969,18 +7152,33 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
 
   func resume() {
     writerQueue.async { [weak self] in
-      guard let strongSelf = self, strongSelf.isPaused, !strongSelf.isStopped else { return }
+      // guard let strongSelf = self, strongSelf.isPaused, !strongSelf.isStopped else { return }
+      // let now = DispatchTime.now().uptimeNanoseconds
+      // if now > strongSelf.pauseStartNs {
+      //   strongSelf.totalPausedNs += (now - strongSelf.pauseStartNs)
+      // }
+      // strongSelf.isPaused = false
+      guard let strongSelf = self else { return }
+      strongSelf.stateLock.lock()
+      if !strongSelf._isPaused || strongSelf.isStopped {
+        strongSelf.stateLock.unlock()
+        return
+      }
       let now = DispatchTime.now().uptimeNanoseconds
       if now > strongSelf.pauseStartNs {
         strongSelf.totalPausedNs += (now - strongSelf.pauseStartNs)
       }
-      strongSelf.isPaused = false
+      strongSelf._isPaused = false
+      strongSelf.stateLock.unlock()
       strongSelf.audioMixer?.setPaused(false)
       strongSelf.onTick(strongSelf.currentElapsedMs(), false)
     }
   }
 
   func prepareAndStart(excludingWindowNumbers: [Int], completion: @escaping (Bool) -> Void) {
+    eventLock.lock()
+    monitorsStopped = false
+    eventLock.unlock()
     // Gene - Nov, 13, 2026: Use SCShareableContent.getExcludingDesktopWindows completion-handler API on macOS 13+.
     // SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, shareErr in
     SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, shareErr in
@@ -7056,8 +7254,15 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
           }
           strongSelf.writerQueue.async {
             strongSelf.scStream = stream
+            // Gene - Dec, 26, 2026: guard startTimestampNs under stateLock before starting input monitors
+            // strongSelf.startTimestampNs = DispatchTime.now().uptimeNanoseconds
+            // strongSelf.lastFrameWallNs = strongSelf.startTimestampNs
+            strongSelf.stateLock.lock()
             strongSelf.startTimestampNs = DispatchTime.now().uptimeNanoseconds
             strongSelf.lastFrameWallNs = strongSelf.startTimestampNs
+            strongSelf.stateLock.unlock()
+            // Gene - Dec, 26, 2026: start recording click and opt-in keystroke monitors once stream capture is active
+            strongSelf.installInputMonitors()
             // Gene - Nov, 13, 2026: Start audio mixer timer & mic session after SCStream begins capturing frames so audio/video timestamps align.
             strongSelf.audioMixer?.start()
             strongSelf.startKeepAliveTimer()
@@ -7338,6 +7543,8 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
   //   }
   // }
   func stop(cancel: Bool, completion: @escaping ([String: Any]?) -> Void) {
+    // Gene - Dec, 26, 2026: tear down click and keystroke monitors immediately when recording stops
+    removeInputMonitors()
     let completionBox = UncheckedSendableBox(value: completion)
     writerQueue.async { [self] in
       guard self.markStoppedIfNeeded() else {
@@ -7418,13 +7625,25 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
             completionBox.value(nil)
             return
           }
+          // Gene - Dec, 26, 2026: attach recorded clickEvents and opt-in keystrokeEvents to recording result payload
+          // let info: [String: Any] = [
+          //   "filePath": self.targetPath,
+          //   "thumbnailPath": self.thumbnailPath,
+          //   "durationMs": finalDurationMs,
+          //   "width": self.pixelWidth,
+          //   "height": self.pixelHeight,
+          //   "hasAudio": (self.recordAudio || self.recordSystemAudio)
+          // ]
+          let (clicks, keystrokes) = self.snapshotRecordedEvents()
           let info: [String: Any] = [
             "filePath": self.targetPath,
             "thumbnailPath": self.thumbnailPath,
             "durationMs": finalDurationMs,
             "width": self.pixelWidth,
             "height": self.pixelHeight,
-            "hasAudio": (self.recordAudio || self.recordSystemAudio)
+            "hasAudio": (self.recordAudio || self.recordSystemAudio),
+            "clickEvents": clicks,
+            "keystrokeEvents": keystrokes
           ]
           completionBox.value(info)
         }
@@ -7449,6 +7668,227 @@ private final class MacScreenRecordingSession: NSObject, SCStreamOutput, SCStrea
         self.didBeginWriterFinalize = true
         finalizeWriter()
       }
+    }
+  }
+
+  // Gene - Dec, 26, 2026: capture normalized clicks and IsSecureEventInputEnabled-guarded modifier/special keystrokes
+  private func installInputMonitors() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, !self.checkStopped() else { return }
+      self.eventLock.lock()
+      if self.monitorsStopped {
+        self.eventLock.unlock()
+        return
+      }
+      let needsClickMonitors = (self.clickGlobalMonitor == nil && self.clickLocalMonitor == nil)
+      let needsKeyMonitors = self.recordKeystrokes && (self.keyGlobalMonitor == nil && self.keyLocalMonitor == nil)
+      self.eventLock.unlock()
+
+      var installedClickG: Any?
+      var installedClickL: Any?
+      var installedKeyG: Any?
+      var installedKeyL: Any?
+
+      if needsClickMonitors {
+        installedClickG = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+          self?.handleRecordedClick(event: event, isLocal: false)
+        }
+        installedClickL = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+          self?.handleRecordedClick(event: event, isLocal: true)
+          return event
+        }
+      }
+
+      if needsKeyMonitors {
+        installedKeyG = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+          self?.handleRecordedKeyDown(event: event)
+        }
+        installedKeyL = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+          self?.handleRecordedKeyDown(event: event)
+          return event
+        }
+      }
+
+      self.eventLock.lock()
+      if self.monitorsStopped || self.checkStopped() {
+        self.eventLock.unlock()
+        for monitor in [installedClickG, installedClickL, installedKeyG, installedKeyL].compactMap({ $0 }) {
+          NSEvent.removeMonitor(monitor)
+        }
+        return
+      }
+      if self.clickGlobalMonitor == nil { self.clickGlobalMonitor = installedClickG }
+      if self.clickLocalMonitor == nil { self.clickLocalMonitor = installedClickL }
+      if self.keyGlobalMonitor == nil { self.keyGlobalMonitor = installedKeyG }
+      if self.keyLocalMonitor == nil { self.keyLocalMonitor = installedKeyL }
+      self.eventLock.unlock()
+    }
+  }
+
+  private func removeInputMonitors() {
+    eventLock.lock()
+    monitorsStopped = true
+    let cg = clickGlobalMonitor
+    let cl = clickLocalMonitor
+    let kg = keyGlobalMonitor
+    let kl = keyLocalMonitor
+    clickGlobalMonitor = nil
+    clickLocalMonitor = nil
+    keyGlobalMonitor = nil
+    keyLocalMonitor = nil
+    eventLock.unlock()
+
+    let monitors = [cg, cl, kg, kl].compactMap { $0 }
+    if monitors.isEmpty { return }
+    let box = UncheckedSendableBox(value: monitors)
+    if Thread.isMainThread {
+      for monitor in box.value {
+        NSEvent.removeMonitor(monitor)
+      }
+    } else {
+      DispatchQueue.main.async {
+        for monitor in box.value {
+          NSEvent.removeMonitor(monitor)
+        }
+      }
+    }
+  }
+
+  private func snapshotRecordedEvents() -> ([[String: Any]], [[String: Any]]) {
+    eventLock.lock()
+    let clicks = recordedClickEvents
+    let keystrokes = recordedKeystrokeEvents
+    eventLock.unlock()
+    return (clicks, keystrokes)
+  }
+
+  private func handleRecordedClick(event: NSEvent, isLocal: Bool) {
+    guard !checkStopped() else { return }
+    stateLock.lock()
+    let started = startTimestampNs > 0
+    let paused = _isPaused
+    stateLock.unlock()
+    guard started, !paused else { return }
+
+    // Skip clicks on non-captured SnipSnap HUD/overlay windows (sharingType == .none).
+    if isLocal, let win = event.window, win.sharingType == .none {
+      return
+    }
+    guard pointRect.width > 0, pointRect.height > 0 else { return }
+
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? screenQuartzFrame.height
+    let mouseLoc = NSEvent.mouseLocation
+    let quartzPt = CGPoint(x: mouseLoc.x, y: primaryHeight - mouseLoc.y)
+    guard pointRect.contains(quartzPt) else { return }
+
+    let normX = min(1.0, max(0.0, Double((quartzPt.x - pointRect.origin.x) / pointRect.width)))
+    let normY = min(1.0, max(0.0, Double((quartzPt.y - pointRect.origin.y) / pointRect.height)))
+    let button = (event.type == .rightMouseDown) ? "right" : "left"
+    let elapsedMs = currentElapsedMs()
+    let evNumber = event.eventNumber
+
+    eventLock.lock()
+    defer { eventLock.unlock() }
+    if evNumber != 0 && evNumber == lastClickEventNumber {
+      return
+    }
+    lastClickEventNumber = evNumber
+    guard recordedClickEvents.count < maxRecordedEvents else { return }
+    recordedClickEvents.append([
+      "timestampMs": elapsedMs,
+      "x": normX,
+      "y": normY,
+      "button": button,
+    ])
+  }
+
+  private func handleRecordedKeyDown(event: NSEvent) {
+    guard recordKeystrokes, !checkStopped() else { return }
+    if IsSecureEventInputEnabled() { return }
+    stateLock.lock()
+    let started = startTimestampNs > 0
+    let paused = _isPaused
+    stateLock.unlock()
+    guard started, !paused else { return }
+
+    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    let hasPrimaryModifier = flags.contains(.command) || flags.contains(.control) || flags.contains(.option)
+
+    let keyCode = Int(event.keyCode)
+    let specialLabel = Self.specialKeyLabel(for: keyCode)
+
+    let finalKeyLabel: String
+    if let special = specialLabel {
+      finalKeyLabel = special
+    } else if hasPrimaryModifier {
+      guard let rawChars = event.charactersIgnoringModifiers, !rawChars.isEmpty else { return }
+      let trimmed = rawChars.trimmingCharacters(in: .controlCharacters)
+      guard let scalar = trimmed.unicodeScalars.first,
+            scalar.value >= 0x20,
+            scalar.value < 0xF700
+      else {
+        return
+      }
+      finalKeyLabel = trimmed.uppercased()
+    } else {
+      // Never record plain typing characters, even with Shift held alone.
+      return
+    }
+
+    var keys: [String] = []
+    if flags.contains(.control) { keys.append("⌃") }
+    if flags.contains(.option) { keys.append("⌥") }
+    if flags.contains(.shift) { keys.append("⇧") }
+    if flags.contains(.command) { keys.append("⌘") }
+    keys.append(finalKeyLabel)
+
+    let displayLabel = keys.joined()
+    let nowNs = DispatchTime.now().uptimeNanoseconds
+    let elapsedMs = currentElapsedMs()
+
+    eventLock.lock()
+    defer { eventLock.unlock() }
+    if displayLabel == lastKeystrokeLabel && nowNs >= lastKeystrokeMonotonicNs && (nowNs - lastKeystrokeMonotonicNs) < 120_000_000 {
+      return
+    }
+    lastKeystrokeLabel = displayLabel
+    lastKeystrokeMonotonicNs = nowNs
+    guard recordedKeystrokeEvents.count < maxRecordedEvents else { return }
+    recordedKeystrokeEvents.append([
+      "timestampMs": elapsedMs,
+      "keys": keys,
+      "displayLabel": displayLabel,
+    ])
+  }
+
+  private static func specialKeyLabel(for keyCode: Int) -> String? {
+    switch keyCode {
+    case Int(kVK_Return), Int(kVK_ANSI_KeypadEnter): return "↩"
+    case Int(kVK_Tab): return "⇥"
+    case Int(kVK_Space): return "Space"
+    case Int(kVK_Delete), Int(kVK_ForwardDelete): return "⌫"
+    case Int(kVK_Escape): return "⎋"
+    case Int(kVK_LeftArrow): return "←"
+    case Int(kVK_RightArrow): return "→"
+    case Int(kVK_DownArrow): return "↓"
+    case Int(kVK_UpArrow): return "↑"
+    case Int(kVK_Home): return "Home"
+    case Int(kVK_End): return "End"
+    case Int(kVK_PageUp): return "PgUp"
+    case Int(kVK_PageDown): return "PgDn"
+    case Int(kVK_F1): return "F1"
+    case Int(kVK_F2): return "F2"
+    case Int(kVK_F3): return "F3"
+    case Int(kVK_F4): return "F4"
+    case Int(kVK_F5): return "F5"
+    case Int(kVK_F6): return "F6"
+    case Int(kVK_F7): return "F7"
+    case Int(kVK_F8): return "F8"
+    case Int(kVK_F9): return "F9"
+    case Int(kVK_F10): return "F10"
+    case Int(kVK_F11): return "F11"
+    case Int(kVK_F12): return "F12"
+    default: return nil
     }
   }
 }
@@ -9361,6 +9801,1269 @@ private final class QuickAccessOverlayView: NSView, NSDraggingSource {
       }
       lastTickDate = Date()
     }
+  }
+}
+
+// MARK: - Phase 3A Video Studio Exporter
+
+// Gene - Dec, 26, 2026: add VideoStudioExporter for hardware-accelerated MP4 and GIF studio compositing
+private struct StudioZoomSegment {
+  let id: String
+  let startMs: Int
+  let endMs: Int
+  let focusX: Double
+  let focusY: Double
+  let zoomScale: Double
+  let isAutoGenerated: Bool
+
+  var durationMs: Int {
+    max(0, endMs - startMs)
+  }
+
+  static func parse(_ map: [String: Any]) -> StudioZoomSegment? {
+    guard
+      let rawStart = (map["startMs"] as? NSNumber)?.intValue,
+      let rawEnd = (map["endMs"] as? NSNumber)?.intValue,
+      let rawFocusX = (map["focusX"] as? NSNumber)?.doubleValue,
+      let rawFocusY = (map["focusY"] as? NSNumber)?.doubleValue,
+      rawFocusX.isFinite,
+      rawFocusY.isFinite
+    else {
+      return nil
+    }
+    let rawScale = (map["zoomScale"] as? NSNumber)?.doubleValue ?? 1.75
+    let zoomScale = rawScale.isFinite ? min(2.5, max(1.0, rawScale)) : 1.75
+    let id = (map["id"] as? String) ?? ""
+    let isAuto = (map["isAutoGenerated"] as? Bool) ?? false
+    let startMs = max(0, rawStart)
+    let endMs = max(startMs, rawEnd)
+    return StudioZoomSegment(
+      id: id,
+      startMs: startMs,
+      endMs: endMs,
+      focusX: min(1.0, max(0.0, rawFocusX)),
+      focusY: min(1.0, max(0.0, rawFocusY)),
+      zoomScale: zoomScale,
+      isAutoGenerated: isAuto
+    )
+  }
+}
+
+private struct StudioClickEvent {
+  let timestampMs: Int
+  let x: Double
+  let y: Double
+  let button: String
+
+  static func parse(_ map: [String: Any]) -> StudioClickEvent? {
+    guard
+      let rawTs = (map["timestampMs"] as? NSNumber)?.intValue,
+      let rawX = (map["x"] as? NSNumber)?.doubleValue,
+      let rawY = (map["y"] as? NSNumber)?.doubleValue,
+      rawTs >= 0,
+      rawX.isFinite,
+      rawY.isFinite
+    else {
+      return nil
+    }
+    let button = ((map["button"] as? String) == "right") ? "right" : "left"
+    return StudioClickEvent(
+      timestampMs: rawTs,
+      x: min(1.0, max(0.0, rawX)),
+      y: min(1.0, max(0.0, rawY)),
+      button: button
+    )
+  }
+}
+
+private struct StudioKeystrokeEvent {
+  let timestampMs: Int
+  let keys: [String]
+  let displayLabel: String
+
+  static func parse(_ map: [String: Any]) -> StudioKeystrokeEvent? {
+    guard
+      let rawTs = (map["timestampMs"] as? NSNumber)?.intValue,
+      rawTs >= 0
+    else {
+      return nil
+    }
+    let rawDisplay = (map["displayLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    var parsedKeys: [String] = []
+    if let rawKeys = map["keys"] as? [Any] {
+      for item in rawKeys {
+        if let str = item as? String {
+          let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty {
+            parsedKeys.append(trimmed)
+          }
+        }
+      }
+    }
+    if parsedKeys.isEmpty && !rawDisplay.isEmpty {
+      parsedKeys.append(rawDisplay)
+    }
+    guard !parsedKeys.isEmpty else { return nil }
+    let label = rawDisplay.isEmpty ? parsedKeys.joined() : rawDisplay
+    return StudioKeystrokeEvent(timestampMs: rawTs, keys: parsedKeys, displayLabel: label)
+  }
+}
+
+private struct StudioExportRecipe {
+  let videoPath: String
+  let targetPath: String
+  let startMs: Int
+  let endMs: Int
+  let outputWidth: Int
+  let outputHeight: Int
+  let videoRect: CGRect
+  let cornerRadius: CGFloat
+  let backdropPngData: Data?
+  let zoomEnabled: Bool
+  let zoomSegments: [StudioZoomSegment]
+  let clickEvents: [StudioClickEvent]
+  let keystrokesEnabled: Bool
+  let keystrokePosition: String
+  let keystrokeEvents: [StudioKeystrokeEvent]
+  let isDark: Bool
+  let fps: Int
+  let maxWidth: Int
+
+  static func parse(_ args: [String: Any]) -> StudioExportRecipe? {
+    guard
+      let videoPath = args["videoPath"] as? String, !videoPath.isEmpty,
+      let targetPath = args["targetPath"] as? String, !targetPath.isEmpty
+    else {
+      return nil
+    }
+
+    let rawWidth = (args["outputWidth"] as? NSNumber)?.intValue ?? 0
+    let rawHeight = (args["outputHeight"] as? NSNumber)?.intValue ?? 0
+    guard rawWidth >= 16, rawHeight >= 16 else {
+      return nil
+    }
+
+    let startMs = max(0, (args["startMs"] as? NSNumber)?.intValue ?? 0)
+    let endMs = max(0, (args["endMs"] as? NSNumber)?.intValue ?? 0)
+
+    var vRect = CGRect(x: 0, y: 0, width: rawWidth, height: rawHeight)
+    var cornerRadius: CGFloat = 0
+    if let rectMap = args["videoRect"] as? [String: Any] {
+      let rx = CGFloat((rectMap["x"] as? NSNumber)?.doubleValue ?? 0.0)
+      let ry = CGFloat((rectMap["y"] as? NSNumber)?.doubleValue ?? 0.0)
+      let rw = CGFloat((rectMap["width"] as? NSNumber)?.doubleValue ?? Double(rawWidth))
+      let rh = CGFloat((rectMap["height"] as? NSNumber)?.doubleValue ?? Double(rawHeight))
+      if rw > 0 && rh > 0 {
+        vRect = CGRect(x: rx, y: ry, width: rw, height: rh)
+      }
+      cornerRadius = max(0, CGFloat((rectMap["cornerRadius"] as? NSNumber)?.doubleValue ?? 0.0))
+    }
+
+    let backdropData = (args["backdropPngBytes"] as? FlutterStandardTypedData)?.data
+    let zoomEnabled = (args["zoomEnabled"] as? Bool) ?? false
+
+    var zoomSegments: [StudioZoomSegment] = []
+    if let rawSegments = args["zoomSegments"] as? [[String: Any]] {
+      zoomSegments = rawSegments.compactMap(StudioZoomSegment.parse).sorted { $0.startMs < $1.startMs }
+    }
+
+    var clickEvents: [StudioClickEvent] = []
+    if let rawClicks = args["clickEvents"] as? [[String: Any]] {
+      clickEvents = rawClicks.compactMap(StudioClickEvent.parse).sorted { $0.timestampMs < $1.timestampMs }
+    }
+
+    let keystrokesEnabled = (args["keystrokesEnabled"] as? Bool) ?? false
+    let keystrokePosition = (args["keystrokePosition"] as? String) ?? "bottomCenter"
+    var keystrokeEvents: [StudioKeystrokeEvent] = []
+    if let rawKeys = args["keystrokeEvents"] as? [[String: Any]] {
+      keystrokeEvents = rawKeys.compactMap(StudioKeystrokeEvent.parse).sorted { $0.timestampMs < $1.timestampMs }
+    }
+
+    let isDark = (args["isDark"] as? Bool) ?? false
+    let fps = max(1, min(30, (args["fps"] as? NSNumber)?.intValue ?? 15))
+    let maxWidth = max(0, (args["maxWidth"] as? NSNumber)?.intValue ?? 0)
+
+    return StudioExportRecipe(
+      videoPath: videoPath,
+      targetPath: targetPath,
+      startMs: startMs,
+      endMs: endMs,
+      outputWidth: rawWidth,
+      outputHeight: rawHeight,
+      videoRect: vRect,
+      cornerRadius: cornerRadius,
+      backdropPngData: backdropData,
+      zoomEnabled: zoomEnabled,
+      zoomSegments: zoomSegments,
+      clickEvents: clickEvents,
+      keystrokesEnabled: keystrokesEnabled,
+      keystrokePosition: keystrokePosition,
+      keystrokeEvents: keystrokeEvents,
+      isDark: isDark,
+      fps: fps,
+      maxWidth: maxWidth
+    )
+  }
+}
+
+private final class VideoStudioExporter: @unchecked Sendable {
+  private static let easeInMs: Double = 380.0
+  private static let easeOutMs: Double = 460.0
+  private static let panDurationMs: Double = 300.0
+  private static let keystrokeHoldMs: Int = 1200
+  private static let keystrokeFadeInMs: Int = 120
+  private static let keystrokeFadeOutMs: Int = 220
+
+  private let recipe: StudioExportRecipe
+  private let onProgress: (Double) -> Void
+  private let workQueue = DispatchQueue(label: "com.snipsnap.studioexporter.work", qos: .userInitiated)
+  private let stateLock = NSLock()
+  private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+  private lazy var backdropCGImage: CGImage? = Self.decodePngCGImage(recipe.backdropPngData)
+
+  private var _isCancelled: Bool = false
+  private var didComplete: Bool = false
+  private var activeReader: AVAssetReader?
+  private var activeWriter: AVAssetWriter?
+  private var activeCancelHook: (() -> Void)?
+  private var lastProgressReported: Double = -1.0
+  private var lastProgressReportNs: UInt64 = 0
+
+  init(recipe: StudioExportRecipe, onProgress: @escaping (Double) -> Void) {
+    self.recipe = recipe
+    self.onProgress = onProgress
+  }
+
+  var isCancelled: Bool {
+    stateLock.lock()
+    let val = _isCancelled
+    stateLock.unlock()
+    return val
+  }
+
+  func cancel() {
+    stateLock.lock()
+    if _isCancelled {
+      stateLock.unlock()
+      return
+    }
+    _isCancelled = true
+    let reader = activeReader
+    let writer = activeWriter
+    let hook = activeCancelHook
+    stateLock.unlock()
+
+    reader?.cancelReading()
+    writer?.cancelWriting()
+    hook?()
+  }
+
+  func exportVideo(completion: @escaping @Sendable (String?) -> Void) {
+    let inputURL = URL(fileURLWithPath: recipe.videoPath)
+    let outputURL = URL(fileURLWithPath: recipe.targetPath)
+    let asset = AVURLAsset(url: inputURL)
+
+    Task { [self] in
+      do {
+        let loadedDuration = try await asset.load(.duration)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        guard let videoTrack = videoTracks.first else {
+          self.finishOnce(with: nil, cleanupPartial: false, completion: completion)
+          return
+        }
+        let videoTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+        let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        let audioTrack = audioTracks.first
+
+        // Gene - Dec, 26, 2026: box AVAssetTrack references before dispatching onto workQueue
+        // self.workQueue.async { [self] in
+        //   self.runVideoExportPipeline(
+        //     asset: asset,
+        //     loadedDuration: loadedDuration,
+        //     videoTrack: videoTrack,
+        //     videoTransform: videoTransform,
+        //     audioTrack: audioTrack,
+        //     outputURL: outputURL,
+        //     completion: completion
+        //   )
+        // }
+        let videoTrackBox = UncheckedSendableBox(value: videoTrack)
+        let audioTrackBox = UncheckedSendableBox(value: audioTrack)
+        self.workQueue.async { [self] in
+          self.runVideoExportPipeline(
+            asset: asset,
+            loadedDuration: loadedDuration,
+            videoTrack: videoTrackBox.value,
+            videoTransform: videoTransform,
+            audioTrack: audioTrackBox.value,
+            outputURL: outputURL,
+            completion: completion
+          )
+        }
+      } catch {
+        self.finishOnce(with: nil, cleanupPartial: false, completion: completion)
+      }
+    }
+  }
+
+  func exportGif(completion: @escaping @Sendable (String?) -> Void) {
+    let inputURL = URL(fileURLWithPath: recipe.videoPath)
+    let outputURL = URL(fileURLWithPath: recipe.targetPath)
+    let asset = AVURLAsset(url: inputURL)
+
+    Task { [self] in
+      do {
+        let loadedDuration = try await asset.load(.duration)
+        self.workQueue.async { [self] in
+          self.runGifExportPipeline(
+            asset: asset,
+            loadedDuration: loadedDuration,
+            outputURL: outputURL,
+            completion: completion
+          )
+        }
+      } catch {
+        self.finishOnce(with: nil, cleanupPartial: false, completion: completion)
+      }
+    }
+  }
+
+  private func finishOnce(
+    with path: String?,
+    cleanupPartial: Bool,
+    completion: @escaping @Sendable (String?) -> Void
+  ) {
+    stateLock.lock()
+    if didComplete {
+      stateLock.unlock()
+      return
+    }
+    didComplete = true
+    activeReader = nil
+    activeWriter = nil
+    activeCancelHook = nil
+    stateLock.unlock()
+
+    if cleanupPartial || path == nil {
+      try? FileManager.default.removeItem(atPath: recipe.targetPath)
+    }
+    completion(path)
+  }
+
+  private func emitProgress(_ rawProgress: Double, force: Bool = false) {
+    let progress = min(1.0, max(0.0, rawProgress))
+    let nowNs = DispatchTime.now().uptimeNanoseconds
+    if !force {
+      let delta = progress - lastProgressReported
+      let elapsedNs = nowNs >= lastProgressReportNs ? (nowNs - lastProgressReportNs) : 0
+      if delta < 0.02 && elapsedNs < 100_000_000 {
+        return
+      }
+    }
+    lastProgressReported = progress
+    lastProgressReportNs = nowNs
+    let cb = onProgress
+    DispatchQueue.main.async {
+      cb(progress)
+    }
+  }
+
+  // MARK: MP4 Pipeline
+
+  private func runVideoExportPipeline(
+    asset: AVURLAsset,
+    loadedDuration: CMTime,
+    videoTrack: AVAssetTrack,
+    videoTransform: CGAffineTransform,
+    audioTrack: AVAssetTrack?,
+    outputURL: URL,
+    completion: @escaping @Sendable (String?) -> Void
+  ) {
+    guard !isCancelled else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    try? FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(at: outputURL)
+
+    let totalDurationMs = max(0, Int((CMTimeGetSeconds(loadedDuration) * 1000.0).rounded()))
+    let effectiveStartMs = max(0, recipe.startMs)
+    let effectiveEndMs = min(totalDurationMs, recipe.endMs > effectiveStartMs ? recipe.endMs : totalDurationMs)
+    let spanMs = max(1, effectiveEndMs - effectiveStartMs)
+    guard effectiveEndMs > effectiveStartMs else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    let startTime = CMTime(value: Int64(effectiveStartMs), timescale: 1000)
+    let endTime = CMTime(value: Int64(effectiveEndMs), timescale: 1000)
+    let timeRange = CMTimeRangeFromTimeToTime(start: startTime, end: endTime)
+
+    guard let reader = try? AVAssetReader(asset: asset) else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+    reader.timeRange = timeRange
+
+    let videoReaderSettings: [String: Any] = [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+    ]
+    let videoReaderOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoReaderSettings)
+    videoReaderOutput.alwaysCopiesSampleData = false
+    guard reader.canAdd(videoReaderOutput) else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+    reader.add(videoReaderOutput)
+
+    var audioReaderOutput: AVAssetReaderTrackOutput?
+    if let srcAudio = audioTrack {
+      let audioReaderSettings: [String: Any] = [
+        AVFormatIDKey: Int(kAudioFormatLinearPCM),
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsNonInterleaved: false,
+        AVSampleRateKey: 48_000,
+        AVNumberOfChannelsKey: 2,
+      ]
+      let candidateOutput = AVAssetReaderTrackOutput(track: srcAudio, outputSettings: audioReaderSettings)
+      candidateOutput.alwaysCopiesSampleData = false
+      if reader.canAdd(candidateOutput) {
+        reader.add(candidateOutput)
+        audioReaderOutput = candidateOutput
+      }
+    }
+
+    guard let writer = try? AVAssetWriter(outputURL: outputURL, fileType: .mp4) else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    let outW = max(16, recipe.outputWidth & ~1)
+    let outH = max(16, recipe.outputHeight & ~1)
+    let bitrate = max(4_000_000, outW * outH * 6)
+    let videoWriterSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: outW,
+      AVVideoHeightKey: outH,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAverageBitRateKey: bitrate,
+        AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+      ],
+    ]
+    let videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoWriterSettings)
+    videoWriterInput.expectsMediaDataInRealTime = false
+
+    let adaptorAttrs: [String: Any] = [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+      kCVPixelBufferWidthKey as String: outW,
+      kCVPixelBufferHeightKey as String: outH,
+      kCVPixelBufferCGImageCompatibilityKey as String: true,
+      kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+    ]
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: videoWriterInput,
+      sourcePixelBufferAttributes: adaptorAttrs
+    )
+    guard writer.canAdd(videoWriterInput) else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+    writer.add(videoWriterInput)
+
+    var audioWriterInput: AVAssetWriterInput?
+    if audioReaderOutput != nil {
+      let audioWriterSettings: [String: Any] = [
+        AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+        AVNumberOfChannelsKey: 2,
+        AVSampleRateKey: 48_000,
+        AVEncoderBitRateKey: 192_000,
+      ]
+      let candidateAudioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioWriterSettings)
+      candidateAudioInput.expectsMediaDataInRealTime = false
+      if writer.canAdd(candidateAudioInput) {
+        writer.add(candidateAudioInput)
+        audioWriterInput = candidateAudioInput
+      }
+    }
+
+    guard writer.startWriting() else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+    writer.startSession(atSourceTime: .zero)
+
+    guard reader.startReading() else {
+      writer.cancelWriting()
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    let group = DispatchGroup()
+    var videoDone = false
+    var audioDone = (audioWriterInput == nil || audioReaderOutput == nil)
+    var didLeaveVideo = false
+    var didLeaveAudio = audioDone
+    var lastWrittenVideoPts = CMTime(value: -1, timescale: 1000)
+    var wroteVideoFrames = 0
+    var failedWrite = false
+
+    let leaveVideoIfNeeded = {
+      if !didLeaveVideo {
+        didLeaveVideo = true
+        group.leave()
+      }
+    }
+    let leaveAudioIfNeeded = {
+      if !didLeaveAudio {
+        didLeaveAudio = true
+        group.leave()
+      }
+    }
+
+    stateLock.lock()
+    activeReader = reader
+    activeWriter = writer
+    activeCancelHook = { [weak self] in
+      self?.workQueue.async {
+        videoDone = true
+        audioDone = true
+        leaveVideoIfNeeded()
+        leaveAudioIfNeeded()
+      }
+    }
+    stateLock.unlock()
+
+    if isCancelled {
+      reader.cancelReading()
+      writer.cancelWriting()
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    emitProgress(0.0, force: true)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    let orientation = Self.cgOrientation(from: videoTransform)
+
+    group.enter()
+    let videoInputBox = UncheckedSendableBox(value: videoWriterInput)
+    let videoOutputBox = UncheckedSendableBox(value: videoReaderOutput)
+    let adaptorBox = UncheckedSendableBox(value: adaptor)
+    let readerBox = UncheckedSendableBox(value: reader)
+    // Gene - Dec, 26, 2026: keep writerBox in scope so video write loop aborts on writer failure too
+    let writerBox = UncheckedSendableBox(value: writer)
+
+    videoWriterInput.requestMediaDataWhenReady(on: workQueue) { [weak self] in
+      guard let self = self else {
+        leaveVideoIfNeeded()
+        return
+      }
+      let vInput = videoInputBox.value
+      let vOut = videoOutputBox.value
+      let pbAdaptor = adaptorBox.value
+
+      while vInput.isReadyForMoreMediaData && !videoDone {
+        if self.isCancelled || failedWrite {
+          videoDone = true
+          vInput.markAsFinished()
+          leaveVideoIfNeeded()
+          break
+        }
+
+        guard let sampleBuffer = vOut.copyNextSampleBuffer() else {
+          videoDone = true
+          vInput.markAsFinished()
+          leaveVideoIfNeeded()
+          break
+        }
+
+        let rawPts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let sourceMs = max(effectiveStartMs, Int((CMTimeGetSeconds(rawPts) * 1000.0).rounded()))
+        var outPts = CMTimeSubtract(rawPts, startTime)
+        if outPts < .zero {
+          outPts = .zero
+        }
+        if outPts <= lastWrittenVideoPts {
+          outPts = CMTimeAdd(lastWrittenVideoPts, CMTime(value: 1, timescale: 1000))
+        }
+
+        var appended = false
+        autoreleasepool {
+          if let srcBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+             let srcCGImage = self.makeCGImage(from: srcBuffer, orientation: orientation),
+             let outBuffer = self.allocatePixelBuffer(pool: pbAdaptor.pixelBufferPool, width: outW, height: outH)
+          {
+            CVPixelBufferLockBaseAddress(outBuffer, [])
+            var createdCtx: CGContext?
+            if let baseAddr = CVPixelBufferGetBaseAddress(outBuffer) {
+              createdCtx = CGContext(
+                data: baseAddr,
+                width: outW,
+                height: outH,
+                bitsPerComponent: 8,
+                bytesPerRow: CVPixelBufferGetBytesPerRow(outBuffer),
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+              )
+            }
+            if let ctx = createdCtx {
+              self.compositeFrame(
+                sourceImage: srcCGImage,
+                sourceMs: sourceMs,
+                into: ctx,
+                width: outW,
+                height: outH,
+                videoRect: self.recipe.videoRect,
+                cornerRadius: self.recipe.cornerRadius
+              )
+              CVPixelBufferUnlockBaseAddress(outBuffer, [])
+              appended = pbAdaptor.append(outBuffer, withPresentationTime: outPts)
+            } else {
+              CVPixelBufferUnlockBaseAddress(outBuffer, [])
+            }
+          }
+        }
+
+        if appended {
+          lastWrittenVideoPts = outPts
+          wroteVideoFrames += 1
+          let progress = Double(sourceMs - effectiveStartMs) / Double(spanMs)
+          self.emitProgress(progress * 0.96)
+        // Gene - Dec, 26, 2026: abort immediately when either reader or writer fails mid-export
+        // } else if readerBox.value.status == .failed {
+        } else if readerBox.value.status == .failed || writerBox.value.status == .failed {
+          failedWrite = true
+          videoDone = true
+          vInput.markAsFinished()
+          leaveVideoIfNeeded()
+          break
+        }
+      }
+    }
+
+    if let aInput = audioWriterInput, let aOut = audioReaderOutput {
+      group.enter()
+      let aInputBox = UncheckedSendableBox(value: aInput)
+      let aOutputBox = UncheckedSendableBox(value: aOut)
+      var lastAudioEndPts = CMTime.zero
+
+      aInput.requestMediaDataWhenReady(on: workQueue) { [weak self] in
+        guard let self = self else {
+          leaveAudioIfNeeded()
+          return
+        }
+        let audioIn = aInputBox.value
+        let audioOut = aOutputBox.value
+
+        while audioIn.isReadyForMoreMediaData && !audioDone {
+          if self.isCancelled || failedWrite {
+            audioDone = true
+            audioIn.markAsFinished()
+            leaveAudioIfNeeded()
+            break
+          }
+
+          guard let sampleBuffer = audioOut.copyNextSampleBuffer() else {
+            audioDone = true
+            audioIn.markAsFinished()
+            leaveAudioIfNeeded()
+            break
+          }
+
+          let rawPts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+          if CMTimeCompare(rawPts, startTime) < 0 {
+            continue
+          }
+
+          if let rebased = Self.rebaseAudioSampleBuffer(sampleBuffer, subtracting: startTime, minPts: lastAudioEndPts) {
+            let rebasedPts = CMSampleBufferGetPresentationTimeStamp(rebased)
+            let rebasedDur = CMSampleBufferGetDuration(rebased)
+            if rebasedPts >= .zero {
+              if audioIn.append(rebased) {
+                if rebasedDur.isValid && rebasedDur > .zero {
+                  lastAudioEndPts = CMTimeAdd(rebasedPts, rebasedDur)
+                } else {
+                  lastAudioEndPts = rebasedPts
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Gene - Dec, 26, 2026: remove duplicate writerBox declaration now moved above video loop
+    // let writerBox = UncheckedSendableBox(value: writer)
+    group.notify(queue: workQueue) { [self] in
+      if self.isCancelled || failedWrite || readerBox.value.status == .failed || wroteVideoFrames == 0 {
+        readerBox.value.cancelReading()
+        writerBox.value.cancelWriting()
+        self.finishOnce(with: nil, cleanupPartial: true, completion: completion)
+        return
+      }
+
+      writerBox.value.finishWriting { [self] in
+        let finishedWriter = writerBox.value
+        let attrs = try? FileManager.default.attributesOfItem(atPath: self.recipe.targetPath)
+        let fileSize = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        let ok = !self.isCancelled && finishedWriter.status == .completed && fileSize > 0
+        if ok {
+          self.emitProgress(1.0, force: true)
+          self.finishOnce(with: self.recipe.targetPath, cleanupPartial: false, completion: completion)
+        } else {
+          self.finishOnce(with: nil, cleanupPartial: true, completion: completion)
+        }
+      }
+    }
+  }
+
+  // MARK: GIF Pipeline
+
+  private func runGifExportPipeline(
+    asset: AVURLAsset,
+    loadedDuration: CMTime,
+    outputURL: URL,
+    completion: @escaping @Sendable (String?) -> Void
+  ) {
+    guard !isCancelled else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    try? FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(at: outputURL)
+
+    let totalDurationMs = max(0, Int((CMTimeGetSeconds(loadedDuration) * 1000.0).rounded()))
+    let effectiveStartMs = max(0, recipe.startMs)
+    let effectiveEndMs = min(totalDurationMs, recipe.endMs > effectiveStartMs ? recipe.endMs : totalDurationMs)
+    let spanMs = max(100, effectiveEndMs - effectiveStartMs)
+
+    let clampedFps = max(1, min(30, recipe.fps))
+    let stepMs = max(33, 1000 / clampedFps)
+    let frameCount = min(900, max(1, (spanMs / stepMs) + 1))
+
+    let gifScale: CGFloat
+    if recipe.maxWidth > 0 && recipe.outputWidth > recipe.maxWidth {
+      gifScale = CGFloat(recipe.maxWidth) / CGFloat(recipe.outputWidth)
+    } else {
+      gifScale = 1.0
+    }
+
+    let outW = max(16, Int((CGFloat(recipe.outputWidth) * gifScale).rounded()))
+    let outH = max(16, Int((CGFloat(recipe.outputHeight) * gifScale).rounded()))
+    let scaledVideoRect = CGRect(
+      x: recipe.videoRect.origin.x * gifScale,
+      y: recipe.videoRect.origin.y * gifScale,
+      width: recipe.videoRect.size.width * gifScale,
+      height: recipe.videoRect.size.height * gifScale
+    )
+    let scaledCornerRadius = recipe.cornerRadius * gifScale
+
+    guard let dest = CGImageDestinationCreateWithURL(
+      outputURL as CFURL,
+      UTType.gif.identifier as CFString,
+      frameCount,
+      nil
+    ) else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    let fileProps: [String: Any] = [
+      kCGImagePropertyGIFDictionary as String: [
+        kCGImagePropertyGIFLoopCount as String: 0
+      ]
+    ]
+    CGImageDestinationSetProperties(dest, fileProps as CFDictionary)
+
+    let delaySeconds = Double(stepMs) / 1000.0
+    let frameProps: [String: Any] = [
+      kCGImagePropertyGIFDictionary as String: [
+        kCGImagePropertyGIFDelayTime as String: delaySeconds,
+        kCGImagePropertyGIFUnclampedDelayTime as String: delaySeconds,
+      ]
+    ]
+
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    guard let ctx = CGContext(
+      data: nil,
+      width: outW,
+      height: outH,
+      bitsPerComponent: 8,
+      bytesPerRow: outW * 4,
+      space: colorSpace,
+      bitmapInfo: bitmapInfo
+    ) else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    emitProgress(0.0, force: true)
+    var added = 0
+    for idx in 0..<frameCount {
+      if isCancelled {
+        finishOnce(with: nil, cleanupPartial: true, completion: completion)
+        return
+      }
+      let tsMs = min(effectiveEndMs, effectiveStartMs + idx * stepMs)
+      let cm = CMTime(value: Int64(tsMs), timescale: 1000)
+
+      autoreleasepool {
+        if let srcImg = try? generator.copyCGImage(at: cm, actualTime: nil), !self.isCancelled {
+          ctx.clear(CGRect(x: 0, y: 0, width: outW, height: outH))
+          self.compositeFrame(
+            sourceImage: srcImg,
+            sourceMs: tsMs,
+            into: ctx,
+            width: outW,
+            height: outH,
+            videoRect: scaledVideoRect,
+            cornerRadius: scaledCornerRadius
+          )
+          if let outImg = ctx.makeImage() {
+            CGImageDestinationAddImage(dest, outImg, frameProps as CFDictionary)
+            added += 1
+          }
+        }
+      }
+
+      let progress = Double(idx + 1) / Double(frameCount)
+      emitProgress(progress * 0.94)
+    }
+
+    if isCancelled || added == 0 {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+      return
+    }
+
+    let finalized = CGImageDestinationFinalize(dest)
+    let attrs = try? FileManager.default.attributesOfItem(atPath: recipe.targetPath)
+    let fileSize = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+    if finalized && fileSize > 0 && !isCancelled {
+      emitProgress(1.0, force: true)
+      finishOnce(with: recipe.targetPath, cleanupPartial: false, completion: completion)
+    } else {
+      finishOnce(with: nil, cleanupPartial: true, completion: completion)
+    }
+  }
+
+  // MARK: Compositor & Camera Math
+
+  private func compositeFrame(
+    sourceImage: CGImage,
+    sourceMs: Int,
+    into ctx: CGContext,
+    width: Int,
+    height: Int,
+    videoRect: CGRect,
+    cornerRadius: CGFloat
+  ) {
+    let w = CGFloat(width)
+    let h = CGFloat(height)
+    let fullRect = CGRect(x: 0, y: 0, width: w, height: h)
+
+    // Gene - Dec, 26, 2026: clear recycled pixel buffers before drawing so transparent backdrops never ghost
+    ctx.clear(fullRect)
+    if let bg = backdropCGImage {
+      ctx.interpolationQuality = .high
+      ctx.draw(bg, in: fullRect)
+    } else {
+      ctx.setFillColor(CGColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1.0))
+      ctx.fill(fullRect)
+    }
+
+    // Dart videoRect uses top-left origin; CoreGraphics bitmap context uses bottom-left origin.
+    let cgVideoRect = CGRect(
+      x: videoRect.origin.x,
+      y: h - videoRect.origin.y - videoRect.size.height,
+      width: videoRect.size.width,
+      height: videoRect.size.height
+    )
+    let clippedRadius = min(cornerRadius, min(cgVideoRect.width, cgVideoRect.height) / 2.0)
+
+    let cropNorm = evaluateNormalizedCropRect(atMs: sourceMs)
+    let croppedSource = cropSourceImage(sourceImage, normalizedTopLeftCrop: cropNorm)
+
+    ctx.saveGState()
+    if clippedRadius > 0 {
+      let path = CGPath(
+        roundedRect: cgVideoRect,
+        cornerWidth: clippedRadius,
+        cornerHeight: clippedRadius,
+        transform: nil
+      )
+      ctx.addPath(path)
+      ctx.clip()
+    } else {
+      ctx.clip(to: cgVideoRect)
+    }
+    ctx.interpolationQuality = .high
+    ctx.draw(croppedSource, in: cgVideoRect)
+
+    if recipe.keystrokesEnabled {
+      let activeBadges = evaluateActiveKeystrokes(atMs: sourceMs)
+      if !activeBadges.isEmpty {
+        drawKeystrokeBadges(activeBadges, inside: cgVideoRect, into: ctx)
+      }
+    }
+    ctx.restoreGState()
+  }
+
+  private func cropSourceImage(_ image: CGImage, normalizedTopLeftCrop crop: CGRect) -> CGImage {
+    if crop.origin.x <= 0.0001 && crop.origin.y <= 0.0001 &&
+      crop.size.width >= 0.9999 && crop.size.height >= 0.9999
+    {
+      return image
+    }
+    let srcW = CGFloat(image.width)
+    let srcH = CGFloat(image.height)
+    guard srcW > 0, srcH > 0 else { return image }
+
+    var pxRect = CGRect(
+      x: crop.origin.x * srcW,
+      y: crop.origin.y * srcH,
+      width: crop.size.width * srcW,
+      height: crop.size.height * srcH
+    ).integral
+
+    pxRect.origin.x = max(0, min(srcW - 1, pxRect.origin.x))
+    pxRect.origin.y = max(0, min(srcH - 1, pxRect.origin.y))
+    pxRect.size.width = max(1, min(srcW - pxRect.origin.x, pxRect.size.width))
+    pxRect.size.height = max(1, min(srcH - pxRect.origin.y, pxRect.size.height))
+
+    return image.cropping(to: pxRect) ?? image
+  }
+
+  private static func smoothstep(_ t: Double) -> Double {
+    if !t.isFinite {
+      if t.isNaN { return 0.0 }
+      return t < 0 ? 0.0 : 1.0
+    }
+    let x = min(1.0, max(0.0, t))
+    return x * x * (3.0 - 2.0 * x)
+  }
+
+  private static func computeClampedCropRect(scale: Double, focusX: Double, focusY: Double) -> CGRect {
+    if !scale.isFinite || scale <= 1.0001 {
+      return CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
+    let safeFocusX = focusX.isFinite ? min(1.0, max(0.0, focusX)) : 0.5
+    let safeFocusY = focusY.isFinite ? min(1.0, max(0.0, focusY)) : 0.5
+    let cropW = min(1.0, max(0.05, 1.0 / scale))
+    let cropH = cropW
+    let left = min(1.0 - cropW, max(0.0, safeFocusX - cropW / 2.0))
+    let top = min(1.0 - cropH, max(0.0, safeFocusY - cropH / 2.0))
+    return CGRect(x: left, y: top, width: cropW, height: cropH)
+  }
+
+  private func evaluateNormalizedCropRect(atMs positionMs: Int) -> CGRect {
+    guard recipe.zoomEnabled, !recipe.zoomSegments.isEmpty else {
+      return CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
+
+    var active: StudioZoomSegment?
+    for seg in recipe.zoomSegments {
+      if positionMs >= seg.startMs && positionMs <= seg.endMs {
+        active = seg
+        break
+      }
+    }
+    guard let seg = active, seg.durationMs > 0 else {
+      return CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
+
+    let half = Double(seg.durationMs) / 2.0
+    let eIn = min(Self.easeInMs, half)
+    let eOut = min(Self.easeOutMs, half)
+
+    var factor = 1.0
+    if eIn > 0 && Double(positionMs) < Double(seg.startMs) + eIn {
+      factor = Self.smoothstep(Double(positionMs - seg.startMs) / eIn)
+    } else if eOut > 0 && Double(positionMs) > Double(seg.endMs) - eOut {
+      factor = Self.smoothstep(Double(seg.endMs - positionMs) / eOut)
+    }
+
+    let scale = 1.0 + (seg.zoomScale - 1.0) * factor
+    let (fx, fy) = evaluateFocus(for: seg, atMs: positionMs)
+    return Self.computeClampedCropRect(scale: scale, focusX: fx, focusY: fy)
+  }
+
+  private func evaluateFocus(for seg: StudioZoomSegment, atMs positionMs: Int) -> (Double, Double) {
+    if !seg.isAutoGenerated || recipe.clickEvents.isEmpty {
+      return (seg.focusX, seg.focusY)
+    }
+
+    let segClicks = recipe.clickEvents.filter { $0.timestampMs >= seg.startMs && $0.timestampMs <= seg.endMs }
+    if segClicks.count <= 1 {
+      return (seg.focusX, seg.focusY)
+    }
+
+    var fx = segClicks[0].x
+    var fy = segClicks[0].y
+    for idx in 1..<segClicks.count {
+      let click = segClicks[idx]
+      if positionMs < click.timestampMs {
+        break
+      }
+      if Double(positionMs) >= Double(click.timestampMs) + Self.panDurationMs {
+        fx = click.x
+        fy = click.y
+      } else {
+        let t = Self.smoothstep(Double(positionMs - click.timestampMs) / Self.panDurationMs)
+        fx += (click.x - fx) * t
+        fy += (click.y - fy) * t
+      }
+    }
+    return (fx, fy)
+  }
+
+  private func evaluateActiveKeystrokes(atMs positionMs: Int) -> [(event: StudioKeystrokeEvent, opacity: Double)] {
+    guard recipe.keystrokesEnabled, !recipe.keystrokeEvents.isEmpty else {
+      return []
+    }
+
+    var matching: [StudioKeystrokeEvent] = []
+    for event in recipe.keystrokeEvents {
+      let elapsed = positionMs - event.timestampMs
+      if elapsed >= 0 && elapsed <= Self.keystrokeHoldMs {
+        matching.append(event)
+      }
+    }
+    if matching.isEmpty {
+      return []
+    }
+
+    let visible = matching.suffix(2)
+    let fadeIn = min(Double(Self.keystrokeFadeInMs), Double(Self.keystrokeHoldMs) / 2.0)
+    let fadeOut = min(Double(Self.keystrokeFadeOutMs), Double(Self.keystrokeHoldMs) / 2.0)
+
+    return visible.map { event in
+      let elapsed = Double(positionMs - event.timestampMs)
+      var opacity = 1.0
+      if fadeIn > 0 && elapsed < fadeIn {
+        opacity = min(1.0, max(0.0, elapsed / fadeIn))
+      } else if fadeOut > 0 && elapsed > Double(Self.keystrokeHoldMs) - fadeOut {
+        opacity = min(1.0, max(0.0, (Double(Self.keystrokeHoldMs) - elapsed) / fadeOut))
+      }
+      return (event, opacity)
+    }
+  }
+
+  private func drawKeystrokeBadges(
+    _ badges: [(event: StudioKeystrokeEvent, opacity: Double)],
+    inside cgVideoRect: CGRect,
+    into ctx: CGContext
+  ) {
+    let uiScale = max(0.55, min(1.85, cgVideoRect.height / 720.0))
+    let font = NSFont.systemFont(ofSize: 15.0 * uiScale, weight: .semibold)
+    let chipHeight = 30.0 * uiScale
+    let minChipWidth = 28.0 * uiScale
+    let chipPadH = 9.0 * uiScale
+    let chipGap = 5.0 * uiScale
+    let chipRadius = 7.0 * uiScale
+    let rowGap = 7.0 * uiScale
+    let borderWidth = max(1.0, 1.0 * uiScale)
+    let marginBottom = max(12.0, cgVideoRect.height * 0.045)
+    let marginSide = max(12.0, cgVideoRect.width * 0.035)
+
+    // Put the newest badge at the bottom and stack the older one above it.
+    let reversed = Array(badges.reversed())
+    for (rowIdx, item) in reversed.enumerated() {
+      let alpha = item.opacity
+      if alpha <= 0.01 { continue }
+
+      let surfaceColor: CGColor
+      let borderColor: CGColor
+      let inkNSColor: NSColor
+      if recipe.isDark {
+        surfaceColor = CGColor(red: 0.095, green: 0.095, blue: 0.11, alpha: 0.88 * alpha)
+        borderColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.22 * alpha)
+        inkNSColor = NSColor(white: 0.98, alpha: 0.98 * alpha)
+      } else {
+        surfaceColor = CGColor(red: 0.985, green: 0.985, blue: 0.992, alpha: 0.92 * alpha)
+        borderColor = CGColor(red: 0.095, green: 0.095, blue: 0.11, alpha: 0.18 * alpha)
+        inkNSColor = NSColor(white: 0.09, alpha: 0.96 * alpha)
+      }
+
+      let attrs: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: inkNSColor,
+      ]
+
+      struct MeasuredChip {
+        let line: CTLine
+        let textWidth: CGFloat
+        let ascent: CGFloat
+        let descent: CGFloat
+        let chipWidth: CGFloat
+      }
+
+      var chips: [MeasuredChip] = []
+      var totalRowWidth: CGFloat = 0
+      for (chipIdx, keyLabel) in item.event.keys.enumerated() {
+        let attrStr = NSAttributedString(string: keyLabel, attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attrStr)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let textW = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let chipW = max(minChipWidth, textW + chipPadH * 2.0)
+        chips.append(MeasuredChip(line: line, textWidth: textW, ascent: ascent, descent: descent, chipWidth: chipW))
+        totalRowWidth += chipW
+        if chipIdx > 0 {
+          totalRowWidth += chipGap
+        }
+      }
+
+      let rowX: CGFloat
+      switch recipe.keystrokePosition {
+      case "bottomLeft":
+        rowX = cgVideoRect.minX + marginSide
+      case "bottomRight":
+        rowX = cgVideoRect.maxX - marginSide - totalRowWidth
+      default:
+        rowX = cgVideoRect.midX - totalRowWidth / 2.0
+      }
+      let rowY = cgVideoRect.minY + marginBottom + CGFloat(rowIdx) * (chipHeight + rowGap)
+
+      var cursorX = rowX
+      for chip in chips {
+        let chipRect = CGRect(x: cursorX, y: rowY, width: chip.chipWidth, height: chipHeight)
+        let chipPath = CGPath(roundedRect: chipRect, cornerWidth: chipRadius, cornerHeight: chipRadius, transform: nil)
+
+        ctx.saveGState()
+        ctx.addPath(chipPath)
+        ctx.setFillColor(surfaceColor)
+        ctx.fillPath()
+
+        ctx.addPath(chipPath)
+        ctx.setStrokeColor(borderColor)
+        ctx.setLineWidth(borderWidth)
+        ctx.strokePath()
+
+        ctx.textMatrix = .identity
+        let textX = chipRect.midX - chip.textWidth / 2.0
+        let baselineY = chipRect.midY - (chip.ascent - chip.descent) / 2.0
+        ctx.textPosition = CGPoint(x: textX, y: baselineY)
+        CTLineDraw(chip.line, ctx)
+        ctx.restoreGState()
+
+        cursorX += chip.chipWidth + chipGap
+      }
+    }
+  }
+
+  // MARK: Pixel & Audio Helpers
+
+  private func allocatePixelBuffer(pool: CVPixelBufferPool?, width: Int, height: Int) -> CVPixelBuffer? {
+    var outBuf: CVPixelBuffer?
+    if let pool = pool {
+      if CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outBuf) == kCVReturnSuccess {
+        return outBuf
+      }
+    }
+    let attrs: [String: Any] = [
+      kCVPixelBufferCGImageCompatibilityKey as String: true,
+      kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+    ]
+    CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &outBuf
+    )
+    return outBuf
+  }
+
+  private func makeCGImage(from pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) -> CGImage? {
+    var ciImg = CIImage(cvPixelBuffer: pixelBuffer)
+    if orientation != .up {
+      ciImg = ciImg.oriented(orientation)
+    }
+    return ciContext.createCGImage(ciImg, from: ciImg.extent)
+  }
+
+  private static func cgOrientation(from transform: CGAffineTransform) -> CGImagePropertyOrientation {
+    if transform.isIdentity {
+      return .up
+    }
+    if abs(transform.a) < 0.01 && abs(transform.d) < 0.01 {
+      if transform.b > 0.5 && transform.c < -0.5 {
+        return .right
+      }
+      if transform.b < -0.5 && transform.c > 0.5 {
+        return .left
+      }
+    }
+    if transform.a < -0.5 && transform.d < -0.5 {
+      return .down
+    }
+    return .up
+  }
+
+  private static func decodePngCGImage(_ data: Data?) -> CGImage? {
+    guard let data = data, !data.isEmpty else { return nil }
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+  }
+
+  private static func rebaseAudioSampleBuffer(
+    _ sampleBuffer: CMSampleBuffer,
+    subtracting startTime: CMTime,
+    minPts: CMTime
+  ) -> CMSampleBuffer? {
+    var timingCount: CMItemCount = 0
+    CMSampleBufferGetSampleTimingInfoArray(
+      sampleBuffer,
+      entryCount: 0,
+      arrayToFill: nil,
+      entriesNeededOut: &timingCount
+    )
+    guard timingCount > 0 else { return nil }
+
+    var timingInfo = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: Int(timingCount))
+    let queryStatus = CMSampleBufferGetSampleTimingInfoArray(
+      sampleBuffer,
+      entryCount: timingCount,
+      arrayToFill: &timingInfo,
+      entriesNeededOut: &timingCount
+    )
+    guard queryStatus == noErr else { return nil }
+
+    for idx in 0..<timingInfo.count {
+      if timingInfo[idx].presentationTimeStamp.isValid {
+        var shifted = CMTimeSubtract(timingInfo[idx].presentationTimeStamp, startTime)
+        if shifted < .zero { shifted = .zero }
+        if shifted < minPts { shifted = minPts }
+        timingInfo[idx].presentationTimeStamp = shifted
+      }
+      if timingInfo[idx].decodeTimeStamp.isValid {
+        var shiftedDts = CMTimeSubtract(timingInfo[idx].decodeTimeStamp, startTime)
+        if shiftedDts < .zero { shiftedDts = .zero }
+        timingInfo[idx].decodeTimeStamp = shiftedDts
+      }
+    }
+
+    var rebased: CMSampleBuffer?
+    let createStatus = CMSampleBufferCreateCopyWithNewTiming(
+      allocator: kCFAllocatorDefault,
+      sampleBuffer: sampleBuffer,
+      sampleTimingEntryCount: timingCount,
+      sampleTimingArray: &timingInfo,
+      sampleBufferOut: &rebased
+    )
+    return createStatus == noErr ? rebased : nil
   }
 }
 

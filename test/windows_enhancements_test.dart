@@ -30,6 +30,24 @@ class _TrackingCaptureService extends CaptureService {
     return '/tmp/.thumbnails/${prefix}_win_test.png';
   }
 
+  // Gene - Dec, 26, 2026: match CaptureService.startScreenRecording recordKeystrokes parameter
+  // Old implementation:
+  // @override
+  // Future<bool> startScreenRecording({
+  //   required String targetPath,
+  //   required String thumbnailPath,
+  //   required bool fullScreen,
+  //   Rect? region,
+  //   int fps = 60,
+  //   bool recordAudio = false,
+  //   String? microphoneDeviceId,
+  //   bool recordSystemAudio = true,
+  //   bool recordCursor = true,
+  //   bool highlightClicks = true,
+  //   int countdownSeconds = 0,
+  // }) async {
+  //   return startResult;
+  // }
   @override
   Future<bool> startScreenRecording({
     required String targetPath,
@@ -43,6 +61,7 @@ class _TrackingCaptureService extends CaptureService {
     bool recordCursor = true,
     bool highlightClicks = true,
     int countdownSeconds = 0,
+    bool recordKeystrokes = false,
   }) async {
     return startResult;
   }

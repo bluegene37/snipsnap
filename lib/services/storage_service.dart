@@ -50,6 +50,33 @@ class StorageService {
     String? dialogTitle,
   })?
   debugSaveFileOverride;
+
+  // Gene - Dec, 26, 2026: save pre-rendered file bytes through save dialog or test override
+  static Future<String?> saveFileBytes({
+    required String dialogTitle,
+    required String fileName,
+    required Uint8List bytes,
+  }) async {
+    if (debugSaveFileOverride != null) {
+      final savedUri = await debugSaveFileOverride!(
+        dialogTitle: dialogTitle,
+        fileName: fileName,
+        bytes: bytes,
+      );
+      if (savedUri == null) return null;
+      final destPath = savedUri.toFilePath();
+      await File(destPath).writeAsBytes(bytes, flush: true);
+      return destPath;
+    }
+    await ensureFilePickerReady();
+    final savedUri = await FilePicker.saveFile(
+      dialogTitle: dialogTitle,
+      fileName: fileName,
+      bytes: bytes,
+    );
+    return savedUri?.toFilePath();
+  }
+
   // Gene - Oct, 22, 2026: Added isPdf flag to handle saving .pdf format captures.
   /*
   /// Save image bytes with specific format (.png or .jpg) to user selected location

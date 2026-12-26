@@ -60,6 +60,9 @@ class HeaderBar extends StatelessWidget {
   final bool isMicrophoneMuted;
   final VoidCallback? onToggleMicrophoneMute;
   final VoidCallback? onRestartRecording;
+  // Gene - Dec, 26, 2026: add opt-in shortcut keystroke toggle for screen recordings
+  final bool recordKeystrokes;
+  final ValueChanged<bool>? onToggleRecordKeystrokes;
   final bool autoCopyAfterCapture;
   final ValueChanged<bool>? onToggleAutoCopy;
   final bool isRecording;
@@ -140,6 +143,8 @@ class HeaderBar extends StatelessWidget {
     this.isMicrophoneMuted = false,
     this.onToggleMicrophoneMute,
     this.onRestartRecording,
+    this.recordKeystrokes = false,
+    this.onToggleRecordKeystrokes,
     this.autoCopyAfterCapture = false,
     this.onToggleAutoCopy,
     this.isRecording = false,
@@ -589,6 +594,10 @@ class HeaderBar extends StatelessWidget {
                   'toggle_sys_audio' => onToggleRecordSystemAudio?.call(
                     !recordSystemAudio,
                   ),
+                  // Gene - Dec, 26, 2026: toggle opt-in shortcut keystroke recording
+                  'toggle_keystrokes' => onToggleRecordKeystrokes?.call(
+                    !recordKeystrokes,
+                  ),
                   // Gene - Nov, 27, 2026: Added paste_canvas and insert_image actions to Capture Modes dropdown.
                   'paste_canvas' => onPasteOntoCanvas?.call(),
                   'insert_image' => onInsertImageOnCanvas?.call(),
@@ -712,6 +721,18 @@ class HeaderBar extends StatelessWidget {
                           ? 'System Audio: ON'
                           : 'System Audio: OFF',
                       subtitle: 'Capture computer & browser audio',
+                    ),
+                  if (onToggleRecordKeystrokes != null)
+                    _captureMenuItem(
+                      t,
+                      value: 'toggle_keystrokes',
+                      icon: recordKeystrokes
+                          ? Icons.keyboard_rounded
+                          : Icons.keyboard_hide_rounded,
+                      title: recordKeystrokes
+                          ? 'Show Keystrokes (Shortcuts Only): ON'
+                          : 'Show Keystrokes (Shortcuts Only): OFF',
+                      subtitle: 'Show keyboard shortcuts during recording',
                     ),
                   // Gene - Nov, 27, 2026: Expose Paste onto Canvas and Insert Image onto Canvas alongside Paste as New Capture.
                   // Old implementation:

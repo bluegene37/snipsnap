@@ -1155,12 +1155,13 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   // Gene - Dec, 26, 2026: native callbacks for last capture region and quick-access actions
   static ValueChanged<LastCaptureRegion>? _onLastCaptureRegion;
   static void Function(String id, String action)? _onQuickAccessAction;
+  // Gene - Dec, 26, 2026: add studio export progress callback slot
+  static ValueChanged<double>? _onStudioExportProgress;
   static final Map<int, VideoPlayerListener> _videoPlayerListeners = {};
 
-  // Gene - Dec, 26, 2026: expose clearCallbacks and share it with resetNativeCallbacksForTesting
+  // Gene - Dec, 26, 2026: clear _onStudioExportProgress alongside other callbacks
   // Old implementation:
-  // @visibleForTesting
-  // static void resetNativeCallbacksForTesting() {
+  // static void clearCallbacks() {
   //   _onScrollingDone = null;
   //   _onScrollingCancel = null;
   //   _onScrollingProgress = null;
@@ -1172,6 +1173,8 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   //   _onRecordingRestartRequested = null;
   //   _onRecordingMicMutedChanged = null;
   //   _onGlobalHotKey = null;
+  //   _onLastCaptureRegion = null;
+  //   _onQuickAccessAction = null;
   //   _videoPlayerListeners.clear();
   // }
   static void clearCallbacks() {
@@ -1188,6 +1191,7 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     _onGlobalHotKey = null;
     _onLastCaptureRegion = null;
     _onQuickAccessAction = null;
+    _onStudioExportProgress = null;
     _videoPlayerListeners.clear();
   }
 
@@ -1213,6 +1217,14 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     void Function(String id, String action)? callback,
   ) {
     _onQuickAccessAction = callback;
+    if (callback != null) {
+      _channel.setMethodCallHandler(_handleNativeMethodCall);
+    }
+  }
+
+  // Gene - Dec, 26, 2026: register callback for native studio export progress events
+  void setStudioExportProgressCallback(ValueChanged<double>? callback) {
+    _onStudioExportProgress = callback;
     if (callback != null) {
       _channel.setMethodCallHandler(_handleNativeMethodCall);
     }
@@ -1379,6 +1391,15 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
             _onQuickAccessAction?.call(id, action);
           }
         }
+      // Gene - Dec, 26, 2026: route native video studio export progress events
+      case 'onStudioExportProgress':
+        if (call.arguments is Map) {
+          final rawProgress = (call.arguments as Map)['progress'];
+          if (rawProgress is num && rawProgress.isFinite) {
+            final progress = rawProgress.toDouble().clamp(0.0, 1.0);
+            _onStudioExportProgress?.call(progress);
+          }
+        }
     }
   }
 
@@ -1477,6 +1498,44 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   //     return false;
   //   }
   // }
+  // Gene - Dec, 26, 2026: forward opt-in recordKeystrokes flag to native recording
+  // Old implementation:
+  // Future<bool> startScreenRecording({
+  //   required String targetPath,
+  //   required String thumbnailPath,
+  //   required bool fullScreen,
+  //   Rect? region,
+  //   int fps = 60,
+  //   bool recordAudio = false,
+  //   String? microphoneDeviceId,
+  //   bool recordSystemAudio = true,
+  //   bool recordCursor = true,
+  //   bool highlightClicks = true,
+  //   int countdownSeconds = 0,
+  // }) async {
+  //   try {
+  //     final ok = await _channel.invokeMethod<bool>('startScreenRecording', {
+  //       'targetPath': targetPath,
+  //       'thumbnailPath': thumbnailPath,
+  //       'fullScreen': fullScreen,
+  //       'x': region?.left ?? 0.0,
+  //       'y': region?.top ?? 0.0,
+  //       'width': region?.width ?? 0.0,
+  //       'height': region?.height ?? 0.0,
+  //       'fps': fps,
+  //       'recordAudio': recordAudio,
+  //       'microphoneDeviceId': ?microphoneDeviceId,
+  //       'recordSystemAudio': recordSystemAudio,
+  //       'recordCursor': recordCursor,
+  //       'highlightClicks': highlightClicks,
+  //       'countdownSeconds': countdownSeconds,
+  //     });
+  //     return ok ?? false;
+  //   } catch (e) {
+  //     debugPrint('SnipSnap startScreenRecording error: $e');
+  //     return false;
+  //   }
+  // }
   Future<bool> startScreenRecording({
     required String targetPath,
     required String thumbnailPath,
@@ -1489,6 +1548,7 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     bool recordCursor = true,
     bool highlightClicks = true,
     int countdownSeconds = 0,
+    bool recordKeystrokes = false,
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('startScreenRecording', {
@@ -1510,6 +1570,7 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
         'recordCursor': recordCursor,
         'highlightClicks': highlightClicks,
         'countdownSeconds': countdownSeconds,
+        'recordKeystrokes': recordKeystrokes,
       });
       return ok ?? false;
     } catch (e) {
@@ -2128,6 +2189,44 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
       });
     } catch (e) {
       debugPrint('SnipSnap showQuickAccessFeedback error: $e');
+    }
+  }
+
+  // Gene - Dec, 26, 2026: native video studio export and cancellation channel methods
+  Future<String?> exportStudioVideo(Map<String, dynamic> recipe) async {
+    if (!(_isMacOS || _isWindows)) return null;
+    try {
+      final saved = await _channel.invokeMethod<String?>(
+        'exportStudioVideo',
+        recipe,
+      );
+      return (saved != null && saved.isNotEmpty) ? saved : null;
+    } catch (e) {
+      debugPrint('SnipSnap exportStudioVideo error: $e');
+      return null;
+    }
+  }
+
+  Future<String?> exportStudioGif(Map<String, dynamic> recipe) async {
+    if (!(_isMacOS || _isWindows)) return null;
+    try {
+      final saved = await _channel.invokeMethod<String?>(
+        'exportStudioGif',
+        recipe,
+      );
+      return (saved != null && saved.isNotEmpty) ? saved : null;
+    } catch (e) {
+      debugPrint('SnipSnap exportStudioGif error: $e');
+      return null;
+    }
+  }
+
+  Future<void> cancelStudioExport() async {
+    if (!(_isMacOS || _isWindows)) return;
+    try {
+      await _channel.invokeMethod<void>('cancelStudioExport');
+    } catch (e) {
+      debugPrint('SnipSnap cancelStudioExport error: $e');
     }
   }
 }

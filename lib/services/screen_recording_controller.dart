@@ -2,11 +2,31 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/capture_item.dart';
+import '../models/video_studio_config.dart';
 import 'capture_service.dart';
 
 enum ScreenRecordingState { idle, recording, paused, stopping }
 
+// Gene - Dec, 26, 2026: add clickEvents and keystrokeEvents to ScreenRecordingResult
+// Old implementation:
+// class ScreenRecordingResult {
+//   final String filePath;
+//   final String? thumbnailPath;
+//   final int durationMs;
+//   final int width;
+//   final int height;
+//   final bool hasAudio;
+//
+//   const ScreenRecordingResult({
+//     required this.filePath,
+//     this.thumbnailPath,
+//     required this.durationMs,
+//     required this.width,
+//     required this.height,
+//     required this.hasAudio,
+//   });
 class ScreenRecordingResult {
   final String filePath;
   final String? thumbnailPath;
@@ -14,6 +34,8 @@ class ScreenRecordingResult {
   final int width;
   final int height;
   final bool hasAudio;
+  final List<VideoClickEvent> clickEvents;
+  final List<VideoKeystrokeEvent> keystrokeEvents;
 
   const ScreenRecordingResult({
     required this.filePath,
@@ -22,6 +44,8 @@ class ScreenRecordingResult {
     required this.width,
     required this.height,
     required this.hasAudio,
+    this.clickEvents = const <VideoClickEvent>[],
+    this.keystrokeEvents = const <VideoKeystrokeEvent>[],
   });
 
   CaptureItem toCaptureItem({String? customTitle}) {
@@ -44,6 +68,9 @@ class ScreenRecordingResult {
 }
 
 class ScreenRecordingController extends ChangeNotifier {
+  // Gene - Dec, 26, 2026: preference key for opt-in keystroke recording
+  static const String _prefRecordKeystrokes = 'record_keystrokes_enabled';
+
   final CaptureService captureService;
   final ValueChanged<ScreenRecordingResult>? onRecordingCompleted;
   final VoidCallback? onRecordingCancelled;
@@ -63,6 +90,8 @@ class ScreenRecordingController extends ChangeNotifier {
   bool _recordSystemAudio = true;
   bool _recordCursor = true;
   bool _highlightClicks = true;
+  // Gene - Dec, 26, 2026: default keystroke capture off for privacy
+  bool _recordKeystrokes = false;
   bool _isMicrophoneMuted = false;
   bool _isFullScreen = true;
   Rect? _activeRegion;
@@ -128,6 +157,7 @@ class ScreenRecordingController extends ChangeNotifier {
   bool get recordSystemAudio => _recordSystemAudio;
   bool get recordCursor => _recordCursor;
   bool get highlightClicks => _highlightClicks;
+  bool get recordKeystrokes => _recordKeystrokes;
   bool get isMicrophoneMuted => _isMicrophoneMuted;
   bool get isFullScreen => _isFullScreen;
   Rect? get activeRegion => _activeRegion;
@@ -174,6 +204,31 @@ class ScreenRecordingController extends ChangeNotifier {
     if (_highlightClicks == value) return;
     _highlightClicks = value;
     notifyListeners();
+  }
+
+  // Gene - Dec, 26, 2026: load and persist opt-in keystroke recording preference
+  Future<void> loadPreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getBool(_prefRecordKeystrokes);
+      if (saved != null && _recordKeystrokes != saved) {
+        _recordKeystrokes = saved;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Keep default false when preferences are unavailable.
+    }
+  }
+
+  Future<void> setRecordKeystrokes(bool value) async {
+    if (_recordKeystrokes != value) {
+      _recordKeystrokes = value;
+      notifyListeners();
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefRecordKeystrokes, value);
+    } catch (_) {}
   }
 
   Future<void> refreshAudioDevices() async {
@@ -303,6 +358,21 @@ class ScreenRecordingController extends ChangeNotifier {
       prefix: 'rec_thumb',
     );
 
+    // Gene - Dec, 26, 2026: forward recordKeystrokes flag to native recording start
+    // Old implementation:
+    // final ok = await captureService.startScreenRecording(
+    //   targetPath: targetPath,
+    //   thumbnailPath: thumbnailPath,
+    //   fullScreen: true,
+    //   region: displayRegion,
+    //   fps: effectiveFps,
+    //   recordAudio: _recordMicrophone,
+    //   microphoneDeviceId: _selectedMicrophoneId,
+    //   recordSystemAudio: _recordSystemAudio,
+    //   recordCursor: _recordCursor,
+    //   highlightClicks: _highlightClicks,
+    //   countdownSeconds: countdownSeconds,
+    // );
     final ok = await captureService.startScreenRecording(
       targetPath: targetPath,
       thumbnailPath: thumbnailPath,
@@ -315,6 +385,7 @@ class ScreenRecordingController extends ChangeNotifier {
       recordCursor: _recordCursor,
       highlightClicks: _highlightClicks,
       countdownSeconds: countdownSeconds,
+      recordKeystrokes: _recordKeystrokes,
     );
     if (!ok) return false;
 
@@ -340,6 +411,21 @@ class ScreenRecordingController extends ChangeNotifier {
       prefix: 'rec_thumb',
     );
 
+    // Gene - Dec, 26, 2026: forward recordKeystrokes flag for area recording
+    // Old implementation:
+    // final ok = await captureService.startScreenRecording(
+    //   targetPath: targetPath,
+    //   thumbnailPath: thumbnailPath,
+    //   fullScreen: false,
+    //   region: region,
+    //   fps: effectiveFps,
+    //   recordAudio: _recordMicrophone,
+    //   microphoneDeviceId: _selectedMicrophoneId,
+    //   recordSystemAudio: _recordSystemAudio,
+    //   recordCursor: _recordCursor,
+    //   highlightClicks: _highlightClicks,
+    //   countdownSeconds: countdownSeconds,
+    // );
     final ok = await captureService.startScreenRecording(
       targetPath: targetPath,
       thumbnailPath: thumbnailPath,
@@ -352,6 +438,7 @@ class ScreenRecordingController extends ChangeNotifier {
       recordCursor: _recordCursor,
       highlightClicks: _highlightClicks,
       countdownSeconds: countdownSeconds,
+      recordKeystrokes: _recordKeystrokes,
     );
     if (!ok) return false;
 
@@ -561,6 +648,28 @@ class ScreenRecordingController extends ChangeNotifier {
     }
   }
 
+  // Gene - Dec, 26, 2026: parse optional clickEvents and keystrokeEvents from native payload
+  // Old implementation:
+  // ScreenRecordingResult? _parseRecordingInfo(Map<String, dynamic> info) {
+  //   final filePath = info['filePath'] as String?;
+  //   if (filePath == null || filePath.isEmpty) return null;
+  //   final thumbnailPath = info['thumbnailPath'] as String?;
+  //   final durationMs =
+  //       (info['durationMs'] as num?)?.toInt() ??
+  //       _elapsed.inMilliseconds.clamp(100, 36000000);
+  //   final width = (info['width'] as num?)?.toInt() ?? 1920;
+  //   final height = (info['height'] as num?)?.toInt() ?? 1080;
+  //   final hasAudio = info['hasAudio'] == true;
+  //
+  //   return ScreenRecordingResult(
+  //     filePath: filePath,
+  //     thumbnailPath: thumbnailPath,
+  //     durationMs: durationMs,
+  //     width: width,
+  //     height: height,
+  //     hasAudio: hasAudio,
+  //   );
+  // }
   ScreenRecordingResult? _parseRecordingInfo(Map<String, dynamic> info) {
     final filePath = info['filePath'] as String?;
     if (filePath == null || filePath.isEmpty) return null;
@@ -571,6 +680,14 @@ class ScreenRecordingController extends ChangeNotifier {
     final width = (info['width'] as num?)?.toInt() ?? 1920;
     final height = (info['height'] as num?)?.toInt() ?? 1080;
     final hasAudio = info['hasAudio'] == true;
+    final clickEvents = _parseEventList(
+      info['clickEvents'],
+      VideoClickEvent.fromJson,
+    );
+    final keystrokeEvents = _parseEventList(
+      info['keystrokeEvents'],
+      VideoKeystrokeEvent.fromJson,
+    );
 
     return ScreenRecordingResult(
       filePath: filePath,
@@ -579,7 +696,26 @@ class ScreenRecordingController extends ChangeNotifier {
       width: width,
       height: height,
       hasAudio: hasAudio,
+      clickEvents: clickEvents,
+      keystrokeEvents: keystrokeEvents,
     );
+  }
+
+  static List<T> _parseEventList<T>(
+    Object? raw,
+    T? Function(Map<dynamic, dynamic>) parser,
+  ) {
+    if (raw is! List<dynamic>) return const [];
+    final parsed = <T>[];
+    for (final entry in raw) {
+      if (entry is Map<dynamic, dynamic>) {
+        final item = parser(entry);
+        if (item != null) {
+          parsed.add(item);
+        }
+      }
+    }
+    return parsed.isEmpty ? const [] : List<T>.unmodifiable(parsed);
   }
 
   void _resetToIdle() {

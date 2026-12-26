@@ -2,15 +2,23 @@
 // Gene - Nov, 13, 2026: Upgraded to 60fps native FlutterTexture playback with audio controls, keyboard shortcuts, Snagit Cut/Trim + Undo/Restore + Save Copy, and animated GIF export bar.
 import 'dart:async';
 import 'dart:io';
+// Gene - Dec, 26, 2026: add math and ui imports for VideoStudioViewport and responsive controls
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 // Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
 // import 'package:flutter/material.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../models/canvas_framing.dart';
 import '../models/capture_item.dart';
+import '../models/video_studio_config.dart';
 import '../services/capture_service.dart';
+import '../services/video_studio_export_service.dart';
 import '../utils/snip_theme.dart';
+import 'components/video_studio_viewport.dart';
+import 'components/video_zoom_track.dart';
 
 class VideoCapturePlayerView extends StatefulWidget {
   final CaptureItem capture;
@@ -33,7 +41,50 @@ class VideoCapturePlayerView extends StatefulWidget {
   final VoidCallback onCopyVideo;
   final VoidCallback onSaveVideoAs;
   final VoidCallback onRevealInFolder;
+  // Gene - Dec, 26, 2026: add optional Studio viewport, zoom track, export, and drawer props
+  final CanvasFraming framing;
+  final ui.Image? backdropImage;
+  final Color? autoEdgeColor;
+  final VideoStudioConfig studioConfig;
+  final ValueChanged<VideoStudioConfig>? onStudioConfigChanged;
+  final String? selectedZoomSegmentId;
+  final ValueChanged<String?>? onSelectZoomSegment;
+  final Future<void> Function(
+    int startMs,
+    int endMs, {
+    required bool bakeStudio,
+  })?
+  onSaveStudioCopy;
+  final Future<void> Function(
+    int startMs,
+    int endMs,
+    int fps,
+    int maxWidth, {
+    required bool bakeStudio,
+  })?
+  onExportStudioGif;
+  final double? exportProgress;
+  final VoidCallback? onCancelExport;
+  final bool isStudioPanelOpen;
+  final VoidCallback? onToggleStudioPanel;
+  final ValueChanged<int>? onPositionChanged;
 
+  // Gene - Dec, 26, 2026: keep old constructor commented out while adding optional Studio props
+  // const VideoCapturePlayerView({
+  //   super.key,
+  //   required this.capture,
+  //   required this.captureService,
+  //   required this.onGrabFrameAsScreenshot,
+  //   required this.onTrimVideo,
+  //   this.onCutVideo,
+  //   this.onSaveTrimmedCopy,
+  //   this.onRestoreOriginal,
+  //   this.canRestoreOriginal = false,
+  //   this.onExportGif,
+  //   required this.onCopyVideo,
+  //   required this.onSaveVideoAs,
+  //   required this.onRevealInFolder,
+  // });
   const VideoCapturePlayerView({
     super.key,
     required this.capture,
@@ -48,6 +99,20 @@ class VideoCapturePlayerView extends StatefulWidget {
     required this.onCopyVideo,
     required this.onSaveVideoAs,
     required this.onRevealInFolder,
+    this.framing = CanvasFraming.defaults,
+    this.backdropImage,
+    this.autoEdgeColor,
+    this.studioConfig = VideoStudioConfig.empty,
+    this.onStudioConfigChanged,
+    this.selectedZoomSegmentId,
+    this.onSelectZoomSegment,
+    this.onSaveStudioCopy,
+    this.onExportStudioGif,
+    this.exportProgress,
+    this.onCancelExport,
+    this.isStudioPanelOpen = false,
+    this.onToggleStudioPanel,
+    this.onPositionChanged,
   });
 
   @override
@@ -84,6 +149,9 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
   bool _extractingPreview = false;
   Timer? _playTimer;
   final FocusNode _focusNode = FocusNode();
+  // Gene - Dec, 26, 2026: track last reported playhead timestamp for throttled parent updates
+  int _lastNotifiedPositionMs = -1;
+  DateTime _lastPositionNotifyTime = DateTime.fromMillisecondsSinceEpoch(0);
 
   int get _totalDurationMs {
     final candidate = _nativeDurationMs > 0
@@ -108,6 +176,15 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
       _stopPlayback();
       _disposeNativePlayer();
       _resetForCapture();
+      // Gene - Dec, 26, 2026: reset throttled position tracker and notify parent after build
+      _lastNotifiedPositionMs = -1;
+      if (widget.onPositionChanged != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _notifyPositionChanged(_currentMs, force: true);
+          }
+        });
+      }
       unawaited(_initNativePlayer());
     }
   }
@@ -140,10 +217,12 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
       VideoPlayerListener(
         onProgress: (posMs, isPlaying) {
           if (!mounted || _textureId != info.textureId) return;
+          final clampedPos = posMs.clamp(0, _totalDurationMs);
           setState(() {
-            _currentMs = posMs.clamp(0, _totalDurationMs);
+            _currentMs = clampedPos;
             _isPlaying = isPlaying;
           });
+          _notifyPositionChanged(clampedPos);
         },
         onCompleted: () {
           if (!mounted || _textureId != info.textureId) return;
@@ -151,6 +230,7 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
             _isPlaying = false;
             _currentMs = _totalDurationMs;
           });
+          _notifyPositionChanged(_totalDurationMs, force: true);
         },
       ),
     );
@@ -213,6 +293,7 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
         _currentMs = startTarget;
         _isPlaying = true;
       });
+      _notifyPositionChanged(startTarget, force: true);
       return;
     }
 
@@ -231,6 +312,7 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
           _currentMs = _trimEndMs.round();
           _isPlaying = false;
         });
+        _notifyPositionChanged(_currentMs, force: true);
         _playTimer?.cancel();
         _requestPreviewFrame(_currentMs);
         return;
@@ -238,6 +320,7 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
       setState(() {
         _currentMs = nextMs;
       });
+      _notifyPositionChanged(nextMs);
       _requestPreviewFrame(_currentMs);
     });
   }
@@ -256,11 +339,50 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
   void _seekTo(int targetMs) {
     final clamped = targetMs.clamp(0, _totalDurationMs);
     setState(() => _currentMs = clamped);
+    _notifyPositionChanged(clamped, force: true);
     if (_textureId != null) {
       unawaited(widget.captureService.seekVideo(_textureId!, clamped));
     } else {
       _requestPreviewFrame(clamped);
     }
+  }
+
+  // Gene - Dec, 26, 2026: notify parent of playhead changes with 50ms throttle unless forced
+  void _notifyPositionChanged(int ms, {bool force = false}) {
+    final cb = widget.onPositionChanged;
+    if (cb == null) return;
+    if (ms == _lastNotifiedPositionMs) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastPositionNotifyTime).inMilliseconds < 50) {
+      return;
+    }
+    _lastNotifiedPositionMs = ms;
+    _lastPositionNotifyTime = now;
+    cb(ms);
+  }
+
+  // Gene - Dec, 26, 2026: update focusX/focusY on the selected zoom segment when user clicks the viewport
+  void _handleRefocusSelectedZoom(Offset focus) {
+    final targetId = widget.selectedZoomSegmentId;
+    final onChanged = widget.onStudioConfigChanged;
+    if (targetId == null || onChanged == null) return;
+    var updated = false;
+    final nextSegments = widget.studioConfig.zoomSegments
+        .map((seg) {
+          if (seg.id != targetId) return seg;
+          updated = true;
+          return seg.copyWith(
+            focusX: focus.dx.clamp(0.0, 1.0),
+            focusY: focus.dy.clamp(0.0, 1.0),
+          );
+        })
+        .toList(growable: false);
+    if (!updated) return;
+    onChanged(
+      widget.studioConfig.copyWith(
+        zoomSegments: List<VideoZoomSegment>.unmodifiable(nextSegments),
+      ),
+    );
   }
 
   Future<void> _requestPreviewFrame(int timestampMs) async {
@@ -343,6 +465,40 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
     }
   }
 
+  // Gene - Dec, 26, 2026: keep old _handleSaveTrimmedCopy and _handleExportGif commented out; route Studio exports when wired
+  // Future<void> _handleSaveTrimmedCopy() async {
+  //   if (_isSavingCopy || widget.onSaveTrimmedCopy == null) return;
+  //   _stopPlayback();
+  //   final start = _trimStartMs.round();
+  //   final end = _trimEndMs.round();
+  //   if (end - start < 200) return;
+  //   setState(() => _isSavingCopy = true);
+  //   try {
+  //     await widget.onSaveTrimmedCopy!(start, end);
+  //   } finally {
+  //     if (mounted) setState(() => _isSavingCopy = false);
+  //   }
+  // }
+  //
+  // Future<void> _handleExportGif({required bool copyToClipboard}) async {
+  //   if (_isExportingGif || widget.onExportGif == null) return;
+  //   _stopPlayback();
+  //   final start = _gifSelectionOnly ? _trimStartMs.round() : 0;
+  //   final end = _gifSelectionOnly ? _trimEndMs.round() : _totalDurationMs;
+  //   if (end - start < 200) return;
+  //   setState(() => _isExportingGif = true);
+  //   try {
+  //     await widget.onExportGif!(
+  //       startMs: start,
+  //       endMs: end,
+  //       fps: _gifFps,
+  //       maxWidth: _gifMaxWidth,
+  //       copyToClipboard: copyToClipboard,
+  //     );
+  //   } finally {
+  //     if (mounted) setState(() => _isExportingGif = false);
+  //   }
+  // }
   Future<void> _handleSaveTrimmedCopy() async {
     if (_isSavingCopy || widget.onSaveTrimmedCopy == null) return;
     _stopPlayback();
@@ -357,21 +513,51 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
     }
   }
 
-  Future<void> _handleExportGif({required bool copyToClipboard}) async {
-    if (_isExportingGif || widget.onExportGif == null) return;
+  Future<void> _handleSaveStudioCopy({required bool bakeStudio}) async {
+    if (_isSavingCopy || widget.onSaveStudioCopy == null) return;
+    _stopPlayback();
+    final start = _trimStartMs.round();
+    final end = _trimEndMs.round();
+    if (end - start < 200) return;
+    setState(() => _isSavingCopy = true);
+    try {
+      await widget.onSaveStudioCopy!(start, end, bakeStudio: bakeStudio);
+    } finally {
+      if (mounted) setState(() => _isSavingCopy = false);
+    }
+  }
+
+  Future<void> _handleExportGif({
+    required bool copyToClipboard,
+    required bool hasStudio,
+  }) async {
+    if (_isExportingGif ||
+        (widget.onExportStudioGif == null && widget.onExportGif == null)) {
+      return;
+    }
     _stopPlayback();
     final start = _gifSelectionOnly ? _trimStartMs.round() : 0;
     final end = _gifSelectionOnly ? _trimEndMs.round() : _totalDurationMs;
     if (end - start < 200) return;
     setState(() => _isExportingGif = true);
     try {
-      await widget.onExportGif!(
-        startMs: start,
-        endMs: end,
-        fps: _gifFps,
-        maxWidth: _gifMaxWidth,
-        copyToClipboard: copyToClipboard,
-      );
+      if (widget.onExportStudioGif != null) {
+        await widget.onExportStudioGif!(
+          start,
+          end,
+          _gifFps,
+          _gifMaxWidth,
+          bakeStudio: hasStudio,
+        );
+      } else {
+        await widget.onExportGif!(
+          startMs: start,
+          endMs: end,
+          fps: _gifFps,
+          maxWidth: _gifMaxWidth,
+          copyToClipboard: copyToClipboard,
+        );
+      }
     } finally {
       if (mounted) setState(() => _isExportingGif = false);
     }
@@ -384,9 +570,22 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
         _previewFramePath != null && File(_previewFramePath!).existsSync();
     final displayW = _nativeWidth > 0 ? _nativeWidth : widget.capture.width;
     final displayH = _nativeHeight > 0 ? _nativeHeight : widget.capture.height;
-    final aspect = (displayW > 0 && displayH > 0)
-        ? displayW / displayH
-        : 16 / 9;
+    // Gene - Dec, 26, 2026: check active studio effects, export lock, and zoom refocus state
+    final hasStudio = VideoStudioExportService.hasStudioEffects(
+      widget.framing,
+      widget.studioConfig,
+    );
+    final isExporting = widget.exportProgress != null;
+    final canRefocus =
+        widget.selectedZoomSegmentId != null &&
+        widget.onStudioConfigChanged != null &&
+        widget.studioConfig.zoomSegments.any(
+          (s) => s.id == widget.selectedZoomSegmentId,
+        );
+    // Gene - Dec, 26, 2026: aspect ratio is now handled inside VideoStudioViewport
+    // final aspect = (displayW > 0 && displayH > 0)
+    //     ? displayW / displayH
+    //     : 16 / 9;
 
     return Focus(
       focusNode: _focusNode,
@@ -429,8 +628,59 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 alignment: WrapAlignment.spaceBetween,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  // Gene - Dec, 26, 2026: use Wrap instead of Row so badge and title wrap on narrow viewports
+                  // Row(
+                  //   mainAxisSize: MainAxisSize.min,
+                  //   children: [
+                  //     Container(
+                  //       padding: const EdgeInsets.symmetric(
+                  //         horizontal: 8,
+                  //         vertical: 4,
+                  //       ),
+                  //       decoration: t.controlDecoration(
+                  //         active: true,
+                  //         exclusive: false,
+                  //       ),
+                  //       child: Row(
+                  //         mainAxisSize: MainAxisSize.min,
+                  //         children: [
+                  //           Icon(
+                  //             Icons.videocam_rounded,
+                  //             size: 15,
+                  //             color: t.ink,
+                  //           ),
+                  //           const SizedBox(width: 6),
+                  //           Text(
+                  //             'MP4 VIDEO • $displayW×$displayH',
+                  //             style: TextStyle(
+                  //               fontSize: 11.5,
+                  //               fontWeight: FontWeight.w600,
+                  //               color: t.ink,
+                  //             ),
+                  //           ),
+                  //         ],
+                  //       ),
+                  //     ),
+                  //     const SizedBox(width: 10),
+                  //     ConstrainedBox(
+                  //       constraints: const BoxConstraints(maxWidth: 260),
+                  //       child: Text(
+                  //         widget.capture.title,
+                  //         maxLines: 1,
+                  //         overflow: TextOverflow.ellipsis,
+                  //         style: TextStyle(
+                  //           fontSize: 13,
+                  //           fontWeight: FontWeight.w600,
+                  //           color: t.ink,
+                  //         ),
+                  //       ),
+                  //     ),
+                  //   ],
+                  // ),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -461,7 +711,6 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                           ],
                         ),
                       ),
-                      const SizedBox(width: 10),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 260),
                         child: Text(
@@ -477,6 +726,69 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                       ),
                     ],
                   ),
+                  // Gene - Dec, 26, 2026: keep old top action buttons commented out; add Studio toggle and Studio/Raw MP4 actions
+                  // Wrap(
+                  //   spacing: 8,
+                  //   runSpacing: 6,
+                  //   children: [
+                  //     _ActionButton(
+                  //       key: const ValueKey('video-grab-frame-btn'),
+                  //       icon: Icons.add_a_photo_outlined,
+                  //       label: _isGrabbingFrame
+                  //           ? 'Grabbing…'
+                  //           : 'Grab Frame as Screenshot',
+                  //       primary: true,
+                  //       onTap: _isGrabbingFrame ? null : _handleGrabFrame,
+                  //     ),
+                  //     _ActionButton(
+                  //       key: const ValueKey('video-toggle-trim-btn'),
+                  //       icon: Icons.content_cut_rounded,
+                  //       label: 'Trim',
+                  //       active: _showTrimControls,
+                  //       onTap: () => setState(() {
+                  //         _showTrimControls = !_showTrimControls;
+                  //         if (_showTrimControls) _showGifControls = false;
+                  //       }),
+                  //     ),
+                  //     if (widget.canRestoreOriginal &&
+                  //         widget.onRestoreOriginal != null)
+                  //       _ActionButton(
+                  //         key: const ValueKey('video-restore-original-btn'),
+                  //         icon: Icons.undo_rounded,
+                  //         label: 'Undo Edit',
+                  //         onTap: () => unawaited(widget.onRestoreOriginal!()),
+                  //       ),
+                  //     if (widget.onExportGif != null)
+                  //       _ActionButton(
+                  //         key: const ValueKey('video-toggle-gif-btn'),
+                  //         icon: Icons.gif_box_outlined,
+                  //         label: 'Export GIF',
+                  //         active: _showGifControls,
+                  //         onTap: () => setState(() {
+                  //           _showGifControls = !_showGifControls;
+                  //           if (_showGifControls) _showTrimControls = false;
+                  //         }),
+                  //       ),
+                  //     _ActionButton(
+                  //       key: const ValueKey('video-copy-btn'),
+                  //       icon: Icons.copy_rounded,
+                  //       label: 'Copy MP4',
+                  //       onTap: widget.onCopyVideo,
+                  //     ),
+                  //     _ActionButton(
+                  //       key: const ValueKey('video-save-as-btn'),
+                  //       icon: Icons.download_rounded,
+                  //       label: 'Save MP4 As…',
+                  //       onTap: widget.onSaveVideoAs,
+                  //     ),
+                  //     _ActionButton(
+                  //       key: const ValueKey('video-reveal-btn'),
+                  //       icon: Icons.folder_open_rounded,
+                  //       label: 'Folder',
+                  //       onTap: widget.onRevealInFolder,
+                  //     ),
+                  //   ],
+                  // ),
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -508,7 +820,8 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                           label: 'Undo Edit',
                           onTap: () => unawaited(widget.onRestoreOriginal!()),
                         ),
-                      if (widget.onExportGif != null)
+                      if (widget.onExportGif != null ||
+                          widget.onExportStudioGif != null)
                         _ActionButton(
                           key: const ValueKey('video-toggle-gif-btn'),
                           icon: Icons.gif_box_outlined,
@@ -519,17 +832,48 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                             if (_showGifControls) _showTrimControls = false;
                           }),
                         ),
+                      if (widget.onToggleStudioPanel != null)
+                        _ActionButton(
+                          key: const Key('video-studio-drawer-toggle'),
+                          icon: widget.isStudioPanelOpen
+                              ? Icons.auto_awesome_rounded
+                              : Icons.auto_awesome_outlined,
+                          label: 'Studio',
+                          active: widget.isStudioPanelOpen,
+                          onTap: widget.onToggleStudioPanel,
+                        ),
+                      if (widget.onSaveStudioCopy != null && hasStudio) ...[
+                        _ActionButton(
+                          key: const ValueKey('video-export-studio-mp4'),
+                          icon: Icons.movie_filter_outlined,
+                          label: _isSavingCopy
+                              ? 'Exporting…'
+                              : 'Export Studio MP4',
+                          primary: true,
+                          onTap: (_isSavingCopy || isExporting)
+                              ? null
+                              : () => _handleSaveStudioCopy(bakeStudio: true),
+                        ),
+                        _ActionButton(
+                          key: const Key('video-export-raw-mp4'),
+                          icon: Icons.library_add_outlined,
+                          label: 'Raw MP4',
+                          onTap: (_isSavingCopy || isExporting)
+                              ? null
+                              : () => _handleSaveStudioCopy(bakeStudio: false),
+                        ),
+                      ],
                       _ActionButton(
                         key: const ValueKey('video-copy-btn'),
                         icon: Icons.copy_rounded,
                         label: 'Copy MP4',
-                        onTap: widget.onCopyVideo,
+                        onTap: isExporting ? null : widget.onCopyVideo,
                       ),
                       _ActionButton(
                         key: const ValueKey('video-save-as-btn'),
                         icon: Icons.download_rounded,
                         label: 'Save MP4 As…',
-                        onTap: widget.onSaveVideoAs,
+                        onTap: isExporting ? null : widget.onSaveVideoAs,
                       ),
                       _ActionButton(
                         key: const ValueKey('video-reveal-btn'),
@@ -543,91 +887,194 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
               ),
             ),
 
-            // Video Frame Viewport
+            // Gene - Dec, 26, 2026: wrap video stage in VideoStudioViewport for framing, zoom, and keystroke HUD
+            // Expanded(
+            //   child: Center(
+            //     child: Padding(
+            //       padding: const EdgeInsets.all(24),
+            //       child: GestureDetector(
+            //         onTap: () {
+            //           _focusNode.requestFocus();
+            //           _togglePlay();
+            //         },
+            //         child: Container(
+            //           decoration: BoxDecoration(
+            //             color: t.surface,
+            //             borderRadius: BorderRadius.circular(t.radius),
+            //             border: Border.all(color: t.border, width: t.hairline),
+            //           ),
+            //           clipBehavior: Clip.antiAlias,
+            //           child: Stack(
+            //             alignment: Alignment.center,
+            //             children: [
+            //               if (_textureId != null)
+            //                 AspectRatio(
+            //                   aspectRatio: aspect,
+            //                   child: Texture(textureId: _textureId!),
+            //                 )
+            //               else if (hasPreview)
+            //                 Image.file(
+            //                   File(_previewFramePath!),
+            //                   fit: BoxFit.contain,
+            //                   gaplessPlayback: true,
+            //                 )
+            //               else
+            //                 SizedBox(
+            //                   width: 560,
+            //                   height: 340,
+            //                   child: Column(
+            //                     mainAxisAlignment: MainAxisAlignment.center,
+            //                     children: [
+            //                       Icon(
+            //                         Icons.movie_creation_outlined,
+            //                         size: 56,
+            //                         color: t.inkMuted,
+            //                       ),
+            //                       const SizedBox(height: 12),
+            //                       Text(
+            //                         widget.capture.title,
+            //                         style: TextStyle(
+            //                           fontSize: 15,
+            //                           fontWeight: FontWeight.w600,
+            //                           color: t.ink,
+            //                         ),
+            //                       ),
+            //                       const SizedBox(height: 4),
+            //                       Text(
+            //                         '$displayW×$displayH • ${_formatDuration(_totalDurationMs)}',
+            //                         style: TextStyle(
+            //                           fontSize: 12,
+            //                           color: t.inkMuted,
+            //                         ),
+            //                       ),
+            //                     ],
+            //                   ),
+            //                 ),
+            //               if (!_isPlaying)
+            //                 Container(
+            //                   width: 60,
+            //                   height: 60,
+            //                   decoration: BoxDecoration(
+            //                     color: t.activeFill,
+            //                     shape: BoxShape.circle,
+            //                     border: Border.all(
+            //                       color: t.onActive,
+            //                       width: t.activeBorderWidth,
+            //                     ),
+            //                   ),
+            //                   child: Icon(
+            //                     Icons.play_arrow_rounded,
+            //                     size: 34,
+            //                     color: t.onActive,
+            //                   ),
+            //                 ),
+            //             ],
+            //           ),
+            //         ),
+            //       ),
+            //     ),
+            //   ),
+            // ),
             Expanded(
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: GestureDetector(
-                    onTap: () {
-                      _focusNode.requestFocus();
-                      _togglePlay();
-                    },
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: t.surface,
-                        borderRadius: BorderRadius.circular(t.radius),
-                        border: Border.all(color: t.border, width: t.hairline),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          if (_textureId != null)
-                            AspectRatio(
-                              aspectRatio: aspect,
-                              child: Texture(textureId: _textureId!),
-                            )
-                          else if (hasPreview)
-                            Image.file(
-                              File(_previewFramePath!),
-                              fit: BoxFit.contain,
-                              gaplessPlayback: true,
-                            )
-                          else
-                            SizedBox(
-                              width: 560,
-                              height: 340,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.movie_creation_outlined,
-                                    size: 56,
-                                    color: t.inkMuted,
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    widget.capture.title,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                      color: t.ink,
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: canRefocus
+                            ? null
+                            : () {
+                                _focusNode.requestFocus();
+                                _togglePlay();
+                              },
+                        child: VideoStudioViewport(
+                          videoChild: _textureId != null
+                              ? Texture(textureId: _textureId!)
+                              : hasPreview
+                              ? Image.file(
+                                  File(_previewFramePath!),
+                                  fit: BoxFit.contain,
+                                  gaplessPlayback: true,
+                                )
+                              : ColoredBox(
+                                  color: t.surface,
+                                  child: Center(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(16),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.movie_creation_outlined,
+                                              size: 56,
+                                              color: t.inkMuted,
+                                            ),
+                                            const SizedBox(height: 12),
+                                            Text(
+                                              widget.capture.title,
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w600,
+                                                color: t.ink,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              '$displayW×$displayH • ${_formatDuration(_totalDurationMs)}',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: t.inkMuted,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '$displayW×$displayH • ${_formatDuration(_totalDurationMs)}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: t.inkMuted,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          if (!_isPlaying)
-                            Container(
-                              width: 60,
-                              height: 60,
-                              decoration: BoxDecoration(
-                                color: t.activeFill,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: t.onActive,
-                                  width: t.activeBorderWidth,
                                 ),
-                              ),
-                              child: Icon(
-                                Icons.play_arrow_rounded,
-                                size: 34,
-                                color: t.onActive,
-                              ),
-                            ),
-                        ],
+                          videoSize: Size(
+                            displayW > 0 ? displayW.toDouble() : 1280.0,
+                            displayH > 0 ? displayH.toDouble() : 720.0,
+                          ),
+                          framing: widget.framing,
+                          backdropImage: widget.backdropImage,
+                          autoEdgeColor: widget.autoEdgeColor,
+                          studioConfig: widget.studioConfig,
+                          positionMs: _currentMs,
+                          selectedZoomSegmentId: widget.selectedZoomSegmentId,
+                          onRefocusSelectedZoom:
+                              widget.onStudioConfigChanged != null
+                              ? _handleRefocusSelectedZoom
+                              : null,
+                        ),
                       ),
                     ),
-                  ),
+                    if (!_isPlaying && !canRefocus)
+                      IgnorePointer(
+                        child: Container(
+                          width: 60,
+                          height: 60,
+                          decoration: BoxDecoration(
+                            color: t.activeFill,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: t.onActive,
+                              width: t.activeBorderWidth,
+                            ),
+                          ),
+                          child: Icon(
+                            Icons.play_arrow_rounded,
+                            size: 34,
+                            color: t.onActive,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -665,8 +1112,56 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                         ),
                       ],
                     ),
-                    SizedBox(
-                      width: 320,
+                    // Gene - Dec, 26, 2026: constrain RangeSlider width for narrow viewports and disable export actions while exporting
+                    // SizedBox(
+                    //   width: 320,
+                    //   child: RangeSlider(
+                    //     values: RangeValues(
+                    //       _trimStartMs.clamp(0, _totalDurationMs.toDouble()),
+                    //       _trimEndMs.clamp(0, _totalDurationMs.toDouble()),
+                    //     ),
+                    //     min: 0,
+                    //     max: _totalDurationMs.toDouble(),
+                    //     activeColor: t.ink,
+                    //     inactiveColor: t.border,
+                    //     onChanged: (values) {
+                    //       if (values.end - values.start < 200) return;
+                    //       _stopPlayback();
+                    //       setState(() {
+                    //         _trimStartMs = values.start;
+                    //         _trimEndMs = values.end;
+                    //         _currentMs = _currentMs.clamp(
+                    //           _trimStartMs.round(),
+                    //           _trimEndMs.round(),
+                    //         );
+                    //       });
+                    //       unawaited(_requestPreviewFrame(_currentMs));
+                    //     },
+                    //   ),
+                    // ),
+                    // if (widget.onCutVideo != null)
+                    //   _ActionButton(
+                    //     key: const ValueKey('video-cut-selection-btn'),
+                    //     icon: Icons.auto_fix_off_rounded,
+                    //     label: _isCutting ? 'Cutting…' : 'Cut Selection',
+                    //     onTap: _isCutting ? null : _handleCutSelection,
+                    //   ),
+                    // _ActionButton(
+                    //   key: const ValueKey('video-apply-trim-btn'),
+                    //   icon: Icons.check_rounded,
+                    //   label: _isTrimming ? 'Trimming…' : 'Save Trimmed Clip',
+                    //   primary: true,
+                    //   onTap: _isTrimming ? null : _handleApplyTrim,
+                    // ),
+                    // if (widget.onSaveTrimmedCopy != null)
+                    //   _ActionButton(
+                    //     key: const ValueKey('video-save-copy-btn'),
+                    //     icon: Icons.library_add_outlined,
+                    //     label: _isSavingCopy ? 'Saving…' : 'Save Copy',
+                    //     onTap: _isSavingCopy ? null : _handleSaveTrimmedCopy,
+                    //   ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 320),
                       child: RangeSlider(
                         values: RangeValues(
                           _trimStartMs.clamp(0, _totalDurationMs.toDouble()),
@@ -687,6 +1182,7 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                               _trimEndMs.round(),
                             );
                           });
+                          _notifyPositionChanged(_currentMs, force: true);
                           unawaited(_requestPreviewFrame(_currentMs));
                         },
                       ),
@@ -696,28 +1192,308 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                         key: const ValueKey('video-cut-selection-btn'),
                         icon: Icons.auto_fix_off_rounded,
                         label: _isCutting ? 'Cutting…' : 'Cut Selection',
-                        onTap: _isCutting ? null : _handleCutSelection,
+                        onTap: (_isCutting || isExporting)
+                            ? null
+                            : _handleCutSelection,
                       ),
                     _ActionButton(
                       key: const ValueKey('video-apply-trim-btn'),
                       icon: Icons.check_rounded,
                       label: _isTrimming ? 'Trimming…' : 'Save Trimmed Clip',
                       primary: true,
-                      onTap: _isTrimming ? null : _handleApplyTrim,
+                      onTap: (_isTrimming || isExporting)
+                          ? null
+                          : _handleApplyTrim,
                     ),
-                    if (widget.onSaveTrimmedCopy != null)
+                    if (widget.onSaveStudioCopy != null && !hasStudio)
                       _ActionButton(
                         key: const ValueKey('video-save-copy-btn'),
                         icon: Icons.library_add_outlined,
                         label: _isSavingCopy ? 'Saving…' : 'Save Copy',
-                        onTap: _isSavingCopy ? null : _handleSaveTrimmedCopy,
+                        onTap: (_isSavingCopy || isExporting)
+                            ? null
+                            : () => _handleSaveStudioCopy(bakeStudio: false),
+                      )
+                    else if (widget.onSaveStudioCopy == null &&
+                        widget.onSaveTrimmedCopy != null)
+                      _ActionButton(
+                        key: const ValueKey('video-save-copy-btn'),
+                        icon: Icons.library_add_outlined,
+                        label: _isSavingCopy ? 'Saving…' : 'Save Copy',
+                        onTap: (_isSavingCopy || isExporting)
+                            ? null
+                            : _handleSaveTrimmedCopy,
                       ),
                   ],
                 ),
               ),
 
             // Optional Animated GIF Export Bar
-            if (_showGifControls && widget.onExportGif != null)
+            // Gene - Dec, 26, 2026: support Studio GIF export callback, export lock, inline progress strip, ZoomTrack, and responsive transport bar
+            // if (_showGifControls && widget.onExportGif != null)
+            //   Container(
+            //     padding: const EdgeInsets.symmetric(
+            //       horizontal: 20,
+            //       vertical: 10,
+            //     ),
+            //     decoration: BoxDecoration(
+            //       color: t.surfaceRaised,
+            //       border: Border(
+            //         top: BorderSide(color: t.border, width: t.hairline),
+            //       ),
+            //     ),
+            //     child: Wrap(
+            //       spacing: 10,
+            //       runSpacing: 8,
+            //       crossAxisAlignment: WrapCrossAlignment.center,
+            //       children: [
+            //         Row(
+            //           mainAxisSize: MainAxisSize.min,
+            //           children: [
+            //             Icon(Icons.gif_box_outlined, size: 16, color: t.ink),
+            //             const SizedBox(width: 6),
+            //             Text(
+            //               'Animated GIF:',
+            //               style: TextStyle(
+            //                 fontSize: 12,
+            //                 fontWeight: FontWeight.w600,
+            //                 color: t.ink,
+            //               ),
+            //             ),
+            //           ],
+            //         ),
+            //         for (final fpsOpt in const [10, 15, 20])
+            //           _SmallChoiceChip(
+            //             label: '$fpsOpt FPS',
+            //             selected: _gifFps == fpsOpt,
+            //             onTap: () => setState(() => _gifFps = fpsOpt),
+            //           ),
+            //         for (final resOpt in const [
+            //           (label: 'Original', width: 0),
+            //           (label: '720p', width: 720),
+            //           (label: '480p', width: 480),
+            //         ])
+            //           _SmallChoiceChip(
+            //             label: resOpt.label,
+            //             selected: _gifMaxWidth == resOpt.width,
+            //             onTap: () =>
+            //                 setState(() => _gifMaxWidth = resOpt.width),
+            //           ),
+            //         _SmallChoiceChip(
+            //           label: _gifSelectionOnly
+            //               ? 'Selected Range'
+            //               : 'Full Video',
+            //           selected: _gifSelectionOnly,
+            //           onTap: () => setState(
+            //             () => _gifSelectionOnly = !_gifSelectionOnly,
+            //           ),
+            //         ),
+            //         _ActionButton(
+            //           key: const ValueKey('video-export-gif-copy-btn'),
+            //           icon: Icons.copy_rounded,
+            //           label: _isExportingGif ? 'Exporting…' : 'Copy GIF',
+            //           onTap: _isExportingGif
+            //               ? null
+            //               : () => _handleExportGif(copyToClipboard: true),
+            //         ),
+            //         _ActionButton(
+            //           key: const ValueKey('video-export-gif-save-btn'),
+            //           icon: Icons.download_rounded,
+            //           label: _isExportingGif ? 'Exporting…' : 'Save GIF As…',
+            //           primary: true,
+            //           onTap: _isExportingGif
+            //               ? null
+            //               : () => _handleExportGif(copyToClipboard: false),
+            //         ),
+            //       ],
+            //     ),
+            //   ),
+            //
+            // // Bottom Transport & Scrubbing Controls
+            // Container(
+            //   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            //   decoration: BoxDecoration(
+            //     color: t.surface,
+            //     border: Border(
+            //       top: BorderSide(color: t.border, width: t.hairline),
+            //     ),
+            //   ),
+            //   child: Row(
+            //     children: [
+            //       IconButton(
+            //         key: const ValueKey('video-step-back-btn'),
+            //         onPressed: () {
+            //           _stopPlayback();
+            //           _seekTo(_currentMs - 33);
+            //         },
+            //         tooltip: 'Previous Frame (←)',
+            //         icon: Icon(
+            //           Icons.skip_previous_rounded,
+            //           size: 18,
+            //           color: t.ink,
+            //         ),
+            //       ),
+            //       IconButton(
+            //         key: const ValueKey('video-play-pause-btn'),
+            //         onPressed: _togglePlay,
+            //         tooltip: _isPlaying ? 'Pause (Space)' : 'Play (Space)',
+            //         icon: Icon(
+            //           _isPlaying
+            //               ? Icons.pause_rounded
+            //               : Icons.play_arrow_rounded,
+            //           color: t.ink,
+            //         ),
+            //       ),
+            //       IconButton(
+            //         key: const ValueKey('video-step-forward-btn'),
+            //         onPressed: () {
+            //           _stopPlayback();
+            //           _seekTo(_currentMs + 33);
+            //         },
+            //         tooltip: 'Next Frame (→)',
+            //         icon: Icon(Icons.skip_next_rounded, size: 18, color: t.ink),
+            //       ),
+            //       const SizedBox(width: 4),
+            //       Text(
+            //         _formatDuration(_currentMs),
+            //         style: TextStyle(
+            //           fontSize: 12,
+            //           fontFeatures: const [FontFeature.tabularFigures()],
+            //           fontWeight: FontWeight.w600,
+            //           color: t.ink,
+            //         ),
+            //       ),
+            //       const SizedBox(width: 8),
+            //       Expanded(
+            //         child: Slider(
+            //           key: const ValueKey('video-scrub-slider'),
+            //           value: _currentMs.toDouble().clamp(
+            //             0,
+            //             _totalDurationMs.toDouble(),
+            //           ),
+            //           min: 0,
+            //           max: _totalDurationMs.toDouble(),
+            //           activeColor: t.ink,
+            //           inactiveColor: t.border,
+            //           onChanged: (value) {
+            //             _stopPlayback();
+            //             _seekTo(value.round());
+            //           },
+            //         ),
+            //       ),
+            //       const SizedBox(width: 8),
+            //       Text(
+            //         _formatDuration(_totalDurationMs),
+            //         style: TextStyle(
+            //           fontSize: 12,
+            //           fontFeatures: const [FontFeature.tabularFigures()],
+            //           color: t.inkMuted,
+            //         ),
+            //       ),
+            //       if (_nativeHasAudio) ...[
+            //         const SizedBox(width: 10),
+            //         IconButton(
+            //           key: const ValueKey('video-mute-btn'),
+            //           onPressed: () {
+            //             setState(() => _isMuted = !_isMuted);
+            //             if (_textureId != null) {
+            //               unawaited(
+            //                 widget.captureService.setVideoMuted(
+            //                   _textureId!,
+            //                   _isMuted,
+            //                 ),
+            //               );
+            //             }
+            //           },
+            //           tooltip: _isMuted ? 'Unmute Audio' : 'Mute Audio',
+            //           icon: Icon(
+            //             _isMuted || _volume == 0
+            //                 ? Icons.volume_off_rounded
+            //                 : Icons.volume_up_rounded,
+            //             size: 18,
+            //             color: t.ink,
+            //           ),
+            //         ),
+            //         SizedBox(
+            //           width: 72,
+            //           child: Slider(
+            //             key: const ValueKey('video-volume-slider'),
+            //             value: _isMuted ? 0.0 : _volume,
+            //             min: 0.0,
+            //             max: 1.0,
+            //             activeColor: t.ink,
+            //             inactiveColor: t.border,
+            //             onChanged: (v) {
+            //               setState(() {
+            //                 _volume = v;
+            //                 _isMuted = v == 0;
+            //               });
+            //               if (_textureId != null) {
+            //                 unawaited(
+            //                   widget.captureService.setVideoMuted(
+            //                     _textureId!,
+            //                     _isMuted,
+            //                   ),
+            //                 );
+            //                 unawaited(
+            //                   widget.captureService.setVideoVolume(
+            //                     _textureId!,
+            //                     v,
+            //                   ),
+            //                 );
+            //               }
+            //             },
+            //           ),
+            //         ),
+            //       ],
+            //       const SizedBox(width: 10),
+            //       // Speed selector
+            //       for (final speed in const [0.5, 1.0, 1.5, 2.0]) ...[
+            //         Padding(
+            //           padding: const EdgeInsets.only(left: 4),
+            //           child: InkWell(
+            //             borderRadius: BorderRadius.circular(t.radius),
+            //             onTap: () {
+            //               setState(() => _playbackSpeed = speed);
+            //               if (_textureId != null) {
+            //                 unawaited(
+            //                   widget.captureService.setVideoSpeed(
+            //                     _textureId!,
+            //                     speed,
+            //                   ),
+            //                 );
+            //               }
+            //             },
+            //             child: Container(
+            //               padding: const EdgeInsets.symmetric(
+            //                 horizontal: 7,
+            //                 vertical: 4,
+            //               ),
+            //               decoration: t.controlDecoration(
+            //                 active: _playbackSpeed == speed,
+            //                 exclusive: true,
+            //               ),
+            //               child: Text(
+            //                 '${speed}x',
+            //                 style: TextStyle(
+            //                   fontSize: 11,
+            //                   fontWeight: FontWeight.w600,
+            //                   color: t.controlForeground(
+            //                     active: _playbackSpeed == speed,
+            //                     exclusive: true,
+            //                   ),
+            //                 ),
+            //               ),
+            //             ),
+            //           ),
+            //         ),
+            //       ],
+            //     ],
+            //   ),
+            // ),
+            if (_showGifControls &&
+                (widget.onExportGif != null ||
+                    widget.onExportStudioGif != null))
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
@@ -775,28 +1551,91 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                         () => _gifSelectionOnly = !_gifSelectionOnly,
                       ),
                     ),
-                    _ActionButton(
-                      key: const ValueKey('video-export-gif-copy-btn'),
-                      icon: Icons.copy_rounded,
-                      label: _isExportingGif ? 'Exporting…' : 'Copy GIF',
-                      onTap: _isExportingGif
-                          ? null
-                          : () => _handleExportGif(copyToClipboard: true),
-                    ),
+                    if (widget.onExportGif != null &&
+                        widget.onExportStudioGif == null)
+                      _ActionButton(
+                        key: const ValueKey('video-export-gif-copy-btn'),
+                        icon: Icons.copy_rounded,
+                        label: _isExportingGif ? 'Exporting…' : 'Copy GIF',
+                        onTap: (_isExportingGif || isExporting)
+                            ? null
+                            : () => _handleExportGif(
+                                copyToClipboard: true,
+                                hasStudio: hasStudio,
+                              ),
+                      ),
                     _ActionButton(
                       key: const ValueKey('video-export-gif-save-btn'),
                       icon: Icons.download_rounded,
                       label: _isExportingGif ? 'Exporting…' : 'Save GIF As…',
                       primary: true,
-                      onTap: _isExportingGif
+                      onTap: (_isExportingGif || isExporting)
                           ? null
-                          : () => _handleExportGif(copyToClipboard: false),
+                          : () => _handleExportGif(
+                              copyToClipboard: false,
+                              hasStudio: hasStudio,
+                            ),
                     ),
                   ],
                 ),
               ),
 
-            // Bottom Transport & Scrubbing Controls
+            if (widget.exportProgress != null)
+              Builder(
+                builder: (context) {
+                  final rawProgress = widget.exportProgress!;
+                  final progress = rawProgress.isFinite
+                      ? rawProgress.clamp(0.0, 1.0)
+                      : 0.0;
+                  return Container(
+                    key: const Key('video-studio-export-progress-bar'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: t.surfaceRaised,
+                      border: Border(
+                        top: BorderSide(color: t.border, width: t.hairline),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: progress,
+                              color: t.ink,
+                              backgroundColor: t.border,
+                              minHeight: 6,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Text(
+                          'Exporting ${(progress * 100).round()}%',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: t.ink,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        _ActionButton(
+                          key: const Key('video-studio-cancel-export'),
+                          icon: Icons.close_rounded,
+                          label: 'Cancel',
+                          onTap: widget.onCancelExport,
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               decoration: BoxDecoration(
@@ -805,9 +1644,10 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                   top: BorderSide(color: t.border, width: t.hairline),
                 ),
               ),
-              child: Row(
-                children: [
-                  IconButton(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final isNarrow = constraints.maxWidth < 680;
+                  final stepBackBtn = IconButton(
                     key: const ValueKey('video-step-back-btn'),
                     onPressed: () {
                       _stopPlayback();
@@ -819,8 +1659,8 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                       size: 18,
                       color: t.ink,
                     ),
-                  ),
-                  IconButton(
+                  );
+                  final playPauseBtn = IconButton(
                     key: const ValueKey('video-play-pause-btn'),
                     onPressed: _togglePlay,
                     tooltip: _isPlaying ? 'Pause (Space)' : 'Play (Space)',
@@ -830,8 +1670,8 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                           : Icons.play_arrow_rounded,
                       color: t.ink,
                     ),
-                  ),
-                  IconButton(
+                  );
+                  final stepForwardBtn = IconButton(
                     key: const ValueKey('video-step-forward-btn'),
                     onPressed: () {
                       _stopPlayback();
@@ -839,9 +1679,8 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                     },
                     tooltip: 'Next Frame (→)',
                     icon: Icon(Icons.skip_next_rounded, size: 18, color: t.ink),
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
+                  );
+                  final currentLabel = Text(
                     _formatDuration(_currentMs),
                     style: TextStyle(
                       fontSize: 12,
@@ -849,40 +1688,66 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                       fontWeight: FontWeight.w600,
                       color: t.ink,
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Slider(
-                      key: const ValueKey('video-scrub-slider'),
-                      value: _currentMs.toDouble().clamp(
-                        0,
-                        _totalDurationMs.toDouble(),
-                      ),
-                      min: 0,
-                      max: _totalDurationMs.toDouble(),
-                      activeColor: t.ink,
-                      inactiveColor: t.border,
-                      onChanged: (value) {
-                        _stopPlayback();
-                        _seekTo(value.round());
-                      },
+                  );
+                  final scrubSlider = Slider(
+                    key: const ValueKey('video-scrub-slider'),
+                    value: _currentMs.toDouble().clamp(
+                      0,
+                      _totalDurationMs.toDouble(),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
+                    min: 0,
+                    max: math.max(1.0, _totalDurationMs.toDouble()),
+                    activeColor: t.ink,
+                    inactiveColor: t.border,
+                    onChanged: (value) {
+                      _stopPlayback();
+                      _seekTo(value.round());
+                    },
+                  );
+                  final totalLabel = Text(
                     _formatDuration(_totalDurationMs),
                     style: TextStyle(
                       fontSize: 12,
                       fontFeatures: const [FontFeature.tabularFigures()],
                       color: t.inkMuted,
                     ),
-                  ),
-                  if (_nativeHasAudio) ...[
-                    const SizedBox(width: 10),
-                    IconButton(
-                      key: const ValueKey('video-mute-btn'),
-                      onPressed: () {
-                        setState(() => _isMuted = !_isMuted);
+                  );
+                  final muteBtn = IconButton(
+                    key: const ValueKey('video-mute-btn'),
+                    onPressed: () {
+                      setState(() => _isMuted = !_isMuted);
+                      if (_textureId != null) {
+                        unawaited(
+                          widget.captureService.setVideoMuted(
+                            _textureId!,
+                            _isMuted,
+                          ),
+                        );
+                      }
+                    },
+                    tooltip: _isMuted ? 'Unmute Audio' : 'Mute Audio',
+                    icon: Icon(
+                      _isMuted || _volume == 0
+                          ? Icons.volume_off_rounded
+                          : Icons.volume_up_rounded,
+                      size: 18,
+                      color: t.ink,
+                    ),
+                  );
+                  final volumeSlider = SizedBox(
+                    width: 72,
+                    child: Slider(
+                      key: const ValueKey('video-volume-slider'),
+                      value: _isMuted ? 0.0 : _volume,
+                      min: 0.0,
+                      max: 1.0,
+                      activeColor: t.ink,
+                      inactiveColor: t.border,
+                      onChanged: (v) {
+                        setState(() {
+                          _volume = v;
+                          _isMuted = v == 0;
+                        });
                         if (_textureId != null) {
                           unawaited(
                             widget.captureService.setVideoMuted(
@@ -890,92 +1755,142 @@ class _VideoCapturePlayerViewState extends State<VideoCapturePlayerView> {
                               _isMuted,
                             ),
                           );
+                          unawaited(
+                            widget.captureService.setVideoVolume(
+                              _textureId!,
+                              v,
+                            ),
+                          );
                         }
                       },
-                      tooltip: _isMuted ? 'Unmute Audio' : 'Mute Audio',
-                      icon: Icon(
-                        _isMuted || _volume == 0
-                            ? Icons.volume_off_rounded
-                            : Icons.volume_up_rounded,
-                        size: 18,
-                        color: t.ink,
-                      ),
                     ),
-                    SizedBox(
-                      width: 72,
-                      child: Slider(
-                        key: const ValueKey('video-volume-slider'),
-                        value: _isMuted ? 0.0 : _volume,
-                        min: 0.0,
-                        max: 1.0,
-                        activeColor: t.ink,
-                        inactiveColor: t.border,
-                        onChanged: (v) {
-                          setState(() {
-                            _volume = v;
-                            _isMuted = v == 0;
-                          });
-                          if (_textureId != null) {
-                            unawaited(
-                              widget.captureService.setVideoMuted(
-                                _textureId!,
-                                _isMuted,
-                              ),
-                            );
-                            unawaited(
-                              widget.captureService.setVideoVolume(
-                                _textureId!,
-                                v,
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                    ),
-                  ],
-                  const SizedBox(width: 10),
-                  // Speed selector
-                  for (final speed in const [0.5, 1.0, 1.5, 2.0]) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(left: 4),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(t.radius),
-                        onTap: () {
-                          setState(() => _playbackSpeed = speed);
-                          if (_textureId != null) {
-                            unawaited(
-                              widget.captureService.setVideoSpeed(
-                                _textureId!,
-                                speed,
-                              ),
-                            );
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 4,
-                          ),
-                          decoration: t.controlDecoration(
-                            active: _playbackSpeed == speed,
-                            exclusive: true,
-                          ),
-                          child: Text(
-                            '${speed}x',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: t.controlForeground(
-                                active: _playbackSpeed == speed,
-                                exclusive: true,
+                  );
+                  final speedChips = [
+                    for (final speed in const [0.5, 1.0, 1.5, 2.0])
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(t.radius),
+                          onTap: () {
+                            setState(() => _playbackSpeed = speed);
+                            if (_textureId != null) {
+                              unawaited(
+                                widget.captureService.setVideoSpeed(
+                                  _textureId!,
+                                  speed,
+                                ),
+                              );
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 4,
+                            ),
+                            decoration: t.controlDecoration(
+                              active: _playbackSpeed == speed,
+                              exclusive: true,
+                            ),
+                            child: Text(
+                              '${speed}x',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: t.controlForeground(
+                                  active: _playbackSpeed == speed,
+                                  exclusive: true,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                ],
+                  ];
+
+                  final zoomTrack = widget.onStudioConfigChanged != null
+                      ? VideoZoomTrack(
+                          durationMs: _totalDurationMs,
+                          positionMs: _currentMs,
+                          studioConfig: widget.studioConfig,
+                          selectedSegmentId: widget.selectedZoomSegmentId,
+                          onSelectSegment: widget.onSelectZoomSegment ?? (_) {},
+                          onConfigChanged: widget.onStudioConfigChanged!,
+                          onSeek: (targetMs) {
+                            _stopPlayback();
+                            _seekTo(targetMs);
+                          },
+                        )
+                      : null;
+
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!isNarrow)
+                        Row(
+                          children: [
+                            stepBackBtn,
+                            playPauseBtn,
+                            stepForwardBtn,
+                            const SizedBox(width: 4),
+                            currentLabel,
+                            const SizedBox(width: 8),
+                            Expanded(child: scrubSlider),
+                            const SizedBox(width: 8),
+                            totalLabel,
+                            if (_nativeHasAudio) ...[
+                              const SizedBox(width: 10),
+                              muteBtn,
+                              volumeSlider,
+                            ],
+                            const SizedBox(width: 10),
+                            ...speedChips,
+                          ],
+                        )
+                      else
+                        Row(
+                          children: [
+                            currentLabel,
+                            const SizedBox(width: 8),
+                            Expanded(child: scrubSlider),
+                            const SizedBox(width: 8),
+                            totalLabel,
+                          ],
+                        ),
+                      if (zoomTrack != null) ...[
+                        const SizedBox(height: 8),
+                        zoomTrack,
+                      ],
+                      if (isNarrow) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 4,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          alignment: WrapAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                stepBackBtn,
+                                playPauseBtn,
+                                stepForwardBtn,
+                              ],
+                            ),
+                            if (_nativeHasAudio)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [muteBtn, volumeSlider],
+                              ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: speedChips,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  );
+                },
               ),
             ),
           ],

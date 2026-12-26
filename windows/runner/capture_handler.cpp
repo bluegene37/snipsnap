@@ -92,6 +92,8 @@
 #include "resource.h"
 #include "scrolling_capture_engine.h"
 #include "snipsnap_core.h"
+// Gene - Dec, 26, 2026: include native Video Studio exporter
+#include "video_studio_exporter.h"
 
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
@@ -3336,6 +3338,107 @@ struct WasapiCaptureStream {
   }
 };
 
+// Gene - Dec, 26, 2026: check focused control for ES_PASSWORD and format shortcut/special keys
+bool IsPasswordFieldFocused() {
+  GUITHREADINFO gti = {};
+  gti.cbSize = sizeof(GUITHREADINFO);
+  if (!::GetGUIThreadInfo(0, &gti) || !gti.hwndFocus) {
+    return false;
+  }
+  LONG style = ::GetWindowLongW(gti.hwndFocus, GWL_STYLE);
+  return (style & ES_PASSWORD) != 0;
+}
+
+std::string FormatRecordedVirtualKey(UINT vk, bool has_primary_mod) {
+  switch (vk) {
+    case VK_RETURN:
+      return "Enter";
+    case VK_ESCAPE:
+      return "Esc";
+    case VK_TAB:
+      return "Tab";
+    case VK_BACK:
+      return "Backspace";
+    case VK_DELETE:
+      return "Delete";
+    case VK_SPACE:
+      return "Space";
+    case VK_LEFT:
+      return "Left";
+    case VK_RIGHT:
+      return "Right";
+    case VK_UP:
+      return "Up";
+    case VK_DOWN:
+      return "Down";
+    case VK_HOME:
+      return "Home";
+    case VK_END:
+      return "End";
+    case VK_PRIOR:
+      return "PgUp";
+    case VK_NEXT:
+      return "PgDn";
+    case VK_INSERT:
+      return "Insert";
+    default:
+      break;
+  }
+  if (vk >= static_cast<UINT>(VK_F1) && vk <= static_cast<UINT>(VK_F12)) {
+    return "F" + std::to_string(vk - static_cast<UINT>(VK_F1) + 1U);
+  }
+  // Never record plain typing keys without Ctrl/Alt/Win (even with Shift).
+  if (!has_primary_mod) {
+    return std::string();
+  }
+  if (vk >= static_cast<UINT>('A') && vk <= static_cast<UINT>('Z')) {
+    return std::string(1, static_cast<char>(vk));
+  }
+  if (vk >= static_cast<UINT>('0') && vk <= static_cast<UINT>('9')) {
+    return std::string(1, static_cast<char>(vk));
+  }
+  if (vk >= static_cast<UINT>(VK_NUMPAD0) &&
+      vk <= static_cast<UINT>(VK_NUMPAD9)) {
+    return std::string(
+        1, static_cast<char>('0' + (vk - static_cast<UINT>(VK_NUMPAD0))));
+  }
+  UINT mapped = ::MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0x7FFFU;
+  if (mapped >= 0x21U && mapped <= 0x7EU) {
+    char ch = static_cast<char>(mapped);
+    if (ch >= 'a' && ch <= 'z') {
+      ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    return std::string(1, ch);
+  }
+  return std::string();
+}
+
+bool ShouldSkipKeyPollVk(UINT vk) {
+  if (vk < 0x08 || vk > 0xFE) return true;
+  switch (vk) {
+    case VK_SHIFT:
+    case VK_CONTROL:
+    case VK_MENU:
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+    case VK_LMENU:
+    case VK_RMENU:
+    case VK_LWIN:
+    case VK_RWIN:
+    case VK_CAPITAL:
+    case VK_NUMLOCK:
+    case VK_SCROLL:
+    case VK_PAUSE:
+    case VK_APPS:
+    case VK_PACKET:
+      return true;
+    default:
+      return false;
+  }
+}
+
 struct WinScreenRecorder {
   std::atomic<bool> active{false};
   std::atomic<bool> stopping{false};
@@ -3377,6 +3480,11 @@ struct WinScreenRecorder {
   bool record_system_audio = true;
   bool record_cursor = true;
   bool highlight_clicks = true;
+  // Gene - Dec, 26, 2026: store opt-in keystroke toggle and captured studio input events
+  bool record_keystrokes = false;
+  std::mutex events_mutex;
+  std::vector<StudioClickEvent> recorded_clicks;
+  std::vector<StudioKeystrokeEvent> recorded_keystrokes;
 
   RECT pause_btn = {0, 0, 0, 0};
   RECT stop_btn = {0, 0, 0, 0};
@@ -3992,6 +4100,51 @@ void StopWinRecordingSession(bool cancel,
         return;
       }
 
+      // Gene - Dec, 26, 2026: attach recorded clickEvents and opt-in keystrokeEvents to onRecordingStopped
+      // EncodableMap map;
+      // map[EncodableValue("filePath")] =
+      //     EncodableValue(WideToUtf8(g_recorder.target_path));
+      // map[EncodableValue("thumbnailPath")] =
+      //     EncodableValue(WideToUtf8(g_recorder.thumbnail_path));
+      // map[EncodableValue("width")] = EncodableValue(g_recorder.rec_w);
+      // map[EncodableValue("height")] = EncodableValue(g_recorder.rec_h);
+      // map[EncodableValue("durationMs")] =
+      //     EncodableValue(static_cast<int64_t>(g_recorder.elapsed_ms.load()));
+      // map[EncodableValue("hasAudio")] =
+      //     EncodableValue(g_recorder.actual_has_audio.load());
+      std::vector<StudioClickEvent> clicks_snapshot;
+      std::vector<StudioKeystrokeEvent> keystrokes_snapshot;
+      {
+        std::lock_guard<std::mutex> ev_lock(g_recorder.events_mutex);
+        clicks_snapshot = g_recorder.recorded_clicks;
+        keystrokes_snapshot = g_recorder.recorded_keystrokes;
+      }
+
+      EncodableList click_list;
+      click_list.reserve(clicks_snapshot.size());
+      for (const auto& c : clicks_snapshot) {
+        EncodableMap cm;
+        cm[EncodableValue("timestampMs")] = EncodableValue(c.timestamp_ms);
+        cm[EncodableValue("x")] = EncodableValue(c.x);
+        cm[EncodableValue("y")] = EncodableValue(c.y);
+        cm[EncodableValue("button")] = EncodableValue(c.button);
+        click_list.push_back(EncodableValue(cm));
+      }
+
+      EncodableList keystroke_list;
+      keystroke_list.reserve(keystrokes_snapshot.size());
+      for (const auto& ks : keystrokes_snapshot) {
+        EncodableMap km;
+        km[EncodableValue("timestampMs")] = EncodableValue(ks.timestamp_ms);
+        EncodableList kl;
+        for (const auto& k : ks.keys) {
+          kl.push_back(EncodableValue(k));
+        }
+        km[EncodableValue("keys")] = EncodableValue(kl);
+        km[EncodableValue("displayLabel")] = EncodableValue(ks.display_label);
+        keystroke_list.push_back(EncodableValue(km));
+      }
+
       EncodableMap map;
       map[EncodableValue("filePath")] =
           EncodableValue(WideToUtf8(g_recorder.target_path));
@@ -4003,6 +4156,8 @@ void StopWinRecordingSession(bool cancel,
           EncodableValue(static_cast<int64_t>(g_recorder.elapsed_ms.load()));
       map[EncodableValue("hasAudio")] =
           EncodableValue(g_recorder.actual_has_audio.load());
+      map[EncodableValue("clickEvents")] = EncodableValue(click_list);
+      map[EncodableValue("keystrokeEvents")] = EncodableValue(keystroke_list);
       if (shared_result) {
         shared_result->Success(EncodableValue(map));
       } else {
@@ -4012,11 +4167,18 @@ void StopWinRecordingSession(bool cancel,
   }).detach();
 }
 
+// Gene - Dec, 26, 2026: add opt-in record_keystrokes parameter to StartWinRecordingSession
+// bool StartWinRecordingSession(
+//     const std::wstring& target_path, const std::wstring& thumbnail_path, int x,
+//     int y, int width, int height, int fps, bool record_audio,
+//     const std::string& mic_device_id, bool record_system_audio,
+//     bool record_cursor, bool highlight_clicks, int countdown_seconds) {
 bool StartWinRecordingSession(
     const std::wstring& target_path, const std::wstring& thumbnail_path, int x,
     int y, int width, int height, int fps, bool record_audio,
     const std::string& mic_device_id, bool record_system_audio,
-    bool record_cursor, bool highlight_clicks, int countdown_seconds) {
+    bool record_cursor, bool highlight_clicks, int countdown_seconds,
+    bool record_keystrokes = false) {
   if (g_recorder.active.load() || g_recorder.stopping.load()) return false;
 
   int even_w = (width % 2 == 0) ? width : (width - 1);
@@ -4043,6 +4205,12 @@ bool StartWinRecordingSession(
   g_recorder.record_system_audio = record_system_audio;
   g_recorder.record_cursor = record_cursor;
   g_recorder.highlight_clicks = highlight_clicks;
+  g_recorder.record_keystrokes = record_keystrokes;
+  {
+    std::lock_guard<std::mutex> ev_lock(g_recorder.events_mutex);
+    g_recorder.recorded_clicks.clear();
+    g_recorder.recorded_keystrokes.clear();
+  }
   g_recorder.paused.store(false);
   g_recorder.cancelled.store(false);
   g_recorder.wrote_valid_video.store(false);
@@ -4187,8 +4355,20 @@ bool StartWinRecordingSession(
     std::vector<uint8_t> frame_bgra;
     PersistentGdiRectGrabber rec_gdi;
     std::vector<ClickPulse> click_pulses;
-    bool prev_lbutton = false;
-    bool prev_rbutton = false;
+    // Gene - Dec, 26, 2026: seed mouse and key edge trackers for click and opt-in keystroke capture
+    // bool prev_lbutton = false;
+    // bool prev_rbutton = false;
+    constexpr size_t kMaxRecordedEvents = 5000;
+    bool prev_lbutton = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool prev_rbutton = (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    std::array<bool, 256> prev_vk_down{};
+    if (g_recorder.record_keystrokes) {
+      for (UINT vk = 0x08; vk <= 0xFE; ++vk) {
+        prev_vk_down[vk] = (::GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
+      }
+    }
+    std::string last_keystroke_label;
+    auto last_keystroke_time = std::chrono::steady_clock::time_point{};
     std::deque<float> sys_queue;
     std::deque<float> mic_queue;
 
@@ -4207,35 +4387,161 @@ bool StartWinRecordingSession(
       while (sys_queue.size() > 96000) sys_queue.pop_front();
       while (mic_queue.size() > 96000) mic_queue.pop_front();
 
-      if (!paused_now) {
+      if (paused_now) {
+        prev_lbutton = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        prev_rbutton = (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        if (g_recorder.record_keystrokes) {
+          for (UINT vk = 0x08; vk <= 0xFE; ++vk) {
+            prev_vk_down[vk] =
+                (::GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
+          }
+        }
+      } else {
         if (frames_written > 0 && delta_100ns > 0) {
           active_100ns += delta_100ns;
         }
-        if (g_recorder.highlight_clicks) {
+        // Gene - Dec, 26, 2026: always poll click rising edges for studio auto-zoom even if highlight_clicks is off
+        // Old implementation:
+        // if (g_recorder.highlight_clicks) {
+        //   bool ldown = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        //   bool rdown = (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        //   if ((ldown && !prev_lbutton) || (rdown && !prev_rbutton)) {
+        //     POINT cpt = {};
+        //     if (::GetCursorPos(&cpt)) {
+        //       ClickPulse pulse;
+        //       pulse.screen_x = cpt.x;
+        //       pulse.screen_y = cpt.y;
+        //       pulse.started_at = loop_start;
+        //       pulse.right_button = (rdown && !prev_rbutton);
+        //       click_pulses.push_back(pulse);
+        //     }
+        //   }
+        //   prev_lbutton = ldown;
+        //   prev_rbutton = rdown;
+        //   click_pulses.erase(...);
+        // }
+        {
           bool ldown = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
           bool rdown = (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-          if ((ldown && !prev_lbutton) || (rdown && !prev_rbutton)) {
-            POINT cpt = {};
-            if (::GetCursorPos(&cpt)) {
-              ClickPulse pulse;
-              pulse.screen_x = cpt.x;
-              pulse.screen_y = cpt.y;
-              pulse.started_at = loop_start;
-              pulse.right_button = (rdown && !prev_rbutton);
-              click_pulses.push_back(pulse);
-            }
-          }
+          bool lclick = ldown && !prev_lbutton;
+          bool rclick = rdown && !prev_rbutton;
           prev_lbutton = ldown;
           prev_rbutton = rdown;
-          click_pulses.erase(
-              std::remove_if(
-                  click_pulses.begin(), click_pulses.end(),
-                  [&](const ClickPulse& p) {
-                    return std::chrono::duration_cast<std::chrono::milliseconds>(
-                               loop_start - p.started_at)
-                               .count() > 360;
-                  }),
-              click_pulses.end());
+          if (lclick || rclick) {
+            POINT cpt = {};
+            if (::GetCursorPos(&cpt)) {
+              if (g_recorder.highlight_clicks) {
+                ClickPulse pulse;
+                pulse.screen_x = cpt.x;
+                pulse.screen_y = cpt.y;
+                pulse.started_at = loop_start;
+                pulse.right_button = rclick;
+                click_pulses.push_back(pulse);
+              }
+              HWND under_cursor = ::WindowFromPoint(cpt);
+              HWND root_under =
+                  under_cursor ? ::GetAncestor(under_cursor, GA_ROOT) : nullptr;
+              HWND hud_hwnd_local = nullptr;
+              {
+                std::lock_guard<std::mutex> hlock(g_recorder.hud_mutex);
+                hud_hwnd_local = g_recorder.hud_hwnd;
+              }
+              bool on_hud = (hud_hwnd_local != nullptr &&
+                             root_under == hud_hwnd_local);
+              if (!on_hud && cpt.x >= g_recorder.rec_x &&
+                  cpt.x < g_recorder.rec_x + w && cpt.y >= g_recorder.rec_y &&
+                  cpt.y < g_recorder.rec_y + h) {
+                StudioClickEvent click_ev;
+                click_ev.timestamp_ms = active_100ns / 10000LL;
+                click_ev.x = std::clamp(
+                    static_cast<double>(cpt.x - g_recorder.rec_x) /
+                        static_cast<double>(w),
+                    0.0, 1.0);
+                click_ev.y = std::clamp(
+                    static_cast<double>(cpt.y - g_recorder.rec_y) /
+                        static_cast<double>(h),
+                    0.0, 1.0);
+                click_ev.button = rclick ? "right" : "left";
+                std::lock_guard<std::mutex> ev_lock(g_recorder.events_mutex);
+                if (g_recorder.recorded_clicks.size() < kMaxRecordedEvents) {
+                  g_recorder.recorded_clicks.push_back(std::move(click_ev));
+                }
+              }
+            }
+          }
+          if (g_recorder.highlight_clicks) {
+            click_pulses.erase(
+                std::remove_if(
+                    click_pulses.begin(), click_pulses.end(),
+                    [&](const ClickPulse& p) {
+                      return std::chrono::duration_cast<
+                                 std::chrono::milliseconds>(loop_start -
+                                                            p.started_at)
+                                 .count() > 360;
+                    }),
+                click_pulses.end());
+          }
+        }
+
+        if (g_recorder.record_keystrokes) {
+          bool ctrl = (::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+          bool alt = (::GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+          bool shift = (::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+          bool win = ((::GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                     ((::GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+          bool has_primary_mod = ctrl || alt || win;
+          bool password_focused = IsPasswordFieldFocused();
+
+          for (UINT vk = 0x08; vk <= 0xFE; ++vk) {
+            bool is_down =
+                (::GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
+            bool rising = is_down && !prev_vk_down[vk];
+            prev_vk_down[vk] = is_down;
+            if (!rising || password_focused || ShouldSkipKeyPollVk(vk)) {
+              continue;
+            }
+            std::string key_label =
+                FormatRecordedVirtualKey(vk, has_primary_mod);
+            if (key_label.empty()) continue;
+
+            std::vector<std::string> keys;
+            if (ctrl) keys.push_back("Ctrl");
+            if (alt) keys.push_back("Alt");
+            if (shift) keys.push_back("Shift");
+            if (win) keys.push_back("Win");
+            keys.push_back(key_label);
+
+            std::string display_label;
+            for (size_t ki = 0; ki < keys.size(); ++ki) {
+              if (ki > 0) display_label.push_back('+');
+              display_label += keys[ki];
+            }
+
+            bool is_dup = false;
+            if (display_label == last_keystroke_label &&
+                last_keystroke_time != std::chrono::steady_clock::time_point{}) {
+              auto since_ms =
+                  std::chrono::duration_cast<std::chrono::milliseconds>(
+                      loop_start - last_keystroke_time)
+                      .count();
+              if (since_ms >= 0 && since_ms < 120) {
+                is_dup = true;
+              }
+            }
+            if (is_dup) continue;
+
+            last_keystroke_label = display_label;
+            last_keystroke_time = loop_start;
+
+            StudioKeystrokeEvent ks_ev;
+            ks_ev.timestamp_ms = active_100ns / 10000LL;
+            ks_ev.keys = std::move(keys);
+            ks_ev.display_label = std::move(display_label);
+            std::lock_guard<std::mutex> ev_lock(g_recorder.events_mutex);
+            if (g_recorder.recorded_keystrokes.size() < kMaxRecordedEvents) {
+              g_recorder.recorded_keystrokes.push_back(std::move(ks_ev));
+            }
+          }
         }
 
         if (CaptureScreenRectBgraWithCursor(g_recorder.rec_x, g_recorder.rec_y,
@@ -6016,6 +6322,333 @@ void DestroyAllVideoPlayers() {
   }
 }
 
+// Gene - Dec, 26, 2026: parse studio export recipe maps and manage VideoStudioExporter worker lifecycle
+std::mutex g_studio_export_mutex;
+std::shared_ptr<VideoStudioExporter> g_active_studio_exporter;
+std::thread g_studio_export_thread;
+
+std::string MapGetStr(const EncodableMap* m, const char* k1, const char* k2) {
+  if (!m) return "";
+  auto find_key = [&](const char* k) -> std::string {
+    if (!k) return "";
+    auto it = m->find(EncodableValue(k));
+    if (it == m->end()) return "";
+    if (const auto* s = std::get_if<std::string>(&it->second)) return *s;
+    return "";
+  };
+  std::string val = find_key(k1);
+  return !val.empty() ? val : find_key(k2);
+}
+
+int64_t MapGetInt64(const EncodableMap* m, const char* k1, const char* k2,
+                    int64_t fallback = 0) {
+  if (!m) return fallback;
+  auto lookup = [&](const char* k, int64_t* out) -> bool {
+    if (!k) return false;
+    auto it = m->find(EncodableValue(k));
+    if (it == m->end()) return false;
+    if (const auto* i64 = std::get_if<int64_t>(&it->second)) {
+      *out = *i64;
+      return true;
+    }
+    if (const auto* i32 = std::get_if<int32_t>(&it->second)) {
+      *out = static_cast<int64_t>(*i32);
+      return true;
+    }
+    if (const auto* d = std::get_if<double>(&it->second)) {
+      if (std::isfinite(*d)) {
+        *out = static_cast<int64_t>(std::llround(*d));
+        return true;
+      }
+    }
+    return false;
+  };
+  int64_t out = fallback;
+  if (lookup(k1, &out)) return out;
+  if (lookup(k2, &out)) return out;
+  return fallback;
+}
+
+double MapGetDouble(const EncodableMap* m, const char* k1, const char* k2,
+                    double fallback = 0.0) {
+  if (!m) return fallback;
+  auto lookup = [&](const char* k, double* out) -> bool {
+    if (!k) return false;
+    auto it = m->find(EncodableValue(k));
+    if (it == m->end()) return false;
+    if (const auto* d = std::get_if<double>(&it->second)) {
+      if (std::isfinite(*d)) {
+        *out = *d;
+        return true;
+      }
+    }
+    if (const auto* i32 = std::get_if<int32_t>(&it->second)) {
+      *out = static_cast<double>(*i32);
+      return true;
+    }
+    if (const auto* i64 = std::get_if<int64_t>(&it->second)) {
+      *out = static_cast<double>(*i64);
+      return true;
+    }
+    return false;
+  };
+  double out = fallback;
+  if (lookup(k1, &out)) return out;
+  if (lookup(k2, &out)) return out;
+  return fallback;
+}
+
+bool MapGetBool(const EncodableMap* m, const char* k1, const char* k2,
+                bool fallback = false) {
+  if (!m) return fallback;
+  auto lookup = [&](const char* k, bool* out) -> bool {
+    if (!k) return false;
+    auto it = m->find(EncodableValue(k));
+    if (it == m->end()) return false;
+    if (const auto* b = std::get_if<bool>(&it->second)) {
+      *out = *b;
+      return true;
+    }
+    return false;
+  };
+  bool out = fallback;
+  if (lookup(k1, &out)) return out;
+  if (lookup(k2, &out)) return out;
+  return fallback;
+}
+
+const EncodableValue* MapFindEither(const EncodableMap* m, const char* k1,
+                                    const char* k2) {
+  if (!m) return nullptr;
+  if (k1) {
+    auto it = m->find(EncodableValue(k1));
+    if (it != m->end()) return &it->second;
+  }
+  if (k2) {
+    auto it = m->find(EncodableValue(k2));
+    if (it != m->end()) return &it->second;
+  }
+  return nullptr;
+}
+
+bool ParseStudioExportRecipe(const EncodableMap* args,
+                             StudioExportRecipe* out_recipe) {
+  if (!args || !out_recipe) return false;
+  std::string video_utf8 = MapGetStr(args, "videoPath", "video_path");
+  std::string target_utf8 = MapGetStr(args, "targetPath", "target_path");
+  if (video_utf8.empty() || target_utf8.empty()) return false;
+
+  int out_w = static_cast<int>(
+      MapGetInt64(args, "outputWidth", "output_width", 0));
+  int out_h = static_cast<int>(
+      MapGetInt64(args, "outputHeight", "output_height", 0));
+  if (out_w < 16 || out_h < 16) return false;
+
+  StudioExportRecipe recipe;
+  recipe.video_path = Utf8ToWide(video_utf8);
+  recipe.target_path = Utf8ToWide(target_utf8);
+  recipe.start_ms =
+      std::max<int64_t>(0, MapGetInt64(args, "startMs", "start_ms", 0));
+  recipe.end_ms =
+      std::max<int64_t>(0, MapGetInt64(args, "endMs", "end_ms", 0));
+  recipe.output_width = out_w;
+  recipe.output_height = out_h;
+  recipe.video_rect = StudioVideoRect{0.0, 0.0, static_cast<double>(out_w),
+                                      static_cast<double>(out_h), 0.0};
+
+  if (const auto* vr_val = MapFindEither(args, "videoRect", "video_rect")) {
+    if (const auto* vr = std::get_if<EncodableMap>(vr_val)) {
+      double rx = MapGetDouble(vr, "x", "x", 0.0);
+      double ry = MapGetDouble(vr, "y", "y", 0.0);
+      double rw =
+          MapGetDouble(vr, "width", "width", static_cast<double>(out_w));
+      double rh =
+          MapGetDouble(vr, "height", "height", static_cast<double>(out_h));
+      double cr =
+          std::max(0.0, MapGetDouble(vr, "cornerRadius", "corner_radius", 0.0));
+      if (rw > 0.0 && rh > 0.0) {
+        recipe.video_rect = StudioVideoRect{rx, ry, rw, rh, cr};
+      } else {
+        recipe.video_rect.corner_radius = cr;
+      }
+    }
+  }
+
+  if (const auto* bg_val =
+          MapFindEither(args, "backdropPngBytes", "backdrop_png_bytes")) {
+    if (const auto* bytes = std::get_if<std::vector<uint8_t>>(bg_val)) {
+      recipe.backdrop_png_bytes = *bytes;
+    }
+  }
+
+  recipe.zoom_enabled = MapGetBool(args, "zoomEnabled", "zoom_enabled", false);
+  if (const auto* zs_val =
+          MapFindEither(args, "zoomSegments", "zoom_segments")) {
+    if (const auto* zs_list = std::get_if<EncodableList>(zs_val)) {
+      for (const auto& item : *zs_list) {
+        const auto* sm = std::get_if<EncodableMap>(&item);
+        if (!sm) continue;
+        int64_t s_ms =
+            std::max<int64_t>(0, MapGetInt64(sm, "startMs", "start_ms", -1));
+        int64_t e_ms = MapGetInt64(sm, "endMs", "end_ms", -1);
+        if (e_ms <= s_ms) continue;
+        StudioZoomSegment seg;
+        seg.id = MapGetStr(sm, "id", "id");
+        seg.start_ms = s_ms;
+        seg.end_ms = e_ms;
+        seg.focus_x =
+            std::clamp(MapGetDouble(sm, "focusX", "focus_x", 0.5), 0.0, 1.0);
+        seg.focus_y =
+            std::clamp(MapGetDouble(sm, "focusY", "focus_y", 0.5), 0.0, 1.0);
+        seg.zoom_scale = std::clamp(
+            MapGetDouble(sm, "zoomScale", "zoom_scale", 1.75), 1.2, 2.5);
+        seg.is_auto_generated =
+            MapGetBool(sm, "isAutoGenerated", "is_auto_generated", false);
+        recipe.zoom_segments.push_back(std::move(seg));
+      }
+    }
+  }
+  std::sort(recipe.zoom_segments.begin(), recipe.zoom_segments.end(),
+            [](const StudioZoomSegment& a, const StudioZoomSegment& b) {
+              return a.start_ms < b.start_ms;
+            });
+
+  if (const auto* ce_val =
+          MapFindEither(args, "clickEvents", "click_events")) {
+    if (const auto* ce_list = std::get_if<EncodableList>(ce_val)) {
+      for (const auto& item : *ce_list) {
+        const auto* cm = std::get_if<EncodableMap>(&item);
+        if (!cm) continue;
+        int64_t ts = MapGetInt64(cm, "timestampMs", "timestamp_ms", -1);
+        if (ts < 0) continue;
+        StudioClickEvent ev;
+        ev.timestamp_ms = ts;
+        ev.x = std::clamp(MapGetDouble(cm, "x", "x", 0.5), 0.0, 1.0);
+        ev.y = std::clamp(MapGetDouble(cm, "y", "y", 0.5), 0.0, 1.0);
+        std::string btn = MapGetStr(cm, "button", "button");
+        ev.button = (btn == "right") ? "right" : "left";
+        recipe.click_events.push_back(std::move(ev));
+      }
+    }
+  }
+  std::sort(recipe.click_events.begin(), recipe.click_events.end(),
+            [](const StudioClickEvent& a, const StudioClickEvent& b) {
+              return a.timestamp_ms < b.timestamp_ms;
+            });
+
+  recipe.keystrokes_enabled =
+      MapGetBool(args, "keystrokesEnabled", "keystrokes_enabled", false);
+  recipe.keystroke_position =
+      MapGetStr(args, "keystrokePosition", "keystroke_position");
+  if (recipe.keystroke_position.empty()) {
+    recipe.keystroke_position = "bottomCenter";
+  }
+
+  if (const auto* ke_val =
+          MapFindEither(args, "keystrokeEvents", "keystroke_events")) {
+    if (const auto* ke_list = std::get_if<EncodableList>(ke_val)) {
+      for (const auto& item : *ke_list) {
+        const auto* km = std::get_if<EncodableMap>(&item);
+        if (!km) continue;
+        int64_t ts = MapGetInt64(km, "timestampMs", "timestamp_ms", -1);
+        if (ts < 0) continue;
+        StudioKeystrokeEvent ev;
+        ev.timestamp_ms = ts;
+        ev.display_label = MapGetStr(km, "displayLabel", "display_label");
+        if (const auto* keys_val = MapFindEither(km, "keys", "keys")) {
+          if (const auto* keys_list = std::get_if<EncodableList>(keys_val)) {
+            for (const auto& k_item : *keys_list) {
+              if (const auto* ks = std::get_if<std::string>(&k_item)) {
+                if (!ks->empty()) ev.keys.push_back(*ks);
+              }
+            }
+          }
+        }
+        if (ev.keys.empty() && !ev.display_label.empty()) {
+          ev.keys.push_back(ev.display_label);
+        }
+        if (ev.keys.empty()) continue;
+        recipe.keystroke_events.push_back(std::move(ev));
+      }
+    }
+  }
+  std::sort(recipe.keystroke_events.begin(), recipe.keystroke_events.end(),
+            [](const StudioKeystrokeEvent& a, const StudioKeystrokeEvent& b) {
+              return a.timestamp_ms < b.timestamp_ms;
+            });
+
+  recipe.is_dark = MapGetBool(args, "isDark", "is_dark", false);
+  int fps_val = static_cast<int>(MapGetInt64(args, "fps", "gif_fps", 15));
+  if (fps_val == 15) {
+    fps_val = static_cast<int>(MapGetInt64(args, "gifFps", "gif_fps", 15));
+  }
+  recipe.gif_fps = std::clamp(fps_val, 1, 30);
+
+  int max_w = static_cast<int>(
+      MapGetInt64(args, "maxWidth", "gif_max_width", 0));
+  if (max_w == 0) {
+    max_w = static_cast<int>(
+        MapGetInt64(args, "gifMaxWidth", "gif_max_width", 0));
+  }
+  recipe.gif_max_width = std::max(0, max_w);
+
+  *out_recipe = std::move(recipe);
+  return true;
+}
+
+void CancelActiveStudioExport() {
+  std::shared_ptr<VideoStudioExporter> active;
+  {
+    std::lock_guard<std::mutex> lock(g_studio_export_mutex);
+    active = g_active_studio_exporter;
+  }
+  if (active) {
+    active->Cancel();
+  }
+}
+
+void StartStudioExportSession(const StudioExportRecipe& recipe, bool as_gif,
+                              std::unique_ptr<CaptureMethodResult> result) {
+  CancelActiveStudioExport();
+  if (g_studio_export_thread.joinable()) {
+    g_studio_export_thread.join();
+  }
+
+  auto exporter = std::make_shared<VideoStudioExporter>();
+  {
+    std::lock_guard<std::mutex> lock(g_studio_export_mutex);
+    g_active_studio_exporter = exporter;
+  }
+
+  PlatformSafeResult shared_res(std::move(result));
+  std::string target_utf8 = WideToUtf8(recipe.target_path);
+
+  g_studio_export_thread = std::thread(
+      [exporter, recipe, as_gif, target_utf8, shared_res]() {
+        auto on_progress = [](double progress) {
+          EncodableMap prog;
+          prog[EncodableValue("progress")] = EncodableValue(progress);
+          InvokeDartMethod("onStudioExportProgress", EncodableValue(prog));
+        };
+        bool ok = as_gif ? exporter->ExportGif(recipe, on_progress)
+                         : exporter->ExportMp4(recipe, on_progress);
+        {
+          std::lock_guard<std::mutex> lock(g_studio_export_mutex);
+          if (g_active_studio_exporter == exporter) {
+            g_active_studio_exporter.reset();
+          }
+        }
+        PostToPlatformThread([shared_res, ok, target_utf8]() {
+          if (!shared_res) return;
+          if (ok) {
+            shared_res->Success(EncodableValue(target_utf8));
+          } else {
+            shared_res->Success(EncodableValue());
+          }
+        });
+      });
+}
+
 }  // namespace
 
 // Gene - Dec, 2, 2026: dispatch platform tasks via HWND_MESSAGE instead of Flutter 3.47.1's broken PostPlatformThreadTask
@@ -6393,7 +7026,7 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
         //   }
         //   return;
         // }
-        // Gene - Dec, 26, 2026: return empty cleanly when captureRect is completely outside the virtual desktop
+        // Gene - Dec, 26, 2026: return empty when captureRect is outside the virtual desktop
         // if (method == "captureRect") {
         //   int rx = static_cast<int>(std::round(get_double("x")));
         //   int ry = static_cast<int>(std::round(get_double("y")));
@@ -6950,11 +7583,17 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           bool highlight_clicks = get_bool("highlightClicks", true);
           int countdown_seconds =
               static_cast<int>(get_double("countdownSeconds", 0.0));
+          // Gene - Dec, 26, 2026: parse opt-in recordKeystrokes flag (default false)
+          bool record_keystrokes = get_bool("recordKeystrokes", false);
 
+          // bool ok = StartWinRecordingSession(
+          //     Utf8ToWide(target), Utf8ToWide(thumb), rx, ry, rw, rh, fps,
+          //     record_audio, mic_id, record_sys_audio, record_cursor,
+          //     highlight_clicks, countdown_seconds);
           bool ok = StartWinRecordingSession(
               Utf8ToWide(target), Utf8ToWide(thumb), rx, ry, rw, rh, fps,
               record_audio, mic_id, record_sys_audio, record_cursor,
-              highlight_clicks, countdown_seconds);
+              highlight_clicks, countdown_seconds, record_keystrokes);
           result->Success(EncodableValue(ok));
           return;
         }
@@ -7177,6 +7816,24 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
               }
             });
           }).detach();
+          return;
+        }
+
+        // Gene - Dec, 26, 2026: wire Phase 3A Studio MP4/GIF export and cancellation handlers
+        if (method == "exportStudioVideo" || method == "exportStudioGif") {
+          StudioExportRecipe recipe;
+          if (!ParseStudioExportRecipe(args, &recipe)) {
+            result->Success(EncodableValue());
+            return;
+          }
+          StartStudioExportSession(recipe, method == "exportStudioGif",
+                                   std::move(result));
+          return;
+        }
+
+        if (method == "cancelStudioExport") {
+          CancelActiveStudioExport();
+          result->Success(EncodableValue());
           return;
         }
 
@@ -7573,6 +8230,11 @@ void ShutdownCaptureHandler() {
   if (g_scrolling_engine) {
     g_scrolling_engine->Cancel();
     g_scrolling_engine.reset();
+  }
+  // Gene - Dec, 26, 2026: cancel and join any running VideoStudioExporter before tearing down platform queue
+  CancelActiveStudioExport();
+  if (g_studio_export_thread.joinable()) {
+    g_studio_export_thread.join();
   }
   if (g_recorder.active.load() || g_recorder.stopping.load()) {
     g_recorder.cancelled.store(true);

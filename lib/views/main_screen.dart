@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show AppExitResponse;
+// Gene - Dec, 26, 2026: alias dart:ui so ui.Image can be passed to video studio framing
+// import 'dart:ui' show AppExitResponse;
+import 'dart:ui' as ui show AppExitResponse, Image;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 // Gene - Dec, 20, 2026: switch from deprecated flutter/material.dart to material_ui for Flutter 3.50
@@ -80,6 +82,12 @@ import 'dialogs/tag_editor_dialog.dart';
 import 'dialogs/user_manual_dialog.dart';
 import 'editor_canvas.dart';
 import 'gallery_sidebar.dart';
+// Gene - Dec, 26, 2026: import Video Studio models, services, and panel
+import '../models/video_studio_config.dart';
+import '../services/video_studio_export_service.dart';
+import '../services/video_studio_storage.dart';
+import '../services/video_zoom_engine.dart';
+import 'components/video_studio_panel.dart';
 import 'video_capture_player_view.dart';
 
 /// Builds the root [ColorScheme] entirely from [t]'s tokens, filling every
@@ -767,6 +775,20 @@ class _MainScreenState extends State<MainScreen> {
   // Gene - Nov, 13, 2026: Per-video edit undo history for non-destructive Snagit Cut/Trim with 1-click Undo / Restore Original.
   final Map<String, List<({String filePath, int durationMs})>>
   _videoEditUndoStacks = {};
+  // Gene - Dec, 26, 2026: Video Studio sidecar state, export progress, and backdrop image lifecycle
+  late final VideoStudioExportService _videoStudioExportService =
+      VideoStudioExportService(captureService: _captureService);
+  VideoStudioConfig _activeVideoStudioConfig = VideoStudioConfig.empty;
+  String? _selectedZoomSegmentId;
+  int _activeVideoPositionMs = 0;
+  double? _videoExportProgress;
+  bool _isVideoStudioPanelOpen = true;
+  Timer? _videoStudioSaveDebounce;
+  int _videoExportGeneration = 0;
+  bool _videoExportCancelled = false;
+  ui.Image? _videoBackdropImage;
+  String? _videoBackdropImagePath;
+  int _videoBackdropLoadToken = 0;
   // Gene - Nov, 20, 2026: Paginated gallery DB tracking state for two-phase startup and lazy scroll loading.
   // Gene - Nov, 25, 2026: Added 7-day history cutoff and older captures count for date-grouped tray and archive browsing.
   static const int _historyPageSize = 30;
@@ -820,6 +842,8 @@ class _MainScreenState extends State<MainScreen> {
       },
     );
     unawaited(_recordingController.refreshAudioDevices());
+    // Gene - Dec, 26, 2026: load saved opt-in keystroke recording setting
+    unawaited(_recordingController.loadPreferences());
     // Gene - Dec, 26, 2026: wire native callbacks for last capture region and quick-access overlay actions
     _captureService.setLastCaptureRegionCallback(
       _handleLastCaptureRegionRecorded,
@@ -834,7 +858,9 @@ class _MainScreenState extends State<MainScreen> {
         onExitRequested: () async {
           await _flushPersist();
           await ShortcutService.unregisterGlobalHotKeys();
-          return AppExitResponse.exit;
+          // Gene - Dec, 26, 2026: use aliased ui.AppExitResponse
+          // return AppExitResponse.exit;
+          return ui.AppExitResponse.exit;
         },
       );
     });
@@ -1059,6 +1085,29 @@ class _MainScreenState extends State<MainScreen> {
     // Flush any annotation edit still waiting on the debounce timer.
     _persistDebounce?.cancel();
     _busyTimer?.cancel();
+    // Gene - Dec, 26, 2026: flush pending video studio save, cancel active export, and release decoded backdrop
+    if (_videoStudioSaveDebounce?.isActive ?? false) {
+      _videoStudioSaveDebounce!.cancel();
+      final pendingStudioCapture = _activeCapture;
+      if (pendingStudioCapture != null && pendingStudioCapture.isVideo) {
+        unawaited(
+          VideoStudioStorage.save(
+            pendingStudioCapture.filePath,
+            _activeVideoStudioConfig,
+          ),
+        );
+      }
+    } else {
+      _videoStudioSaveDebounce?.cancel();
+    }
+    if (_videoExportProgress != null) {
+      _videoExportCancelled = true;
+      _videoExportGeneration++;
+      unawaited(_videoStudioExportService.cancelExport());
+    }
+    _videoBackdropLoadToken++;
+    _videoBackdropImage?.dispose();
+    _videoBackdropImage = null;
     final pending = _activeCapture;
     // Same reasoning as the guard in _syncCurrentCaptureAnnotations: a
     // capture still waiting on legacy-coordinate conversion must not be
@@ -1240,9 +1289,11 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  // Gene - Dec, 26, 2026: allow framing updates on video captures as well and sync decoded video backdrop
   void _updateActiveFraming(CanvasFraming next, {bool debounce = true}) {
     final capture = _activeCapture;
-    if (capture == null || capture.isVideo) return;
+    // if (capture == null || capture.isVideo) return;
+    if (capture == null) return;
 
     final updated = capture.copyWith(framing: next);
     final resetMissing =
@@ -1259,6 +1310,10 @@ class _MainScreenState extends State<MainScreen> {
         _backdropImageMissing = false;
       }
     });
+
+    if (updated.isVideo) {
+      unawaited(_syncVideoBackdropImage(updated));
+    }
 
     _persistDebounce?.cancel();
     if (!updated.annotationsNeedConversion) {
@@ -1352,6 +1407,8 @@ class _MainScreenState extends State<MainScreen> {
       _persistDebounce!.cancel();
       _persistActiveCaptureNow();
     }
+    // Gene - Dec, 26, 2026: flush pending video studio save before exit or delete
+    await _flushPendingVideoStudioSave();
     await _lastPersist;
   }
 
@@ -1516,6 +1573,12 @@ class _MainScreenState extends State<MainScreen> {
         });
       }
 
+      // Gene - Dec, 26, 2026: load Video Studio sidecar and backdrop when initial capture is a video
+      if (_activeCapture != null && _activeCapture!.isVideo) {
+        unawaited(_loadVideoStudioForCapture(_activeCapture!));
+        unawaited(_syncVideoBackdropImage(_activeCapture));
+      }
+
       if (shouldAdoptInBackground) {
         unawaited(_adoptOrphanedFilesInBackground());
       }
@@ -1653,6 +1716,11 @@ class _MainScreenState extends State<MainScreen> {
         }
       }
     });
+    // Gene - Dec, 26, 2026: load Video Studio sidecar if adopted first capture is a video
+    if (_activeCapture != null && _activeCapture!.isVideo) {
+      unawaited(_loadVideoStudioForCapture(_activeCapture!));
+      unawaited(_syncVideoBackdropImage(_activeCapture));
+    }
   }
 
   /// One-time migration of a pre-v4 capture's annotations into image pixels.
@@ -3850,7 +3918,49 @@ class _MainScreenState extends State<MainScreen> {
   //   unawaited(_captureService.setMainWindowVisible(true));
   //   if (!mounted) return;
   //   _syncCurrentCaptureAnnotations();
-  void _handleRecordingCompleted(ScreenRecordingResult result) {
+  // Gene - Nov, 13, 2026: Verify recorded MP4 exists and is non-empty before inserting into library history.
+  // Gene - Dec, 26, 2026: generate auto-zoom segments and save Video Studio sidecar before selecting recorded video
+  // Old implementation:
+  // void _handleRecordingCompleted(ScreenRecordingResult result) {
+  //   unawaited(_captureService.setMainWindowVisible(true));
+  //   if (!mounted) return;
+  //   final videoFile = File(result.filePath);
+  //   if (!videoFile.existsSync() || videoFile.lengthSync() == 0) {
+  //     _showToast('Could not save screen recording');
+  //     return;
+  //   }
+  //   _syncCurrentCaptureAnnotations();
+  //   final now = DateTime.now();
+  //   final newItem = result.toCaptureItem(
+  //     customTitle:
+  //         'Rec ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}',
+  //   );
+  //   setState(() {
+  //     _resetOcr();
+  //     _captures.insert(0, newItem);
+  //     // Gene - Nov, 20, 2026: Advance pagination DB offset when inserting a new recording at the top.
+  //     _historyDbOffset++;
+  //     _activeCapture = newItem;
+  //     _annotations = [];
+  //     _undoStack.clear();
+  //     _redoStack.clear();
+  //     _stepCounter = 1;
+  //     // Gene - Nov, 20, 2026: Reset zoom bounds when switching to a newly added capture.
+  //     _zoomScale = 1.0;
+  //     _maxZoomScale = 4.0;
+  //   });
+  //   // Gene - Nov, 13, 2026: Persist only the newly recorded capture item instead of rewriting the entire _captures library (which caused O(N) SQLite churn and concurrent iteration races).
+  //   // unawaited(StorageService.saveHistory(_captures));
+  //   _lastPersist = StorageService.saveCaptureItem(newItem);
+  //   unawaited(_lastPersist);
+  //   unawaited(DatabaseService.setSetting('active_capture_id', newItem.id));
+  //   final secs = (result.durationMs / 1000).toStringAsFixed(1);
+  //   _showToast('Saved screen recording (${secs}s)');
+  //   if (_autoCopyAfterCapture) {
+  //     unawaited(ClipboardService.copyFileToClipboard(newItem.filePath));
+  //   }
+  // }
+  Future<void> _handleRecordingCompleted(ScreenRecordingResult result) async {
     unawaited(_captureService.setMainWindowVisible(true));
     if (!mounted) return;
     final videoFile = File(result.filePath);
@@ -3859,6 +3969,28 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
     _syncCurrentCaptureAnnotations();
+    _flushPendingFramingBeforeSwitch();
+    await _flushPendingVideoStudioSave();
+    if (!mounted) return;
+
+    var initialConfig = VideoStudioConfig.empty;
+    if (result.clickEvents.isNotEmpty || result.keystrokeEvents.isNotEmpty) {
+      final segments = VideoZoomEngine.generateAutoZoomSegments(
+        result.clickEvents,
+        durationMs: result.durationMs,
+      );
+      initialConfig = VideoStudioConfig(
+        autoZoomEnabled: segments.isNotEmpty,
+        keystrokeHudEnabled: result.keystrokeEvents.isNotEmpty,
+        clickEvents: result.clickEvents,
+        keystrokeEvents: result.keystrokeEvents,
+        zoomSegments: segments,
+      );
+      await VideoStudioStorage.save(result.filePath, initialConfig);
+      if (!mounted) return;
+    }
+
+    _cancelActiveVideoExportOnSwitch();
     final now = DateTime.now();
     final newItem = result.toCaptureItem(
       customTitle:
@@ -3866,6 +3998,13 @@ class _MainScreenState extends State<MainScreen> {
     );
     setState(() {
       _resetOcr();
+      _activeSampledEdgeColor = null;
+      _backdropImageMissing = false;
+      _selectedAnnotationId = null;
+      _selectedAnnotationIds = <String>{};
+      _activeVideoStudioConfig = initialConfig;
+      _selectedZoomSegmentId = null;
+      _activeVideoPositionMs = 0;
       _captures.insert(0, newItem);
       // Gene - Nov, 20, 2026: Advance pagination DB offset when inserting a new recording at the top.
       _historyDbOffset++;
@@ -3878,6 +4017,7 @@ class _MainScreenState extends State<MainScreen> {
       _zoomScale = 1.0;
       _maxZoomScale = 4.0;
     });
+    unawaited(_syncVideoBackdropImage(newItem));
     // Gene - Nov, 13, 2026: Persist only the newly recorded capture item instead of rewriting the entire _captures library (which caused O(N) SQLite churn and concurrent iteration races).
     // unawaited(StorageService.saveHistory(_captures));
     _lastPersist = StorageService.saveCaptureItem(newItem);
@@ -4419,6 +4559,408 @@ class _MainScreenState extends State<MainScreen> {
     unawaited(StorageService.saveCaptureItem(updated));
   }
 
+  // Gene - Dec, 26, 2026: sync sidecar timestamps on trim/cut/undo and wire Video Studio exports
+  Future<void> _loadVideoStudioForCapture(CaptureItem capture) async {
+    final loaded = await VideoStudioStorage.load(capture.filePath);
+    if (!mounted || _activeCapture?.id != capture.id) return;
+    setState(() {
+      _activeVideoStudioConfig = loaded;
+      _selectedZoomSegmentId = null;
+    });
+  }
+
+  Future<void> _flushPendingVideoStudioSave() async {
+    if (_videoStudioSaveDebounce?.isActive ?? false) {
+      _videoStudioSaveDebounce!.cancel();
+      final capture = _activeCapture;
+      if (capture != null && capture.isVideo) {
+        await VideoStudioStorage.save(
+          capture.filePath,
+          _activeVideoStudioConfig,
+        );
+      }
+    }
+  }
+
+  void _cancelActiveVideoExportOnSwitch() {
+    if (_videoExportProgress != null) {
+      _videoExportCancelled = true;
+      _videoExportGeneration++;
+      _videoExportProgress = null;
+      unawaited(_videoStudioExportService.cancelExport());
+    }
+  }
+
+  Future<void> _syncVideoBackdropImage(CaptureItem? capture) async {
+    final framing = capture?.framing;
+    final path = framing?.backgroundImagePath;
+    if (capture == null ||
+        !capture.isVideo ||
+        framing == null ||
+        framing.backdropKind != FramingBackdropKind.image ||
+        path == null ||
+        path.isEmpty) {
+      _videoBackdropLoadToken++;
+      _videoBackdropImage?.dispose();
+      _videoBackdropImage = null;
+      _videoBackdropImagePath = null;
+      if (mounted && _backdropImageMissing) {
+        setState(() => _backdropImageMissing = false);
+      }
+      return;
+    }
+
+    if (_videoBackdropImagePath == path && _videoBackdropImage != null) {
+      if (mounted && _backdropImageMissing) {
+        setState(() => _backdropImageMissing = false);
+      }
+      return;
+    }
+
+    final token = ++_videoBackdropLoadToken;
+    _videoBackdropImagePath = path;
+    final decoded = await RenderService.decodeImageFile(path);
+    if (!mounted ||
+        token != _videoBackdropLoadToken ||
+        _activeCapture?.id != capture.id) {
+      decoded?.dispose();
+      return;
+    }
+    if (decoded == null) {
+      _videoBackdropImage?.dispose();
+      _videoBackdropImage = null;
+      setState(() => _backdropImageMissing = true);
+      return;
+    }
+    setState(() {
+      _videoBackdropImage?.dispose();
+      _videoBackdropImage = decoded;
+      _backdropImageMissing = false;
+    });
+  }
+
+  void _handleVideoStudioConfigChanged(VideoStudioConfig next) {
+    final capture = _activeCapture;
+    if (capture == null || !capture.isVideo) return;
+    setState(() {
+      _activeVideoStudioConfig = next;
+      if (_selectedZoomSegmentId != null &&
+          !next.zoomSegments.any((s) => s.id == _selectedZoomSegmentId)) {
+        _selectedZoomSegmentId = null;
+      }
+    });
+    _videoStudioSaveDebounce?.cancel();
+    final targetPath = capture.filePath;
+    _videoStudioSaveDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      unawaited(VideoStudioStorage.save(targetPath, next));
+    });
+  }
+
+  void _handleCancelVideoExport() {
+    if (_videoExportProgress == null) return;
+    _videoExportCancelled = true;
+    unawaited(_videoStudioExportService.cancelExport());
+  }
+
+  // Gene - Dec, 26, 2026: route studio video/GIF save dialog through StorageService.saveFileBytes
+  // Future<String?> _saveVideoExportWithPicker({
+  //   required String tempPath,
+  //   required String dialogTitle,
+  //   required String fileName,
+  // }) async {
+  //   final bytes = await File(tempPath).readAsBytes();
+  //   Uri? savedUri;
+  //   if (StorageService.debugSaveFileOverride != null) {
+  //     savedUri = await StorageService.debugSaveFileOverride!(
+  //       dialogTitle: dialogTitle,
+  //       fileName: fileName,
+  //       bytes: bytes,
+  //     );
+  //     if (savedUri != null) {
+  //       final destPath = savedUri.toFilePath();
+  //       if (destPath != tempPath) {
+  //         await File(destPath).writeAsBytes(bytes, flush: true);
+  //       }
+  //     }
+  //   } else {
+  //     await StorageService.ensureFilePickerReady();
+  //     savedUri = await FilePicker.saveFile(
+  //       dialogTitle: dialogTitle,
+  //       fileName: fileName,
+  //       bytes: bytes,
+  //     );
+  //   }
+  //   return savedUri?.toFilePath();
+  // }
+  Future<String?> _saveVideoExportWithPicker({
+    required String tempPath,
+    required String dialogTitle,
+    required String fileName,
+  }) async {
+    final bytes = await File(tempPath).readAsBytes();
+    return StorageService.saveFileBytes(
+      dialogTitle: dialogTitle,
+      fileName: fileName,
+      bytes: bytes,
+    );
+  }
+
+  Future<void> _handleSaveVideoStudioCopy(
+    int startMs,
+    int endMs, {
+    required bool bakeStudio,
+  }) async {
+    final capture = _activeCapture;
+    if (capture == null || !capture.isVideo) return;
+    if (endMs <= startMs + 200) {
+      _showToast('Selected range must be at least 0.2 seconds');
+      return;
+    }
+    if (_videoExportProgress != null) return;
+
+    final exportGen = ++_videoExportGeneration;
+    _videoExportCancelled = false;
+    setState(() => _videoExportProgress = 0.0);
+
+    final tempPath = p.join(
+      Directory.systemTemp.path,
+      'snipsnap_studio_${DateTime.now().millisecondsSinceEpoch}.mp4',
+    );
+    try {
+      final sourceSize = Size(
+        capture.width > 0 ? capture.width.toDouble() : 1280.0,
+        capture.height > 0 ? capture.height.toDouble() : 720.0,
+      );
+      final exportedPath = await _videoStudioExportService.exportMp4(
+        videoPath: capture.filePath,
+        targetPath: tempPath,
+        startMs: startMs,
+        endMs: endMs,
+        sourceVideoSize: sourceSize,
+        framing: _activeFraming,
+        studioConfig: _activeVideoStudioConfig,
+        bakeStudio: bakeStudio,
+        isDark: _theme.isDark,
+        autoEdgeColor: _activeSampledEdgeColor,
+        onProgress: (progress) {
+          if (!mounted || exportGen != _videoExportGeneration) return;
+          setState(() => _videoExportProgress = progress.clamp(0.0, 1.0));
+        },
+      );
+      if (!mounted || exportGen != _videoExportGeneration) return;
+      if (_videoExportCancelled) {
+        _showToast('Video export cancelled');
+        return;
+      }
+      if (exportedPath == null || !File(exportedPath).existsSync()) {
+        _showToast('Failed to export video');
+        return;
+      }
+      setState(() => _videoExportProgress = null);
+
+      final sanitized = capture.title
+          .replaceAll(RegExp(r'[^\w\s\-]'), '_')
+          .trim();
+      final baseName = sanitized.isEmpty ? 'recording' : sanitized;
+      final suffix = bakeStudio ? '_studio' : '_raw';
+      final savedPath = await _saveVideoExportWithPicker(
+        tempPath: exportedPath,
+        dialogTitle: bakeStudio ? 'Export Studio MP4' : 'Export Raw MP4',
+        fileName: '$baseName$suffix.mp4',
+      );
+      if (!mounted) return;
+      if (savedPath != null) {
+        _showToast('Exported MP4: ${p.basename(savedPath)}');
+      }
+    } catch (e) {
+      debugPrint('SnipSnap studio MP4 export error: $e');
+      if (mounted && exportGen == _videoExportGeneration) {
+        _showToast(
+          _videoExportCancelled
+              ? 'Video export cancelled'
+              : 'Failed to export video',
+        );
+      }
+    } finally {
+      if (mounted &&
+          exportGen == _videoExportGeneration &&
+          _videoExportProgress != null) {
+        setState(() => _videoExportProgress = null);
+      }
+      try {
+        final f = File(tempPath);
+        if (await f.exists()) {
+          await f.delete();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _handleExportVideoStudioGif(
+    int startMs,
+    int endMs,
+    int fps,
+    int maxWidth, {
+    required bool bakeStudio,
+  }) async {
+    final capture = _activeCapture;
+    if (capture == null || !capture.isVideo) return;
+    if (endMs <= startMs + 200) {
+      _showToast('Selected range must be at least 0.2 seconds');
+      return;
+    }
+    if (_videoExportProgress != null) return;
+
+    final exportGen = ++_videoExportGeneration;
+    _videoExportCancelled = false;
+    setState(() => _videoExportProgress = 0.0);
+
+    final tempPath = p.join(
+      Directory.systemTemp.path,
+      'snipsnap_studio_${DateTime.now().millisecondsSinceEpoch}.gif',
+    );
+    try {
+      final sourceSize = Size(
+        capture.width > 0 ? capture.width.toDouble() : 1280.0,
+        capture.height > 0 ? capture.height.toDouble() : 720.0,
+      );
+      final exportedPath = await _videoStudioExportService.exportGif(
+        videoPath: capture.filePath,
+        targetPath: tempPath,
+        startMs: startMs,
+        endMs: endMs,
+        sourceVideoSize: sourceSize,
+        framing: _activeFraming,
+        studioConfig: _activeVideoStudioConfig,
+        fps: fps,
+        maxWidth: maxWidth,
+        bakeStudio: bakeStudio,
+        isDark: _theme.isDark,
+        autoEdgeColor: _activeSampledEdgeColor,
+        onProgress: (progress) {
+          if (!mounted || exportGen != _videoExportGeneration) return;
+          setState(() => _videoExportProgress = progress.clamp(0.0, 1.0));
+        },
+      );
+      if (!mounted || exportGen != _videoExportGeneration) return;
+      if (_videoExportCancelled) {
+        _showToast('GIF export cancelled');
+        return;
+      }
+      if (exportedPath == null || !File(exportedPath).existsSync()) {
+        _showToast('Failed to export animated GIF');
+        return;
+      }
+      setState(() => _videoExportProgress = null);
+
+      final sanitized = capture.title
+          .replaceAll(RegExp(r'[^\w\s\-]'), '_')
+          .trim();
+      final savedPath = await _saveVideoExportWithPicker(
+        tempPath: exportedPath,
+        dialogTitle: 'Export Animated GIF',
+        fileName: '${sanitized.isEmpty ? 'recording' : sanitized}.gif',
+      );
+      if (!mounted) return;
+      if (savedPath != null) {
+        _showToast('Exported GIF: ${p.basename(savedPath)}');
+      }
+    } catch (e) {
+      debugPrint('SnipSnap studio GIF export error: $e');
+      if (mounted && exportGen == _videoExportGeneration) {
+        _showToast(
+          _videoExportCancelled
+              ? 'GIF export cancelled'
+              : 'Failed to export animated GIF',
+        );
+      }
+    } finally {
+      if (mounted &&
+          exportGen == _videoExportGeneration &&
+          _videoExportProgress != null) {
+        setState(() => _videoExportProgress = null);
+      }
+      try {
+        final f = File(tempPath);
+        if (await f.exists()) {
+          await f.delete();
+        }
+      } catch (_) {}
+    }
+  }
+
+  // Future<void> _handleTrimVideo(int startMs, int endMs) async {
+  //   final capture = _activeCapture;
+  //   if (capture == null || !capture.isVideo) return;
+  //   if (endMs <= startMs + 200) {
+  //     _showToast('Trimmed range must be at least 0.2 seconds');
+  //     return;
+  //   }
+  //   await _runBusy('Trimming video\u2026', () async {
+  //     final targetPath = await _captureService.generateNewMediaPath(
+  //       prefix: 'rec_trim',
+  //       extension: 'mp4',
+  //     );
+  //     final savedPath = await _captureService.trimVideo(
+  //       videoPath: capture.filePath,
+  //       targetPath: targetPath,
+  //       startMs: startMs,
+  //       endMs: endMs,
+  //     );
+  //     if (savedPath != null && File(savedPath).existsSync()) {
+  //       await _applyInPlaceVideoEdit(
+  //         capture: capture,
+  //         newFilePath: savedPath,
+  //         newDurationMs: endMs - startMs,
+  //       );
+  //       _showToast('Trimmed clip in-place (Undo available)');
+  //     } else {
+  //       _showToast('Failed to trim video clip');
+  //     }
+  //   });
+  // }
+  //
+  // Future<void> _handleCutVideo(int cutStartMs, int cutEndMs) async {
+  //   final capture = _activeCapture;
+  //   if (capture == null || !capture.isVideo) return;
+  //   if (cutEndMs <= cutStartMs + 200) {
+  //     _showToast('Cut selection must be at least 0.2 seconds');
+  //     return;
+  //   }
+  //   if (capture.durationMs - (cutEndMs - cutStartMs) < 200) {
+  //     _showToast('Remaining video must be at least 0.2 seconds');
+  //     return;
+  //   }
+  //   await _runBusy('Cutting selection\u2026', () async {
+  //     final targetPath = await _captureService.generateNewMediaPath(
+  //       prefix: 'rec_cut',
+  //       extension: 'mp4',
+  //     );
+  //     final res = await _captureService.cutVideo(
+  //       videoPath: capture.filePath,
+  //       cutStartMs: cutStartMs,
+  //       cutEndMs: cutEndMs,
+  //       targetPath: targetPath,
+  //     );
+  //     if (res != null && File(res.filePath).existsSync()) {
+  //       final nextDur = res.durationMs > 0
+  //           ? res.durationMs
+  //           : (capture.durationMs - (cutEndMs - cutStartMs)).clamp(
+  //               200,
+  //               36000000,
+  //             );
+  //       await _applyInPlaceVideoEdit(
+  //         capture: capture,
+  //         newFilePath: res.filePath,
+  //         newDurationMs: nextDur,
+  //       );
+  //       _showToast('Removed selected segment (Undo available)');
+  //     } else {
+  //       _showToast('Could not cut selected segment');
+  //     }
+  //   });
+  // }
   Future<void> _handleTrimVideo(int startMs, int endMs) async {
     final capture = _activeCapture;
     if (capture == null || !capture.isVideo) return;
@@ -4427,6 +4969,8 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
     await _runBusy('Trimming video\u2026', () async {
+      await _flushPendingVideoStudioSave();
+      await VideoStudioStorage.backupForUndo(capture.filePath);
       final targetPath = await _captureService.generateNewMediaPath(
         prefix: 'rec_trim',
         extension: 'mp4',
@@ -4438,11 +4982,25 @@ class _MainScreenState extends State<MainScreen> {
         endMs: endMs,
       );
       if (savedPath != null && File(savedPath).existsSync()) {
+        final remapped = VideoStudioStorage.remapAfterTrim(
+          _activeVideoStudioConfig,
+          startMs: startMs,
+          endMs: endMs,
+        );
+        await VideoStudioStorage.save(savedPath, remapped);
         await _applyInPlaceVideoEdit(
           capture: capture,
           newFilePath: savedPath,
           newDurationMs: endMs - startMs,
         );
+        if (!mounted) return;
+        if (_activeCapture?.id == capture.id) {
+          setState(() {
+            _activeVideoStudioConfig = remapped;
+            _selectedZoomSegmentId = null;
+            _activeVideoPositionMs = 0;
+          });
+        }
         _showToast('Trimmed clip in-place (Undo available)');
       } else {
         _showToast('Failed to trim video clip');
@@ -4462,6 +5020,8 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
     await _runBusy('Cutting selection\u2026', () async {
+      await _flushPendingVideoStudioSave();
+      await VideoStudioStorage.backupForUndo(capture.filePath);
       final targetPath = await _captureService.generateNewMediaPath(
         prefix: 'rec_cut',
         extension: 'mp4',
@@ -4479,11 +5039,25 @@ class _MainScreenState extends State<MainScreen> {
                 200,
                 36000000,
               );
+        final remapped = VideoStudioStorage.remapAfterCut(
+          _activeVideoStudioConfig,
+          cutStartMs: cutStartMs,
+          cutEndMs: cutEndMs,
+        );
+        await VideoStudioStorage.save(res.filePath, remapped);
         await _applyInPlaceVideoEdit(
           capture: capture,
           newFilePath: res.filePath,
           newDurationMs: nextDur,
         );
+        if (!mounted) return;
+        if (_activeCapture?.id == capture.id) {
+          setState(() {
+            _activeVideoStudioConfig = remapped;
+            _selectedZoomSegmentId = null;
+            _activeVideoPositionMs = 0;
+          });
+        }
         _showToast('Removed selected segment (Undo available)');
       } else {
         _showToast('Could not cut selected segment');
@@ -4528,16 +5102,71 @@ class _MainScreenState extends State<MainScreen> {
           height: capture.height,
           hasAudio: capture.hasAudio,
         );
-        _handleRecordingCompleted(result);
+        await _handleRecordingCompleted(result);
       } else {
         _showToast('Failed to save clip copy');
       }
     });
   }
 
+  // Gene - Dec, 26, 2026: restore sidecar config from undo backup alongside video file
+  // Old implementation:
+  // Future<void> _handleUndoOrRestoreVideo() async {
+  //   final capture = _activeCapture;
+  //   if (capture == null || !capture.isVideo) return;
+  //   final stack = _videoEditUndoStacks[capture.id];
+  //   String? restorePath;
+  //   int restoreDuration = capture.durationMs;
+  //   if (stack != null && stack.isNotEmpty) {
+  //     final prev = stack.removeLast();
+  //     if (File(prev.filePath).existsSync()) {
+  //       restorePath = prev.filePath;
+  //       restoreDuration = prev.durationMs;
+  //     }
+  //   }
+  //   if (restorePath == null) {
+  //     final backup = await _captureService.getOriginalBackupPath(capture.id);
+  //     if (File(backup).existsSync()) {
+  //       final target = await _captureService.generateNewMediaPath(
+  //         prefix: 'rec_restored',
+  //         extension: 'mp4',
+  //       );
+  //       await File(backup).copy(target);
+  //       restorePath = target;
+  //     }
+  //   }
+  //   if (restorePath == null) {
+  //     _showToast('No previous version available to restore');
+  //     return;
+  //   }
+  //   final thumbPath = await _captureService.generateNewThumbnailPath(
+  //     prefix: 'rec_thumb',
+  //   );
+  //   await _captureService.extractVideoFrame(
+  //     videoPath: restorePath,
+  //     targetPath: thumbPath,
+  //     timestampMs: 0,
+  //   );
+  //   final updated = capture.copyWith(
+  //     filePath: restorePath,
+  //     durationMs: restoreDuration,
+  //     thumbnailPath: File(thumbPath).existsSync()
+  //         ? thumbPath
+  //         : capture.thumbnailPath,
+  //   );
+  //   if (!mounted) return;
+  //   setState(() {
+  //     final idx = _captures.indexWhere((c) => c.id == capture.id);
+  //     if (idx != -1) _captures[idx] = updated;
+  //     if (_activeCapture?.id == capture.id) _activeCapture = updated;
+  //   });
+  //   unawaited(StorageService.saveCaptureItem(updated));
+  //   _showToast('Restored previous video version');
+  // }
   Future<void> _handleUndoOrRestoreVideo() async {
     final capture = _activeCapture;
     if (capture == null || !capture.isVideo) return;
+    _videoStudioSaveDebounce?.cancel();
     final stack = _videoEditUndoStacks[capture.id];
     String? restorePath;
     int restoreDuration = capture.durationMs;
@@ -4563,6 +5192,10 @@ class _MainScreenState extends State<MainScreen> {
       _showToast('No previous version available to restore');
       return;
     }
+    final restoredStudio = await VideoStudioStorage.restoreFromUndo(
+      restorePath,
+    );
+    if (!mounted) return;
     final thumbPath = await _captureService.generateNewThumbnailPath(
       prefix: 'rec_thumb',
     );
@@ -4582,7 +5215,12 @@ class _MainScreenState extends State<MainScreen> {
     setState(() {
       final idx = _captures.indexWhere((c) => c.id == capture.id);
       if (idx != -1) _captures[idx] = updated;
-      if (_activeCapture?.id == capture.id) _activeCapture = updated;
+      if (_activeCapture?.id == capture.id) {
+        _activeCapture = updated;
+        _activeVideoStudioConfig = restoredStudio;
+        _selectedZoomSegmentId = null;
+        _activeVideoPositionMs = 0;
+      }
     });
     unawaited(StorageService.saveCaptureItem(updated));
     _showToast('Restored previous video version');
@@ -5345,6 +5983,11 @@ class _MainScreenState extends State<MainScreen> {
     );
 
     CrashLogService.recordBreadcrumb('addCapture:setState');
+    // Gene - Dec, 26, 2026: clear video studio state when switching editor to a newly captured image
+    if (selectInEditor) {
+      unawaited(_flushPendingVideoStudioSave());
+      _cancelActiveVideoExportOnSwitch();
+    }
     setState(() {
       _captures.insert(0, newItem);
       // Gene - Nov, 20, 2026: Advance pagination DB offset when inserting a new capture at the top.
@@ -5355,6 +5998,9 @@ class _MainScreenState extends State<MainScreen> {
         _backdropImageMissing = false;
         _selectedAnnotationId = null;
         _selectedAnnotationIds = <String>{};
+        _activeVideoStudioConfig = VideoStudioConfig.empty;
+        _selectedZoomSegmentId = null;
+        _activeVideoPositionMs = 0;
         _activeCapture = newItem;
         _annotations = [];
         _undoStack.clear();
@@ -5365,6 +6011,9 @@ class _MainScreenState extends State<MainScreen> {
         _maxZoomScale = 4.0;
       }
     });
+    if (selectInEditor) {
+      unawaited(_syncVideoBackdropImage(null));
+    }
     // Persisted in the background: the capture is already on screen and usable,
     // and blocking on SQLite here would stall the frame that shows it.
     CrashLogService.recordBreadcrumb('addCapture:saveDb');
@@ -6568,14 +7217,19 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   // Gene - Nov, 25, 2026: Extracted capture selection, deletion, folder open/reveal, and date-grouped archive dialog helpers for both GallerySidebar and CaptureHistoryDialog.
+  // Gene - Dec, 26, 2026: sync Video Studio sidecar, cancel in-flight studio export, and manage video backdrop image on capture switch and deletion
   void _selectCaptureItem(CaptureItem item) {
     // Gene - Dec, 26, 2026: flush pending framing/annotation writes and reset transient backdrop state on capture switch
     _syncCurrentCaptureAnnotations();
     _flushPendingFramingBeforeSwitch();
+    final switched = _activeCapture?.id != item.id;
+    if (switched) {
+      unawaited(_flushPendingVideoStudioSave());
+      _cancelActiveVideoExportOnSwitch();
+    }
     setState(() {
       // A different bitmap: nothing cached for the old one can
       // describe it, and the open panel is about the old one.
-      final switched = _activeCapture?.id != item.id;
       _resetOcr();
       if (switched) {
         _activeSampledEdgeColor = null;
@@ -6583,6 +7237,9 @@ class _MainScreenState extends State<MainScreen> {
         // Gene - Dec, 26, 2026: clear selection IDs when switching captures
         _selectedAnnotationId = null;
         _selectedAnnotationIds = <String>{};
+        _activeVideoStudioConfig = VideoStudioConfig.empty;
+        _selectedZoomSegmentId = null;
+        _activeVideoPositionMs = 0;
       }
       _activeCapture = item;
       _annotations = List.from(item.annotations);
@@ -6595,6 +7252,14 @@ class _MainScreenState extends State<MainScreen> {
         _maxZoomScale = 4.0;
       }
     });
+    if (switched) {
+      if (item.isVideo) {
+        unawaited(_loadVideoStudioForCapture(item));
+        unawaited(_syncVideoBackdropImage(item));
+      } else {
+        unawaited(_syncVideoBackdropImage(null));
+      }
+    }
     DatabaseService.setSetting('active_capture_id', item.id);
     if (item.annotationsNeedConversion) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -6611,6 +7276,8 @@ class _MainScreenState extends State<MainScreen> {
     final wasActive = _activeCapture?.id == item.id;
     if (wasActive) {
       _syncCurrentCaptureAnnotations();
+      _videoStudioSaveDebounce?.cancel();
+      _cancelActiveVideoExportOnSwitch();
     }
     final wasInRecent = _captures.any((c) => c.id == item.id);
     setState(() {
@@ -6629,6 +7296,9 @@ class _MainScreenState extends State<MainScreen> {
         _backdropImageMissing = false;
         _selectedAnnotationId = null;
         _selectedAnnotationIds = <String>{};
+        _activeVideoStudioConfig = VideoStudioConfig.empty;
+        _selectedZoomSegmentId = null;
+        _activeVideoPositionMs = 0;
         _activeCapture = _captures.isNotEmpty ? _captures.first : null;
         _annotations = _activeCapture != null
             ? List.from(_activeCapture!.annotations)
@@ -6643,6 +7313,14 @@ class _MainScreenState extends State<MainScreen> {
         _maxZoomScale = 4.0;
       }
     });
+    if (wasActive) {
+      if (_activeCapture != null && _activeCapture!.isVideo) {
+        unawaited(_loadVideoStudioForCapture(_activeCapture!));
+        unawaited(_syncVideoBackdropImage(_activeCapture));
+      } else {
+        unawaited(_syncVideoBackdropImage(null));
+      }
+    }
     if (_activeCapture != null) {
       unawaited(
         DatabaseService.setSetting('active_capture_id', _activeCapture!.id),
@@ -6670,6 +7348,8 @@ class _MainScreenState extends State<MainScreen> {
         }
       }
       if (item.isVideo) {
+        // Gene - Dec, 26, 2026: delete studio sidecar files alongside deleted video capture
+        await VideoStudioStorage.delete(item.filePath);
         final backupPath = await _captureService.getOriginalBackupPath(item.id);
         final backupFile = File(backupPath);
         if (backupFile.existsSync()) {
@@ -6677,6 +7357,7 @@ class _MainScreenState extends State<MainScreen> {
         }
         final undoEntries = _videoEditUndoStacks.remove(item.id) ?? const [];
         for (final entry in undoEntries) {
+          await VideoStudioStorage.delete(entry.filePath);
           final f = File(entry.filePath);
           if (f.existsSync()) {
             await f.delete();
@@ -7083,6 +7764,11 @@ class _MainScreenState extends State<MainScreen> {
                             _recordingController.toggleMicrophoneMute,
                         onRestartRecording: () =>
                             unawaited(_recordingController.restartRecording()),
+                        // Gene - Dec, 26, 2026: wire opt-in shortcut keystrokes toggle into HeaderBar
+                        recordKeystrokes: _recordingController.recordKeystrokes,
+                        onToggleRecordKeystrokes: (val) => unawaited(
+                          _recordingController.setRecordKeystrokes(val),
+                        ),
                         autoCopyAfterCapture: _autoCopyAfterCapture,
                         onToggleAutoCopy: (_) => _toggleAutoCopyAfterCapture(),
                         onUndo: _undo,
@@ -7143,339 +7829,472 @@ class _MainScreenState extends State<MainScreen> {
                       child: Stack(
                         alignment: Alignment.center,
                         children: [
-                          Row(
-                            children: [
-                              // Slim Left Sidebar Tools (shown for image captures and empty state)
-                              if (_activeCapture == null ||
-                                  !_activeCapture!.isVideo)
-                                ToolSidebar(
-                                  activeTool: _activeTool,
-                                  onToolSelected: _setActiveTool,
-                                  shapeKind: _currentToolProperties.shapeKind,
-                                  onShapeKindSelected: (kind) =>
-                                      _updateActiveToolProperty(
-                                        shapeKind: kind,
-                                      ),
-                                  isSidebarOpen: _isSidebarOpen,
-                                  // Gene - Nov, 27, 2026: Wire Insert Image action into ToolSidebar.
-                                  onInsertImage: _handleInsertImageFromFile,
-                                  // Gene - Oct, 27, 2026: Removed onToggleSidebar from ToolSidebar so the tool rail
-                                  // doesn't show a redundant screen icon button; the gallery is toggled from its own header bar.
-                                  // onToggleSidebar: () => setState(
-                                  //   () => _isSidebarOpen = !_isSidebarOpen,
-                                  // ),
-                                ),
+                          // Gene - Dec, 26, 2026: wrap main work row in LayoutBuilder to gate VideoStudioPanel on >= 720px viewports
+                          LayoutBuilder(
+                            builder: (context, workConstraints) {
+                              final showVideoStudioPanel =
+                                  _activeCapture != null &&
+                                  _activeCapture!.isVideo &&
+                                  _isVideoStudioPanelOpen &&
+                                  workConstraints.maxWidth >= 720;
 
-                              // Gene - Nov, 13, 2026: Wire in-place cut, save-trimmed-copy, undo/restore, and GIF export callbacks to VideoCapturePlayerView.
-                              /*
-                              // Editor Canvas or Video Capture Player View
-                              Expanded(
-                                child: (_activeCapture != null &&
-                                        _activeCapture!.isVideo)
-                                    ? VideoCapturePlayerView(
-                                        key: ValueKey(_activeCapture!.id),
-                                        capture: _activeCapture!,
-                                        captureService: _captureService,
-                                        onGrabFrameAsScreenshot:
-                                            _handleGrabVideoFrame,
-                                        onTrimVideo: _handleTrimVideo,
-                                        onCopyVideo: _handleCopyToClipboard,
-                                        onSaveVideoAs: _handleSaveVideoAs,
-                                        onRevealInFolder: () async {
-                                          final revealed =
-                                              await StorageService.revealFileInFolder(
-                                                _activeCapture!.filePath,
-                                              );
-                                          if (!revealed) {
-                                            _showToast(
-                                              'Could not reveal file in folder',
-                                            );
-                                          }
-                                        },
-                                      )
-                                    : _buildEditorCanvas(),
-                              ),
-                              */
-                              // Editor Canvas or Video Capture Player View
-                              Expanded(
-                                child:
-                                    (_activeCapture != null &&
-                                        _activeCapture!.isVideo)
-                                    ? VideoCapturePlayerView(
-                                        key: ValueKey(_activeCapture!.id),
-                                        capture: _activeCapture!,
-                                        captureService: _captureService,
-                                        onGrabFrameAsScreenshot:
-                                            _handleGrabVideoFrame,
-                                        onTrimVideo: _handleTrimVideo,
-                                        onCutVideo: _handleCutVideo,
-                                        onSaveTrimmedCopy:
-                                            _handleSaveTrimmedCopy,
-                                        canRestoreOriginal:
-                                            (_videoEditUndoStacks[_activeCapture!
-                                                    .id]
-                                                ?.isNotEmpty ??
-                                            false),
-                                        onRestoreOriginal:
-                                            _handleUndoOrRestoreVideo,
-                                        onExportGif: _handleExportVideoGif,
-                                        onCopyVideo: _handleCopyToClipboard,
-                                        onSaveVideoAs: _handleSaveVideoAs,
-                                        onRevealInFolder: () async {
-                                          final revealed =
-                                              await StorageService.revealFileInFolder(
-                                                _activeCapture!.filePath,
-                                              );
-                                          if (!revealed) {
-                                            _showToast(
-                                              'Could not reveal file in folder',
-                                            );
-                                          }
-                                        },
-                                      )
-                                    : _buildEditorCanvas(),
-                              ),
+                              return Row(
+                                children: [
+                                  // Slim Left Sidebar Tools (shown for image captures and empty state)
+                                  if (_activeCapture == null ||
+                                      !_activeCapture!.isVideo)
+                                    ToolSidebar(
+                                      activeTool: _activeTool,
+                                      onToolSelected: _setActiveTool,
+                                      shapeKind:
+                                          _currentToolProperties.shapeKind,
+                                      onShapeKindSelected: (kind) =>
+                                          _updateActiveToolProperty(
+                                            shapeKind: kind,
+                                          ),
+                                      isSidebarOpen: _isSidebarOpen,
+                                      // Gene - Nov, 27, 2026: Wire Insert Image action into ToolSidebar.
+                                      onInsertImage: _handleInsertImageFromFile,
+                                      // Gene - Oct, 27, 2026: Removed onToggleSidebar from ToolSidebar so the tool rail
+                                      // doesn't show a redundant screen icon button; the gallery is toggled from its own header bar.
+                                      // onToggleSidebar: () => setState(
+                                      //   () => _isSidebarOpen = !_isSidebarOpen,
+                                      // ),
+                                    ),
 
-                              // Right Properties Sidebar Panel (Full Height & Collapsible Side Drawer)
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 250),
-                                curve: Curves.easeInOut,
-                                width:
-                                    (_activeCapture != null &&
-                                        !_activeCapture!.isVideo &&
-                                        _isPropertiesOpen)
-                                    ? 250
-                                    : 0,
-                                height: double.infinity,
-                                child: ClipRect(
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    physics:
-                                        const NeverScrollableScrollPhysics(),
-                                    child: SizedBox(
-                                      width: 250,
-                                      height: double.infinity,
-                                      // Gene - Dec, 26, 2026: wrap StylePicker, BackdropPanel, and LayersPanel inside InspectorPanel
-                                      child: InspectorPanel(
-                                        activeTab: _inspectorTab,
-                                        onTabChanged: (tab) =>
-                                            setState(() => _inspectorTab = tab),
-                                        isBackdropEnabled: _hasActiveFraming,
-                                        layerCount: _annotations.length,
-                                        onCloseDrawer: () => setState(
-                                          () => _isPropertiesOpen = false,
-                                        ),
-                                        styleChild: StylePicker(
-                                          selectedColor: _currentToolProperties
-                                              .activeColor,
-                                          onColorChanged: (color) =>
-                                              _updateActiveToolProperty(
-                                                activeColor: color,
-                                              ),
-                                          savedColors: _savedColors,
-                                          onSaveColor: _handleSaveColor,
-                                          onRemoveSavedColor:
-                                              _handleRemoveSavedColor,
-                                          textBackgroundColor:
-                                              _currentToolProperties
-                                                  .textBackgroundColor,
-                                          onTextBackgroundColorChanged: (c) =>
-                                              _updateActiveToolProperty(
-                                                textBackgroundColor: c,
-                                              ),
-                                          fillColor:
-                                              _currentToolProperties.fillColor,
-                                          onFillColorChanged: (c) =>
-                                              _updateActiveToolProperty(
-                                                fillColor: c,
-                                              ),
-                                          shapeKind:
-                                              _currentToolProperties.shapeKind,
-                                          onShapeKindChanged: (k) =>
-                                              _updateActiveToolProperty(
-                                                shapeKind: k,
-                                              ),
-                                          blurStrength: _currentToolProperties
-                                              .blurStrength,
-                                          onBlurStrengthChanged: (v) =>
-                                              _updateActiveToolProperty(
-                                                blurStrength: v,
-                                              ),
-                                          hasShadow:
-                                              _currentToolProperties.hasShadow,
-                                          onShadowChanged: (v) =>
-                                              _updateActiveToolProperty(
-                                                hasShadow: v,
-                                              ),
-                                          strokeWidth: _currentToolProperties
-                                              .strokeWidth,
-                                          onStrokeWidthChanged: (val) =>
-                                              _updateActiveToolProperty(
-                                                strokeWidth: val,
-                                              ),
-                                          opacity:
-                                              _currentToolProperties.opacity,
-                                          onOpacityChanged: (val) =>
-                                              _updateActiveToolProperty(
-                                                opacity: val,
-                                              ),
-                                          fontSize:
-                                              _currentToolProperties.fontSize,
-                                          onFontSizeChanged: (val) =>
-                                              _updateActiveToolProperty(
-                                                fontSize: val,
-                                              ),
-                                          isFilled:
-                                              _currentToolProperties.isFilled,
-                                          onFillChanged: (val) =>
-                                              _updateActiveToolProperty(
-                                                isFilled: val,
-                                              ),
-                                          borderRadius: _currentToolProperties
-                                              .borderRadius,
-                                          onBorderRadiusChanged: (r) =>
-                                              _updateActiveToolProperty(
-                                                borderRadius: r,
-                                              ),
-                                          lineStyle:
-                                              _currentToolProperties.lineStyle,
-                                          onLineStyleChanged: (s) =>
-                                              _updateActiveToolProperty(
-                                                lineStyle: s,
-                                              ),
-                                          blurType:
-                                              _currentToolProperties.blurType,
-                                          onBlurTypeChanged: (b) =>
-                                              _updateActiveToolProperty(
-                                                blurType: b,
-                                              ),
-                                          isDoubleArrow: _currentToolProperties
-                                              .isDoubleArrow,
-                                          onDoubleArrowChanged: (d) =>
-                                              _updateActiveToolProperty(
-                                                isDoubleArrow: d,
-                                              ),
-                                          fillTolerance: _currentToolProperties
-                                              .fillTolerance,
-                                          onFillToleranceChanged: (t) =>
-                                              _updateActiveToolProperty(
-                                                fillTolerance: t,
-                                              ),
-                                          isGlobalFill: _currentToolProperties
-                                              .isGlobalFill,
-                                          onGlobalFillChanged: (g) =>
-                                              _updateActiveToolProperty(
-                                                isGlobalFill: g,
-                                              ),
-                                          magnification: _currentToolProperties
-                                              .magnification,
-                                          onMagnificationChanged: (v) =>
-                                              _updateActiveToolProperty(
-                                                magnification: v,
-                                              ),
-                                          dimOpacity:
-                                              _currentToolProperties.dimOpacity,
-                                          onDimOpacityChanged: (v) =>
-                                              _updateActiveToolProperty(
-                                                dimOpacity: v,
-                                              ),
-                                          onResetMagnifierTarget:
-                                              _handleResetMagnifierTarget,
-                                          onAutoRedact:
-                                              (_activeCapture != null &&
-                                                  !_activeCapture!.isVideo)
-                                              ? _handleAutoRedact
-                                              : null,
-                                          selectedCount:
-                                              _effectiveSelectedIds.length,
-                                          onAlignSelected: _handleAlignSelected,
-                                          onDistributeSelected:
-                                              _handleDistributeSelected,
-                                          activeTool: _activeTool,
-                                          stepCounter: _stepCounter,
-                                          onResetStepCounter: () =>
-                                              setState(() => _stepCounter = 1),
-                                          onRenumberSteps: _renumberStepMarkers,
-                                          onActivateEyedropper: () =>
-                                              _setActiveTool(
-                                                CanvasTool.colorPicker,
-                                              ),
-                                          onFlattenCanvas:
-                                              _annotations.isNotEmpty
-                                              ? _handleFlattenCanvas
-                                              : null,
-                                          // Gene - Dec, 26, 2026: InspectorPanel renders the drawer-close button at the top of the panel
-                                          // onCloseDrawer: () => setState(
-                                          //   () => _isPropertiesOpen = false,
-                                          // ),
-                                          selectedAnnotation:
-                                              _selectedAnnotation,
-                                          // Old: onDuplicateSelected: _duplicateSelectedAnnotation,
-                                          // Old: onDeleteSelected: _deleteSelectedAnnotation,
-                                          onDuplicateSelected:
-                                              _handleDuplicateSelectedAnnotations,
-                                          onDeleteSelected:
-                                              _handleDeleteSelectedAnnotations,
-                                          onBringToFront: () =>
-                                              _reorderSelectedAnnotation(
-                                                toFront: true,
-                                              ),
-                                          onSendToBack: () =>
-                                              _reorderSelectedAnnotation(
-                                                toFront: false,
-                                              ),
-                                          onDeselect: () {
-                                            setState(() {
-                                              _selectedAnnotationId = null;
-                                              _selectedAnnotationIds =
-                                                  <String>{};
-                                            });
-                                          },
-                                        ),
-                                        backdropChild: BackdropPanel(
-                                          framing: _activeFraming,
-                                          onFramingChanged:
-                                              _updateActiveFraming,
-                                          autoEdgeColor:
-                                              _activeSampledEdgeColor,
-                                          customPresets: _customFramingPresets,
-                                          onSavePreset:
-                                              _handleSaveCustomFramingPreset,
-                                          onDeletePreset:
-                                              _handleDeleteCustomFramingPreset,
-                                          applyDefaultToNewCaptures:
-                                              _applyDefaultFramingToNewCaptures,
-                                          onToggleDefaultForNewCaptures:
-                                              _handleToggleDefaultFramingForNewCaptures,
-                                          backdropImageMissing:
-                                              _backdropImageMissing,
-                                        ),
-                                        layersChild: LayersPanel(
-                                          annotations: _annotations,
-                                          selectedIds: _effectiveSelectedIds,
-                                          onSelectLayer: _handleSelectLayer,
-                                          onReorderLayers: _handleReorderLayers,
-                                          onToggleVisibility:
-                                              _handleToggleLayerVisibility,
-                                          onToggleLock: _handleToggleLayerLock,
-                                          onDeleteLayer: _handleDeleteLayer,
-                                          onDuplicateSelected:
-                                              _handleDuplicateSelectedAnnotations,
-                                          onDeleteSelected:
-                                              _handleDeleteSelectedAnnotations,
-                                          onAlignSelected: _handleAlignSelected,
-                                          onDistributeSelected:
-                                              _handleDistributeSelected,
-                                          onClearAll: _annotations.isNotEmpty
-                                              ? _clearAnnotations
-                                              : null,
+                                  // Gene - Nov, 13, 2026: Wire in-place cut, save-trimmed-copy, undo/restore, and GIF export callbacks to VideoCapturePlayerView.
+                                  /*
+                                  // Editor Canvas or Video Capture Player View
+                                  Expanded(
+                                    child: (_activeCapture != null &&
+                                            _activeCapture!.isVideo)
+                                        ? VideoCapturePlayerView(
+                                            key: ValueKey(_activeCapture!.id),
+                                            capture: _activeCapture!,
+                                            captureService: _captureService,
+                                            onGrabFrameAsScreenshot:
+                                                _handleGrabVideoFrame,
+                                            onTrimVideo: _handleTrimVideo,
+                                            onCopyVideo: _handleCopyToClipboard,
+                                            onSaveVideoAs: _handleSaveVideoAs,
+                                            onRevealInFolder: () async {
+                                              final revealed =
+                                                  await StorageService.revealFileInFolder(
+                                                    _activeCapture!.filePath,
+                                                  );
+                                              if (!revealed) {
+                                                _showToast(
+                                                  'Could not reveal file in folder',
+                                                );
+                                              }
+                                            },
+                                          )
+                                        : _buildEditorCanvas(),
+                                  ),
+                                  */
+                                  // Editor Canvas or Video Capture Player View
+                                  // Gene - Dec, 26, 2026: pass Video Studio config, framing, backdrop image, progress, and drawer toggle into VideoCapturePlayerView
+                                  Expanded(
+                                    child:
+                                        (_activeCapture != null &&
+                                            _activeCapture!.isVideo)
+                                        ? VideoCapturePlayerView(
+                                            key: ValueKey(_activeCapture!.id),
+                                            capture: _activeCapture!,
+                                            captureService: _captureService,
+                                            onGrabFrameAsScreenshot:
+                                                _handleGrabVideoFrame,
+                                            onTrimVideo: _handleTrimVideo,
+                                            onCutVideo: _handleCutVideo,
+                                            onSaveTrimmedCopy:
+                                                _handleSaveTrimmedCopy,
+                                            canRestoreOriginal:
+                                                (_videoEditUndoStacks[_activeCapture!
+                                                        .id]
+                                                    ?.isNotEmpty ??
+                                                false),
+                                            onRestoreOriginal:
+                                                _handleUndoOrRestoreVideo,
+                                            onExportGif: _handleExportVideoGif,
+                                            onCopyVideo: _handleCopyToClipboard,
+                                            onSaveVideoAs: _handleSaveVideoAs,
+                                            onRevealInFolder: () async {
+                                              final revealed =
+                                                  await StorageService.revealFileInFolder(
+                                                    _activeCapture!.filePath,
+                                                  );
+                                              if (!revealed) {
+                                                _showToast(
+                                                  'Could not reveal file in folder',
+                                                );
+                                              }
+                                            },
+                                            framing: _activeFraming,
+                                            backdropImage: _videoBackdropImage,
+                                            autoEdgeColor:
+                                                _activeSampledEdgeColor,
+                                            studioConfig:
+                                                _activeVideoStudioConfig,
+                                            onStudioConfigChanged:
+                                                _handleVideoStudioConfigChanged,
+                                            selectedZoomSegmentId:
+                                                _selectedZoomSegmentId,
+                                            onSelectZoomSegment: (id) =>
+                                                setState(
+                                                  () => _selectedZoomSegmentId =
+                                                      id,
+                                                ),
+                                            onSaveStudioCopy:
+                                                _handleSaveVideoStudioCopy,
+                                            onExportStudioGif:
+                                                _handleExportVideoStudioGif,
+                                            exportProgress:
+                                                _videoExportProgress,
+                                            onCancelExport:
+                                                _handleCancelVideoExport,
+                                            isStudioPanelOpen:
+                                                _isVideoStudioPanelOpen,
+                                            onToggleStudioPanel: () => setState(
+                                              () => _isVideoStudioPanelOpen =
+                                                  !_isVideoStudioPanelOpen,
+                                            ),
+                                            onPositionChanged: (ms) {
+                                              if (_activeVideoPositionMs ==
+                                                  ms) {
+                                                return;
+                                              }
+                                              if (_isVideoStudioPanelOpen) {
+                                                setState(
+                                                  () => _activeVideoPositionMs =
+                                                      ms,
+                                                );
+                                              } else {
+                                                _activeVideoPositionMs = ms;
+                                              }
+                                            },
+                                          )
+                                        : _buildEditorCanvas(),
+                                  ),
+
+                                  // Gene - Dec, 26, 2026: mount VideoStudioPanel in the 250px right slot for video captures
+                                  AnimatedContainer(
+                                    duration: const Duration(milliseconds: 250),
+                                    curve: Curves.easeInOut,
+                                    width: showVideoStudioPanel ? 250 : 0,
+                                    height: double.infinity,
+                                    child: ClipRect(
+                                      child: SingleChildScrollView(
+                                        scrollDirection: Axis.horizontal,
+                                        physics:
+                                            const NeverScrollableScrollPhysics(),
+                                        child: SizedBox(
+                                          width: 250,
+                                          height: double.infinity,
+                                          child: showVideoStudioPanel
+                                              ? VideoStudioPanel(
+                                                  width: 250,
+                                                  framing: _activeFraming,
+                                                  onFramingChanged:
+                                                      _updateActiveFraming,
+                                                  customPresets:
+                                                      _customFramingPresets,
+                                                  onSavePreset:
+                                                      _handleSaveCustomFramingPreset,
+                                                  onDeletePreset:
+                                                      _handleDeleteCustomFramingPreset,
+                                                  backdropImageMissing:
+                                                      _backdropImageMissing,
+                                                  studioConfig:
+                                                      _activeVideoStudioConfig,
+                                                  onStudioConfigChanged:
+                                                      _handleVideoStudioConfigChanged,
+                                                  durationMs: _activeCapture!
+                                                      .durationMs,
+                                                  positionMs:
+                                                      _activeVideoPositionMs,
+                                                  selectedZoomSegmentId:
+                                                      _selectedZoomSegmentId,
+                                                  onSelectZoomSegment: (id) =>
+                                                      setState(
+                                                        () =>
+                                                            _selectedZoomSegmentId =
+                                                                id,
+                                                      ),
+                                                  onClose: () => setState(
+                                                    () =>
+                                                        _isVideoStudioPanelOpen =
+                                                            false,
+                                                  ),
+                                                )
+                                              : const SizedBox.shrink(),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ),
-                            ],
+
+                                  // Right Properties Sidebar Panel (Full Height & Collapsible Side Drawer)
+                                  AnimatedContainer(
+                                    duration: const Duration(milliseconds: 250),
+                                    curve: Curves.easeInOut,
+                                    width:
+                                        (_activeCapture != null &&
+                                            !_activeCapture!.isVideo &&
+                                            _isPropertiesOpen)
+                                        ? 250
+                                        : 0,
+                                    height: double.infinity,
+                                    child: ClipRect(
+                                      child: SingleChildScrollView(
+                                        scrollDirection: Axis.horizontal,
+                                        physics:
+                                            const NeverScrollableScrollPhysics(),
+                                        child: SizedBox(
+                                          width: 250,
+                                          height: double.infinity,
+                                          // Gene - Dec, 26, 2026: wrap StylePicker, BackdropPanel, and LayersPanel inside InspectorPanel
+                                          child: InspectorPanel(
+                                            activeTab: _inspectorTab,
+                                            onTabChanged: (tab) => setState(
+                                              () => _inspectorTab = tab,
+                                            ),
+                                            isBackdropEnabled:
+                                                _hasActiveFraming,
+                                            layerCount: _annotations.length,
+                                            onCloseDrawer: () => setState(
+                                              () => _isPropertiesOpen = false,
+                                            ),
+                                            styleChild: StylePicker(
+                                              selectedColor:
+                                                  _currentToolProperties
+                                                      .activeColor,
+                                              onColorChanged: (color) =>
+                                                  _updateActiveToolProperty(
+                                                    activeColor: color,
+                                                  ),
+                                              savedColors: _savedColors,
+                                              onSaveColor: _handleSaveColor,
+                                              onRemoveSavedColor:
+                                                  _handleRemoveSavedColor,
+                                              textBackgroundColor:
+                                                  _currentToolProperties
+                                                      .textBackgroundColor,
+                                              onTextBackgroundColorChanged:
+                                                  (c) =>
+                                                      _updateActiveToolProperty(
+                                                        textBackgroundColor: c,
+                                                      ),
+                                              fillColor: _currentToolProperties
+                                                  .fillColor,
+                                              onFillColorChanged: (c) =>
+                                                  _updateActiveToolProperty(
+                                                    fillColor: c,
+                                                  ),
+                                              shapeKind: _currentToolProperties
+                                                  .shapeKind,
+                                              onShapeKindChanged: (k) =>
+                                                  _updateActiveToolProperty(
+                                                    shapeKind: k,
+                                                  ),
+                                              blurStrength:
+                                                  _currentToolProperties
+                                                      .blurStrength,
+                                              onBlurStrengthChanged: (v) =>
+                                                  _updateActiveToolProperty(
+                                                    blurStrength: v,
+                                                  ),
+                                              hasShadow: _currentToolProperties
+                                                  .hasShadow,
+                                              onShadowChanged: (v) =>
+                                                  _updateActiveToolProperty(
+                                                    hasShadow: v,
+                                                  ),
+                                              strokeWidth:
+                                                  _currentToolProperties
+                                                      .strokeWidth,
+                                              onStrokeWidthChanged: (val) =>
+                                                  _updateActiveToolProperty(
+                                                    strokeWidth: val,
+                                                  ),
+                                              opacity: _currentToolProperties
+                                                  .opacity,
+                                              onOpacityChanged: (val) =>
+                                                  _updateActiveToolProperty(
+                                                    opacity: val,
+                                                  ),
+                                              fontSize: _currentToolProperties
+                                                  .fontSize,
+                                              onFontSizeChanged: (val) =>
+                                                  _updateActiveToolProperty(
+                                                    fontSize: val,
+                                                  ),
+                                              isFilled: _currentToolProperties
+                                                  .isFilled,
+                                              onFillChanged: (val) =>
+                                                  _updateActiveToolProperty(
+                                                    isFilled: val,
+                                                  ),
+                                              borderRadius:
+                                                  _currentToolProperties
+                                                      .borderRadius,
+                                              onBorderRadiusChanged: (r) =>
+                                                  _updateActiveToolProperty(
+                                                    borderRadius: r,
+                                                  ),
+                                              lineStyle: _currentToolProperties
+                                                  .lineStyle,
+                                              onLineStyleChanged: (s) =>
+                                                  _updateActiveToolProperty(
+                                                    lineStyle: s,
+                                                  ),
+                                              blurType: _currentToolProperties
+                                                  .blurType,
+                                              onBlurTypeChanged: (b) =>
+                                                  _updateActiveToolProperty(
+                                                    blurType: b,
+                                                  ),
+                                              isDoubleArrow:
+                                                  _currentToolProperties
+                                                      .isDoubleArrow,
+                                              onDoubleArrowChanged: (d) =>
+                                                  _updateActiveToolProperty(
+                                                    isDoubleArrow: d,
+                                                  ),
+                                              fillTolerance:
+                                                  _currentToolProperties
+                                                      .fillTolerance,
+                                              onFillToleranceChanged: (t) =>
+                                                  _updateActiveToolProperty(
+                                                    fillTolerance: t,
+                                                  ),
+                                              isGlobalFill:
+                                                  _currentToolProperties
+                                                      .isGlobalFill,
+                                              onGlobalFillChanged: (g) =>
+                                                  _updateActiveToolProperty(
+                                                    isGlobalFill: g,
+                                                  ),
+                                              magnification:
+                                                  _currentToolProperties
+                                                      .magnification,
+                                              onMagnificationChanged: (v) =>
+                                                  _updateActiveToolProperty(
+                                                    magnification: v,
+                                                  ),
+                                              dimOpacity: _currentToolProperties
+                                                  .dimOpacity,
+                                              onDimOpacityChanged: (v) =>
+                                                  _updateActiveToolProperty(
+                                                    dimOpacity: v,
+                                                  ),
+                                              onResetMagnifierTarget:
+                                                  _handleResetMagnifierTarget,
+                                              onAutoRedact:
+                                                  (_activeCapture != null &&
+                                                      !_activeCapture!.isVideo)
+                                                  ? _handleAutoRedact
+                                                  : null,
+                                              selectedCount:
+                                                  _effectiveSelectedIds.length,
+                                              onAlignSelected:
+                                                  _handleAlignSelected,
+                                              onDistributeSelected:
+                                                  _handleDistributeSelected,
+                                              activeTool: _activeTool,
+                                              stepCounter: _stepCounter,
+                                              onResetStepCounter: () =>
+                                                  setState(
+                                                    () => _stepCounter = 1,
+                                                  ),
+                                              onRenumberSteps:
+                                                  _renumberStepMarkers,
+                                              onActivateEyedropper: () =>
+                                                  _setActiveTool(
+                                                    CanvasTool.colorPicker,
+                                                  ),
+                                              onFlattenCanvas:
+                                                  _annotations.isNotEmpty
+                                                  ? _handleFlattenCanvas
+                                                  : null,
+                                              // Gene - Dec, 26, 2026: InspectorPanel renders the drawer-close button at the top of the panel
+                                              // onCloseDrawer: () => setState(
+                                              //   () => _isPropertiesOpen = false,
+                                              // ),
+                                              selectedAnnotation:
+                                                  _selectedAnnotation,
+                                              // Old: onDuplicateSelected: _duplicateSelectedAnnotation,
+                                              // Old: onDeleteSelected: _deleteSelectedAnnotation,
+                                              onDuplicateSelected:
+                                                  _handleDuplicateSelectedAnnotations,
+                                              onDeleteSelected:
+                                                  _handleDeleteSelectedAnnotations,
+                                              onBringToFront: () =>
+                                                  _reorderSelectedAnnotation(
+                                                    toFront: true,
+                                                  ),
+                                              onSendToBack: () =>
+                                                  _reorderSelectedAnnotation(
+                                                    toFront: false,
+                                                  ),
+                                              onDeselect: () {
+                                                setState(() {
+                                                  _selectedAnnotationId = null;
+                                                  _selectedAnnotationIds =
+                                                      <String>{};
+                                                });
+                                              },
+                                            ),
+                                            backdropChild: BackdropPanel(
+                                              framing: _activeFraming,
+                                              onFramingChanged:
+                                                  _updateActiveFraming,
+                                              autoEdgeColor:
+                                                  _activeSampledEdgeColor,
+                                              customPresets:
+                                                  _customFramingPresets,
+                                              onSavePreset:
+                                                  _handleSaveCustomFramingPreset,
+                                              onDeletePreset:
+                                                  _handleDeleteCustomFramingPreset,
+                                              applyDefaultToNewCaptures:
+                                                  _applyDefaultFramingToNewCaptures,
+                                              onToggleDefaultForNewCaptures:
+                                                  _handleToggleDefaultFramingForNewCaptures,
+                                              backdropImageMissing:
+                                                  _backdropImageMissing,
+                                            ),
+                                            layersChild: LayersPanel(
+                                              annotations: _annotations,
+                                              selectedIds:
+                                                  _effectiveSelectedIds,
+                                              onSelectLayer: _handleSelectLayer,
+                                              onReorderLayers:
+                                                  _handleReorderLayers,
+                                              onToggleVisibility:
+                                                  _handleToggleLayerVisibility,
+                                              onToggleLock:
+                                                  _handleToggleLayerLock,
+                                              onDeleteLayer: _handleDeleteLayer,
+                                              onDuplicateSelected:
+                                                  _handleDuplicateSelectedAnnotations,
+                                              onDeleteSelected:
+                                                  _handleDeleteSelectedAnnotations,
+                                              onAlignSelected:
+                                                  _handleAlignSelected,
+                                              onDistributeSelected:
+                                                  _handleDistributeSelected,
+                                              onClearAll:
+                                                  _annotations.isNotEmpty
+                                                  ? _clearAnnotations
+                                                  : null,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
 
                           // Floating Properties Drawer Open Pill Button (when drawer is collapsed)

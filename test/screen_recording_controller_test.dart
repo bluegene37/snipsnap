@@ -5,7 +5,9 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:snipsnap/models/capture_item.dart';
+import 'package:snipsnap/models/video_studio_config.dart';
 import 'package:snipsnap/services/capture_service.dart';
 import 'package:snipsnap/services/screen_recording_controller.dart';
 
@@ -34,6 +36,7 @@ class _FakeRecordingCaptureService extends CaptureService {
   bool lastRecordCursor = false;
   bool lastHighlightClicks = false;
   int lastCountdownSeconds = 0;
+  bool lastRecordKeystrokes = false;
   bool? lastMuted;
   List<AudioInputDevice> fakeDevices = const [
     AudioInputDevice(id: 'mic_builtin', name: 'Built-in Mic', isDefault: true),
@@ -80,6 +83,34 @@ class _FakeRecordingCaptureService extends CaptureService {
   //   lastRecordAudio = recordAudio;
   //   return startResult;
   // }
+  // Gene - Dec, 26, 2026: include recordKeystrokes in fake startScreenRecording signature
+  // Old implementation:
+  // @override
+  // Future<bool> startScreenRecording({
+  //   required String targetPath,
+  //   required String thumbnailPath,
+  //   required bool fullScreen,
+  //   Rect? region,
+  //   int fps = 60,
+  //   bool recordAudio = false,
+  //   String? microphoneDeviceId,
+  //   bool recordSystemAudio = true,
+  //   bool recordCursor = true,
+  //   bool highlightClicks = true,
+  //   int countdownSeconds = 0,
+  // }) async {
+  //   lastThumbnailPath = thumbnailPath;
+  //   lastFullScreen = fullScreen;
+  //   lastRegion = region;
+  //   lastFps = fps;
+  //   lastRecordAudio = recordAudio;
+  //   lastMicDeviceId = microphoneDeviceId;
+  //   lastRecordSystemAudio = recordSystemAudio;
+  //   lastRecordCursor = recordCursor;
+  //   lastHighlightClicks = highlightClicks;
+  //   lastCountdownSeconds = countdownSeconds;
+  //   return startResult;
+  // }
   @override
   Future<bool> startScreenRecording({
     required String targetPath,
@@ -93,6 +124,7 @@ class _FakeRecordingCaptureService extends CaptureService {
     bool recordCursor = true,
     bool highlightClicks = true,
     int countdownSeconds = 0,
+    bool recordKeystrokes = false,
   }) async {
     lastThumbnailPath = thumbnailPath;
     lastFullScreen = fullScreen;
@@ -104,6 +136,7 @@ class _FakeRecordingCaptureService extends CaptureService {
     lastRecordCursor = recordCursor;
     lastHighlightClicks = highlightClicks;
     lastCountdownSeconds = countdownSeconds;
+    lastRecordKeystrokes = recordKeystrokes;
     return startResult;
   }
 
@@ -369,6 +402,91 @@ void main() {
         expect(realController.isRecording, isFalse);
         expect(realController.state, ScreenRecordingState.idle);
         expect(failedMessages, [null, 'Failed']);
+      },
+    );
+
+    // Gene - Dec, 26, 2026: verify opt-in recordKeystrokes pref persistence and telemetry parsing
+    test(
+      'recordKeystrokes defaults off, loads/persists pref, and forwards to recording starts',
+      () async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        expect(controller.recordKeystrokes, isFalse);
+
+        await controller.loadPreferences();
+        expect(controller.recordKeystrokes, isFalse);
+
+        await controller.setRecordKeystrokes(true);
+        expect(controller.recordKeystrokes, isTrue);
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('record_keystrokes_enabled'), isTrue);
+
+        await controller.startFullScreenRecording();
+        expect(fakeService.lastRecordKeystrokes, isTrue);
+        await controller.cancelRecording();
+
+        await controller.setRecordKeystrokes(false);
+        expect(controller.recordKeystrokes, isFalse);
+
+        await controller.startAreaRecording(
+          const Rect.fromLTWH(0, 0, 640, 480),
+        );
+        expect(fakeService.lastRecordKeystrokes, isFalse);
+        await controller.cancelRecording();
+
+        final reloaded = ScreenRecordingController(captureService: fakeService);
+        addTearDown(reloaded.dispose);
+        SharedPreferences.setMockInitialValues(<String, Object>{
+          'record_keystrokes_enabled': true,
+        });
+        await reloaded.loadPreferences();
+        expect(reloaded.recordKeystrokes, isTrue);
+      },
+    );
+
+    test(
+      'parses clickEvents and keystrokeEvents into ScreenRecordingResult',
+      () async {
+        fakeService.stopResult = <String, dynamic>{
+          'filePath': '/tmp/rec_studio.mp4',
+          'thumbnailPath': '/tmp/rec_studio.png',
+          'durationMs': 5500,
+          'width': 1920,
+          'height': 1080,
+          'hasAudio': false,
+          'clickEvents': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'timestampMs': 420,
+              'x': 0.25,
+              'y': 0.75,
+              'button': 'left',
+            },
+            <String, dynamic>{'x': 'invalid'},
+          ],
+          'keystrokeEvents': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'timestampMs': 810,
+              'keys': <String>['Cmd', 'Shift', 'P'],
+              'displayLabel': 'Cmd+Shift+P',
+            },
+            <String, dynamic>{'timestampMs': -5},
+          ],
+        };
+
+        await controller.startFullScreenRecording();
+        final result = await controller.stopRecording();
+
+        expect(result, isNotNull);
+        expect(result!.clickEvents, const <VideoClickEvent>[
+          VideoClickEvent(timestampMs: 420, x: 0.25, y: 0.75, button: 'left'),
+        ]);
+        expect(result.keystrokeEvents, const <VideoKeystrokeEvent>[
+          VideoKeystrokeEvent(
+            timestampMs: 810,
+            keys: <String>['Cmd', 'Shift', 'P'],
+            displayLabel: 'Cmd+Shift+P',
+          ),
+        ]);
       },
     );
   });
