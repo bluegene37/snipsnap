@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 
 // Gene - Dec, 26, 2026: import LastCaptureRegion for Phase 2B capture bridge
 import '../models/last_capture_region.dart';
+// Gene - Dec, 26, 2026: import LinuxMediaService for Linux media and export routing
+import 'linux_media_service.dart';
 
 // Gene - Nov, 13, 2026: Added AudioInputDevice, OverlayRecordRequest, and NativeVideoPlayerInfo models for Snagit-grade screen recording and native 60fps video playback.
 class AudioInputDevice {
@@ -199,8 +201,33 @@ class CaptureService {
   @visibleForTesting
   static bool? debugIsMacOSOverride;
 
+  // Gene - Dec, 26, 2026: test overrides and lazy singleton for Linux media backend
+  @visibleForTesting
+  static bool? debugIsLinuxOverride;
+
+  @visibleForTesting
+  static LinuxMediaService? debugLinuxMediaServiceOverride;
+
   static bool get _isWindows => debugIsWindowsOverride ?? Platform.isWindows;
   static bool get _isMacOS => debugIsMacOSOverride ?? Platform.isMacOS;
+  static bool get _isLinux =>
+      debugIsLinuxOverride ?? (Platform.isLinux && !_isMacOS && !_isWindows);
+
+  static final LinuxMediaService _defaultLinuxMediaService = LinuxMediaService(
+    onRecordingStopped: (info) => _onRecordingStopped?.call(info),
+    onRecordingCancelled: () => _onRecordingCancelled?.call(),
+    onRecordingStateChanged: (isPaused) =>
+        _onRecordingStateChanged?.call(isPaused),
+    onStudioExportProgress: (progress) =>
+        _onStudioExportProgress?.call(progress),
+  );
+
+  @visibleForTesting
+  static LinuxMediaService get debugDefaultLinuxMediaService =>
+      _defaultLinuxMediaService;
+
+  LinuxMediaService get _linuxMedia =>
+      debugLinuxMediaServiceOverride ?? _defaultLinuxMediaService;
 
   Directory? _cachedStorageDir;
 
@@ -1114,6 +1141,11 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   // Gene - Dec, 26, 2026: re-capture a recorded LastCaptureRegion to a PNG file
   Future<String?> captureRegionToFile(LastCaptureRegion region) async {
     if (!region.isValid) return null;
+    // Gene - Dec, 26, 2026: route Linux repeat region capture through LinuxMediaService
+    if (_isLinux) {
+      final path = await createCaptureOutputPath(prefix: 'snipsnap');
+      return _linuxMedia.captureRegionToFile(region, path);
+    }
     final bytes = await captureRectBytes(
       region.toRect(),
       logicalPoints:
@@ -1132,7 +1164,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
 
   // Gene - Dec, 26, 2026: query whether main app window is frontmost for quick-access routing
   Future<bool> isMainWindowFrontmost() async {
-    if (!(_isMacOS || _isWindows)) return true;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on isMainWindowFrontmost
+    // if (!(_isMacOS || _isWindows)) return true;
+    if (!(_isMacOS || _isWindows || _isLinux)) return true;
     try {
       return await _channel.invokeMethod<bool>('isMainWindowFrontmost') ?? true;
     } on MissingPluginException {
@@ -1426,7 +1460,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
 
   // Gene - Nov, 13, 2026: Added main window show/hide, audio input enumeration, microphone permissions, and live mic mute channel helpers.
   Future<void> setMainWindowVisible(bool visible) async {
-    if (!Platform.isMacOS && !Platform.isWindows) return;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on setMainWindowVisible
+    // if (!Platform.isMacOS && !Platform.isWindows) return;
+    if (!(_isMacOS || _isWindows || _isLinux)) return;
     try {
       await _channel.invokeMethod<void>('setMainWindowVisible', {
         'visible': visible,
@@ -1437,7 +1473,10 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<List<AudioInputDevice>> listAudioInputDevices() async {
-    if (!Platform.isMacOS && !Platform.isWindows) return const [];
+    // Gene - Dec, 26, 2026: route Linux audio input discovery through LinuxMediaService
+    // if (!Platform.isMacOS && !Platform.isWindows) return const [];
+    if (_isLinux) return _linuxMedia.listAudioInputDevices();
+    if (!(_isMacOS || _isWindows)) return const [];
     try {
       final res = await _channel.invokeMethod<List<dynamic>>(
         'listAudioInputDevices',
@@ -1481,6 +1520,8 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
 
   // Gene - Dec, 26, 2026: add camera device listing and permission channel methods
   Future<List<VideoInputDevice>> listVideoInputDevices() async {
+    // Gene - Dec, 26, 2026: route Linux video input discovery through LinuxMediaService
+    if (_isLinux) return _linuxMedia.listVideoInputDevices();
     if (!(_isMacOS || _isWindows)) return const [];
     try {
       final res = await _channel.invokeMethod<List<dynamic>>(
@@ -1655,6 +1696,22 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     String? webcamTargetPath,
     bool webcamMirrored = true,
   }) async {
+    // Gene - Dec, 26, 2026: route Linux screen recording start through LinuxMediaService
+    if (_isLinux) {
+      return _linuxMedia.startScreenRecording(
+        targetPath: targetPath,
+        thumbnailPath: thumbnailPath,
+        areaRect: fullScreen ? null : region,
+        fps: fps,
+        recordMic: recordAudio,
+        micDeviceId: microphoneDeviceId,
+        recordSystemAudio: recordSystemAudio,
+        recordWebcam: recordWebcam,
+        webcamDeviceId: webcamDeviceId,
+        webcamTargetPath: webcamTargetPath,
+        webcamMirrored: webcamMirrored,
+      );
+    }
     try {
       final ok = await _channel.invokeMethod<bool>('startScreenRecording', {
         'targetPath': targetPath,
@@ -1691,6 +1748,8 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<bool> pauseScreenRecording() async {
+    // Gene - Dec, 26, 2026: route Linux recording pause through LinuxMediaService
+    if (_isLinux) return _linuxMedia.pauseScreenRecording();
     try {
       final ok = await _channel.invokeMethod<bool>('pauseScreenRecording');
       return ok ?? false;
@@ -1701,6 +1760,8 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<bool> resumeScreenRecording() async {
+    // Gene - Dec, 26, 2026: route Linux recording resume through LinuxMediaService
+    if (_isLinux) return _linuxMedia.resumeScreenRecording();
     try {
       final ok = await _channel.invokeMethod<bool>('resumeScreenRecording');
       return ok ?? false;
@@ -1711,6 +1772,8 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<Map<String, dynamic>?> stopScreenRecording() async {
+    // Gene - Dec, 26, 2026: route Linux recording stop through LinuxMediaService
+    if (_isLinux) return _linuxMedia.stopScreenRecording();
     try {
       final res = await _channel.invokeMethod<dynamic>('stopScreenRecording');
       if (res is Map) {
@@ -1732,6 +1795,11 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   //   }
   // }
   Future<void> cancelScreenRecording({bool restoreWindow = true}) async {
+    // Gene - Dec, 26, 2026: route Linux recording cancel through LinuxMediaService
+    if (_isLinux) {
+      await _linuxMedia.cancelScreenRecording();
+      return;
+    }
     try {
       await _channel.invokeMethod<void>('cancelScreenRecording', {
         'restoreWindow': restoreWindow,
@@ -1742,7 +1810,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<void> releaseVideoPlayersForPath(String filePath) async {
-    if (!_isWindows || filePath.isEmpty) return;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on releaseVideoPlayersForPath
+    // if (!_isWindows || filePath.isEmpty) return;
+    if ((!_isWindows && !_isLinux) || filePath.isEmpty) return;
     try {
       await _channel.invokeMethod<void>('releaseVideoPlayersForPath', {
         'filePath': filePath,
@@ -1757,7 +1827,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   Future<void> setWindowTheme({required bool darkMode}) async {
     // Gene - Dec, 26, 2026: include macOS so quick-access overlay cards update theme live
     // if (!_isWindows) return;
-    if (!(_isMacOS || _isWindows)) return;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on setWindowTheme
+    // if (!(_isMacOS || _isWindows)) return;
+    if (!(_isMacOS || _isWindows || _isLinux)) return;
     try {
       await _channel.invokeMethod<void>('setWindowTheme', {
         'darkMode': darkMode,
@@ -1787,7 +1859,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   Future<void> setCloseToTray(bool enabled) async {
     // Gene - Dec, 20, 2026: forward setCloseToTray on macOS as well as Windows
     // if (!_isWindows) return;
-    if (!_isWindows && !_isMacOS) return;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on setCloseToTray
+    // if (!_isWindows && !_isMacOS) return;
+    if (!(_isMacOS || _isWindows || _isLinux)) return;
     try {
       await _channel.invokeMethod<void>('setCloseToTray', {'enabled': enabled});
     } on MissingPluginException {
@@ -1817,6 +1891,14 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     required int timestampMs,
     required String targetPath,
   }) async {
+    // Gene - Dec, 26, 2026: route Linux frame extraction through LinuxMediaService
+    if (_isLinux) {
+      return _linuxMedia.extractVideoFrame(
+        videoPath: videoPath,
+        timestampMs: timestampMs,
+        outputPath: targetPath,
+      );
+    }
     try {
       final saved = await _channel.invokeMethod<String?>('extractVideoFrame', {
         'videoPath': videoPath,
@@ -1840,6 +1922,15 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     required int endMs,
     required String targetPath,
   }) async {
+    // Gene - Dec, 26, 2026: route Linux video trim through LinuxMediaService
+    if (_isLinux) {
+      return _linuxMedia.trimVideo(
+        videoPath: videoPath,
+        startMs: startMs,
+        endMs: endMs,
+        outputPath: targetPath,
+      );
+    }
     try {
       final saved = await _channel.invokeMethod<String?>('trimVideo', {
         'videoPath': videoPath,
@@ -1865,6 +1956,15 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     required int cutEndMs,
     required String targetPath,
   }) async {
+    // Gene - Dec, 26, 2026: route Linux video cut through LinuxMediaService
+    if (_isLinux) {
+      return _linuxMedia.cutVideo(
+        videoPath: videoPath,
+        cutStartMs: cutStartMs,
+        cutEndMs: cutEndMs,
+        outputPath: targetPath,
+      );
+    }
     try {
       final res = await _channel.invokeMethod<dynamic>('cutVideo', {
         'videoPath': videoPath,
@@ -1899,6 +1999,17 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     int fps = 15,
     int maxWidth = 720,
   }) async {
+    // Gene - Dec, 26, 2026: route Linux GIF export through LinuxMediaService
+    if (_isLinux) {
+      return _linuxMedia.exportVideoAsGif(
+        videoPath: videoPath,
+        outputPath: targetPath,
+        startMs: startMs,
+        endMs: endMs,
+        fps: fps,
+        maxWidth: maxWidth,
+      );
+    }
     try {
       final saved = await _channel.invokeMethod<String?>('exportVideoAsGif', {
         'videoPath': videoPath,
@@ -2217,7 +2328,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     required Uint8List pngBytes,
     String? title,
   }) async {
-    if (!(_isMacOS || _isWindows) || pngBytes.isEmpty) return null;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on pinImageToScreen
+    // if (!(_isMacOS || _isWindows) || pngBytes.isEmpty) return null;
+    if (!(_isMacOS || _isWindows || _isLinux) || pngBytes.isEmpty) return null;
     try {
       final result = await _channel.invokeMethod<String?>('pinImage', {
         'bytes': pngBytes,
@@ -2231,7 +2344,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<int> closeAllPins() async {
-    if (!(_isMacOS || _isWindows)) return 0;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on closeAllPins
+    // if (!(_isMacOS || _isWindows)) return 0;
+    if (!(_isMacOS || _isWindows || _isLinux)) return 0;
     try {
       return await _channel.invokeMethod<int>('closeAllPins') ?? 0;
     } catch (e) {
@@ -2250,7 +2365,11 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     int maxVisibleCards = 3,
     String? initialBadge,
   }) async {
-    if (!(_isMacOS || _isWindows) || id.isEmpty || imagePath.isEmpty) {
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on showQuickAccessOverlay
+    // if (!(_isMacOS || _isWindows) || id.isEmpty || imagePath.isEmpty) {
+    if (!(_isMacOS || _isWindows || _isLinux) ||
+        id.isEmpty ||
+        imagePath.isEmpty) {
       return false;
     }
     try {
@@ -2272,7 +2391,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<void> dismissQuickAccessOverlay(String id) async {
-    if (!(_isMacOS || _isWindows) || id.isEmpty) return;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on dismissQuickAccessOverlay
+    // if (!(_isMacOS || _isWindows) || id.isEmpty) return;
+    if (!(_isMacOS || _isWindows || _isLinux) || id.isEmpty) return;
     try {
       await _channel.invokeMethod<void>('dismissQuickAccessOverlay', {
         'id': id,
@@ -2283,7 +2404,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<void> dismissAllQuickAccessOverlays() async {
-    if (!(_isMacOS || _isWindows)) return;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on dismissAllQuickAccessOverlays
+    // if (!(_isMacOS || _isWindows)) return;
+    if (!(_isMacOS || _isWindows || _isLinux)) return;
     try {
       await _channel.invokeMethod<void>('dismissAllQuickAccessOverlays');
     } catch (e) {
@@ -2292,7 +2415,13 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<void> showQuickAccessFeedback(String id, String message) async {
-    if (!(_isMacOS || _isWindows) || id.isEmpty || message.isEmpty) return;
+    // Gene - Dec, 26, 2026: allow Linux GTK3 runner on showQuickAccessFeedback
+    // if (!(_isMacOS || _isWindows) || id.isEmpty || message.isEmpty) return;
+    if (!(_isMacOS || _isWindows || _isLinux) ||
+        id.isEmpty ||
+        message.isEmpty) {
+      return;
+    }
     try {
       await _channel.invokeMethod<void>('showQuickAccessFeedback', {
         'id': id,
@@ -2305,6 +2434,10 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
 
   // Gene - Dec, 26, 2026: native video studio export and cancellation channel methods
   Future<String?> exportStudioVideo(Map<String, dynamic> recipe) async {
+    // Gene - Dec, 26, 2026: route Linux studio video export through LinuxMediaService
+    if (_isLinux) {
+      return _linuxMedia.exportStudioVideo(recipe);
+    }
     if (!(_isMacOS || _isWindows)) return null;
     try {
       final saved = await _channel.invokeMethod<String?>(
@@ -2319,6 +2452,10 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<String?> exportStudioGif(Map<String, dynamic> recipe) async {
+    // Gene - Dec, 26, 2026: route Linux studio GIF export through LinuxMediaService
+    if (_isLinux) {
+      return _linuxMedia.exportStudioGif(recipe);
+    }
     if (!(_isMacOS || _isWindows)) return null;
     try {
       final saved = await _channel.invokeMethod<String?>(
@@ -2333,6 +2470,11 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<void> cancelStudioExport() async {
+    // Gene - Dec, 26, 2026: route Linux studio export cancel through LinuxMediaService
+    if (_isLinux) {
+      await _linuxMedia.cancelStudioVideoExport();
+      return;
+    }
     if (!(_isMacOS || _isWindows)) return;
     try {
       await _channel.invokeMethod<void>('cancelStudioExport');

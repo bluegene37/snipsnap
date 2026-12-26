@@ -12,6 +12,7 @@ import '../native/rust_image_core.dart';
 import '../render_service.dart';
 import 'channel_ocr_engine.dart';
 import 'ocr_engine.dart';
+import 'tesseract_ocr_engine.dart';
 import 'unavailable_ocr_engine.dart';
 
 /// Runs OCR over a capture, cropping to a region when asked and caching
@@ -36,6 +37,10 @@ class OcrService {
   @visibleForTesting
   static bool? debugIsWindowsOverride;
 
+  // Gene - Dec, 26, 2026: let tests toggle Linux OCR engine selection on any host
+  @visibleForTesting
+  static bool? debugIsLinuxOverride;
+
   // bool get _useNativeRegionCrop =>
   //     debugUseNativeRegionCropOverride ??
   //     (Platform.isMacOS && engine is ChannelOcrEngine);
@@ -47,11 +52,23 @@ class OcrService {
 
   OcrService({OcrEngine? engine}) : engine = engine ?? _engineForPlatform();
 
+  // Gene - Dec, 26, 2026: route Linux to TesseractOcrEngine instead of UnavailableOcrEngine
+  // static OcrEngine _engineForPlatform() {
+  //   if (Platform.isMacOS || Platform.isWindows) return const ChannelOcrEngine();
+  //   return const UnavailableOcrEngine(
+  //     'Text extraction needs an OCR engine from the operating system, which '
+  //     'Linux does not provide. Available on macOS and Windows.',
+  //   );
+  // }
   static OcrEngine _engineForPlatform() {
-    if (Platform.isMacOS || Platform.isWindows) return const ChannelOcrEngine();
+    final isMac = debugIsMacOSOverride ?? Platform.isMacOS;
+    final isWin = debugIsWindowsOverride ?? Platform.isWindows;
+    final isLinux =
+        debugIsLinuxOverride ?? (Platform.isLinux && !isMac && !isWin);
+    if (isMac || isWin) return const ChannelOcrEngine();
+    if (isLinux) return const TesseractOcrEngine();
     return const UnavailableOcrEngine(
-      'Text extraction needs an OCR engine from the operating system, which '
-      'Linux does not provide. Available on macOS and Windows.',
+      'Text extraction is not available on this platform.',
     );
   }
 

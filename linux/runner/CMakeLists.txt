@@ -6,15 +6,35 @@ project(runner LANGUAGES CXX)
 # work.
 #
 # Any new source files that you add to the application should be added here.
+# Gene - Dec, 26, 2026: add linux_capture_plugin.cc and linux_pin_window.cc to runner target
+# add_executable(${BINARY_NAME}
+#   "main.cc"
+#   "my_application.cc"
+#   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
+# )
+# Gene - Dec, 26, 2026: add linux_quick_access_overlay.cc and linux_video_player.cc to runner target
+# add_executable(${BINARY_NAME}
+#   "main.cc"
+#   "my_application.cc"
+#   "linux_capture_plugin.cc"
+#   "linux_pin_window.cc"
+#   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
+# )
 add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
+  "linux_capture_plugin.cc"
+  "linux_pin_window.cc"
+  "linux_quick_access_overlay.cc"
+  "linux_video_player.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
 
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
+# Gene - Dec, 26, 2026: enable C++17 for Linux capture plugin
+target_compile_features(${BINARY_NAME} PRIVATE cxx_std_17)
 
 # Add preprocessor definitions for the application ID.
 add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
@@ -22,6 +42,8 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
+# Gene - Dec, 26, 2026: link pthread for runner
+target_link_libraries(${BINARY_NAME} PRIVATE pthread)
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 

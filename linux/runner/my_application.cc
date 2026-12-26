@@ -6,6 +6,8 @@
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+// Gene - Dec, 26, 2026: include native Linux capture and pin plugin
+#include "linux_capture_plugin.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -74,6 +76,8 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  // Gene - Dec, 26, 2026: register snipsnap/capture channel for main window and pin windows
+  LinuxCapturePluginRegister(view, window);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -113,6 +117,8 @@ static void my_application_shutdown(GApplication* application) {
   // MyApplication* self = MY_APPLICATION(object);
 
   // Perform any actions required at application shutdown.
+  // Gene - Dec, 26, 2026: dispose Linux capture plugin on shutdown
+  LinuxCapturePluginDispose();
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }
@@ -120,6 +126,8 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  // Gene - Dec, 26, 2026: dispose Linux capture plugin on object dispose
+  LinuxCapturePluginDispose();
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
