@@ -75,11 +75,18 @@ void main() {
     //   reason:
     //       'all five active capture/recording hotkeys must still be attempted',
     // );
+    // Gene - Dec, 26, 2026: bump expected capture hotkey count to 7 for repeatLastRegion
+    // expect(
+    //   calls.where((c) => c == 'register').length,
+    //   6,
+    //   reason:
+    //       'all six active capture/recording hotkeys must still be attempted',
+    // );
     expect(
       calls.where((c) => c == 'register').length,
-      6,
+      7,
       reason:
-          'all six active capture/recording hotkeys must still be attempted',
+          'all seven active capture/recording hotkeys must still be attempted',
     );
     expect(failed, isNotEmpty, reason: 'and the refusal is reported back');
   });

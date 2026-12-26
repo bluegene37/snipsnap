@@ -83,6 +83,19 @@ class OcrService {
 
   void clearCache() => _cache.clear();
 
+  // Gene - Dec, 26, 2026: run full-image OCR for quick-access cards and treat unavailable engines as errors
+  Future<OcrResult> extractText(String imagePath) async {
+    final avail = await availability();
+    if (!avail.available) {
+      return OcrResult.error(
+        avail.reason ?? 'Text extraction is not available on this system.',
+      );
+    }
+    final key = 'quick_access_$imagePath';
+    _cache.remove(key);
+    return recognizeCapture(imagePath: imagePath, cacheKey: key);
+  }
+
   /// Recognises text in [imagePath], optionally limited to [regionPx] in
   /// native image pixels.
   ///

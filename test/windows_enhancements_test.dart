@@ -280,7 +280,9 @@ void main() {
         final entries =
             (captureCalls.first.arguments as Map<dynamic, dynamic>)['entries']
                 as List<dynamic>;
-        expect(entries.length, 6);
+        // Gene - Dec, 26, 2026: bump expected Windows global hotkey count to 7 for repeatLastRegion
+        // expect(entries.length, 6);
+        expect(entries.length, 7);
 
         final encoded = const StandardMethodCodec().encodeMethodCall(
           const MethodCall('onGlobalHotKey', {'action': 'interactiveSnip'}),

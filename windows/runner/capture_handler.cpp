@@ -87,6 +87,8 @@
 #include "dxgi_capture.h"
 // Gene - Dec, 20, 2026: floating pin window helpers
 #include "pin_window.h"
+// Gene - Dec, 26, 2026: quick-access floating overlay manager
+#include "quick_access_overlay.h"
 #include "resource.h"
 #include "scrolling_capture_engine.h"
 #include "snipsnap_core.h"
@@ -191,6 +193,10 @@ constexpr UINT kTrayCmdScroll = 4004;
 constexpr UINT kTrayCmdRecord = 4005;
 constexpr UINT kTrayCmdToggleTray = 4006;
 constexpr UINT kTrayCmdQuit = 4007;
+// Gene - Dec, 26, 2026: tray menu id for Repeat Last Region and quick-access manager instance
+constexpr UINT kTrayCmdRepeatLast = 4008;
+
+std::unique_ptr<QuickAccessOverlayManager> g_quick_access_manager;
 
 HWND g_main_hwnd = nullptr;
 bool g_tray_registered = false;
@@ -557,12 +563,68 @@ void TriggerTrayAction(const std::string& action) {
   InvokeDartMethod("onGlobalHotKey", EncodableValue(args));
 }
 
+// Gene - Dec, 26, 2026: add Repeat Last Region item to Win32 tray menu
+// void ShowTrayContextMenu(HWND hwnd) {
+//   HMENU menu = ::CreatePopupMenu();
+//   if (!menu) return;
+//   ::AppendMenuW(menu, MF_STRING, kTrayCmdOpen, L"Open SnipSnap");
+//   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+//   ::AppendMenuW(menu, MF_STRING, kTrayCmdArea, L"Area Snip");
+//   ::AppendMenuW(menu, MF_STRING, kTrayCmdFull, L"Full Screen Snip");
+//   ::AppendMenuW(menu, MF_STRING, kTrayCmdScroll, L"Panoramic Scroll");
+//   ::AppendMenuW(menu, MF_STRING, kTrayCmdRecord, L"Record Area");
+//   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+//   UINT tray_flags =
+//       MF_STRING | (g_close_to_tray.load() ? MF_CHECKED : MF_UNCHECKED);
+//   ::AppendMenuW(menu, tray_flags, kTrayCmdToggleTray,
+//                 L"Keep in Tray on Close");
+//   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+//   ::AppendMenuW(menu, MF_STRING, kTrayCmdQuit, L"Quit SnipSnap");
+//
+//   POINT pt = {};
+//   ::GetCursorPos(&pt);
+//   ::SetForegroundWindow(hwnd);
+//   UINT cmd = static_cast<UINT>(
+//       ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+//                        pt.x, pt.y, 0, hwnd, nullptr));
+//   ::PostMessageW(hwnd, WM_NULL, 0, 0);
+//   ::DestroyMenu(menu);
+//
+//   switch (cmd) {
+//     case kTrayCmdOpen:
+//       SetMainWindowVisible(true);
+//       break;
+//     case kTrayCmdArea:
+//       TriggerTrayAction("interactiveSnip");
+//       break;
+//     case kTrayCmdFull:
+//       TriggerTrayAction("fullScreenSnip");
+//       break;
+//     case kTrayCmdScroll:
+//       TriggerTrayAction("scrollingSnip");
+//       break;
+//     case kTrayCmdRecord:
+//       TriggerTrayAction("recordArea");
+//       break;
+//     case kTrayCmdToggleTray:
+//       g_close_to_tray.store(!g_close_to_tray.load());
+//       break;
+//     case kTrayCmdQuit:
+//       g_force_quit.store(true);
+//       RemoveTrayIcon();
+//       ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+//       break;
+//     default:
+//       break;
+//   }
+// }
 void ShowTrayContextMenu(HWND hwnd) {
   HMENU menu = ::CreatePopupMenu();
   if (!menu) return;
   ::AppendMenuW(menu, MF_STRING, kTrayCmdOpen, L"Open SnipSnap");
   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   ::AppendMenuW(menu, MF_STRING, kTrayCmdArea, L"Area Snip");
+  ::AppendMenuW(menu, MF_STRING, kTrayCmdRepeatLast, L"Repeat Last Region");
   ::AppendMenuW(menu, MF_STRING, kTrayCmdFull, L"Full Screen Snip");
   ::AppendMenuW(menu, MF_STRING, kTrayCmdScroll, L"Panoramic Scroll");
   ::AppendMenuW(menu, MF_STRING, kTrayCmdRecord, L"Record Area");
@@ -589,6 +651,9 @@ void ShowTrayContextMenu(HWND hwnd) {
       break;
     case kTrayCmdArea:
       TriggerTrayAction("interactiveSnip");
+      break;
+    case kTrayCmdRepeatLast:
+      TriggerTrayAction("repeatLastRegion");
       break;
     case kTrayCmdFull:
       TriggerTrayAction("fullScreenSnip");
@@ -1581,6 +1646,9 @@ struct InteractiveOverlayState {
   RECT cursor_btn = {0, 0, 0, 0};
   RECT mode_snip_btn = {0, 0, 0, 0};
   HHOOK key_hook = nullptr;
+  // Gene - Dec, 26, 2026: track keepMainWindowHidden on interactive overlay state
+  // bool settled = false;
+  bool keep_main_window_hidden = false;
   bool settled = false;
 };
 
@@ -1772,7 +1840,70 @@ void FinishOverlayCancelled() {
   if (res) res->Success(EncodableValue());
 }
 
-// Gene - Dec, 01, 2026: Record native crash breadcrumbs across overlay capture settlement and PNG worker save.
+// Gene - Dec, 26, 2026: emit virtual-pixel onLastCaptureRegion and respect keep_main_window_hidden in SettleOverlayCapture
+// void SettleOverlayCapture(OverlayMonitorPane* pane, RECT r) {
+//   RecordCrashBreadcrumb("SettleOverlayCapture:enter");
+//   if (!pane || !pane->screen_bits) {
+//     FinishOverlayCancelled();
+//     return;
+//   }
+//   int rx = std::clamp(static_cast<int>(r.left), 0, pane->width);
+//   int ry = std::clamp(static_cast<int>(r.top), 0, pane->height);
+//   int rw = std::clamp(static_cast<int>(r.right - r.left), 0, pane->width - rx);
+//   int rh = std::clamp(static_cast<int>(r.bottom - r.top), 0, pane->height - ry);
+//   if (rw <= 0 || rh <= 0) {
+//     FinishOverlayCancelled();
+//     return;
+//   }
+//
+//   std::vector<uint8_t> cropped(static_cast<size_t>(rw) * rh * 4);
+//   size_t src_stride = static_cast<size_t>(pane->width) * 4;
+//   size_t dst_stride = static_cast<size_t>(rw) * 4;
+//   for (int row = 0; row < rh; ++row) {
+//     const uint8_t* s = pane->screen_bits +
+//                        static_cast<size_t>(ry + row) * src_stride +
+//                        static_cast<size_t>(rx) * 4;
+//     uint8_t* d = cropped.data() + static_cast<size_t>(row) * dst_stride;
+//     std::memcpy(d, s, dst_stride);
+//   }
+//   for (size_t i = 3; i < cropped.size(); i += 4) {
+//     cropped[i] = 0xFF;
+//   }
+//
+//   if (g_overlay.settled) return;
+//   g_overlay.settled = true;
+//   auto res = std::move(g_overlay.pending_result);
+//   std::wstring target_w = g_overlay.target_path;
+//   CloseInteractiveOverlay();
+//   RecordCrashBreadcrumb("SettleOverlayCapture:closed_overlay");
+//
+//   // Gene - Dec, 02, 2026: Track pending MethodResult on platform side.
+//   // std::shared_ptr<CaptureMethodResult> shared_res(res.release());
+//   PlatformSafeResult shared_res(std::move(res));
+//   std::thread([pixels = std::move(cropped), rw, rh, dst_stride, target_w,
+//                shared_res]() mutable {
+//     RecordCrashBreadcrumb("SettleOverlayCapture:save_start");
+//     HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+//     bool did_init = (co_hr == S_OK || co_hr == S_FALSE);
+//     bool ok = SaveBgraToPngFile(pixels.data(), rw, rh,
+//                                 static_cast<int>(dst_stride), target_w);
+//     if (did_init) {
+//       ::CoUninitialize();
+//     }
+//     RecordCrashBreadcrumb(ok ? "SettleOverlayCapture:save_ok"
+//                              : "SettleOverlayCapture:save_fail");
+//     std::string utf8_path = ok ? WideToUtf8(target_w) : std::string();
+//     PostToPlatformThread([shared_res, ok, utf8_path]() {
+//       RecordCrashBreadcrumb("SettleOverlayCapture:reply");
+//       if (!shared_res) return;
+//       if (ok) {
+//         shared_res->Success(EncodableValue(utf8_path));
+//       } else {
+//         shared_res->Success(EncodableValue());
+//       }
+//     });
+//   }).detach();
+// }
 void SettleOverlayCapture(OverlayMonitorPane* pane, RECT r) {
   RecordCrashBreadcrumb("SettleOverlayCapture:enter");
   if (!pane || !pane->screen_bits) {
@@ -1787,6 +1918,9 @@ void SettleOverlayCapture(OverlayMonitorPane* pane, RECT r) {
     FinishOverlayCancelled();
     return;
   }
+
+  const int virt_x = static_cast<int>(pane->screen_rect.left) + rx;
+  const int virt_y = static_cast<int>(pane->screen_rect.top) + ry;
 
   std::vector<uint8_t> cropped(static_cast<size_t>(rw) * rh * 4);
   size_t src_stride = static_cast<size_t>(pane->width) * 4;
@@ -1804,13 +1938,26 @@ void SettleOverlayCapture(OverlayMonitorPane* pane, RECT r) {
 
   if (g_overlay.settled) return;
   g_overlay.settled = true;
+  const bool keep_hidden = g_overlay.keep_main_window_hidden;
   auto res = std::move(g_overlay.pending_result);
   std::wstring target_w = g_overlay.target_path;
   CloseInteractiveOverlay();
   RecordCrashBreadcrumb("SettleOverlayCapture:closed_overlay");
 
-  // Gene - Dec, 02, 2026: Track pending MethodResult on platform side.
-  // std::shared_ptr<CaptureMethodResult> shared_res(res.release());
+  EncodableMap region_payload;
+  region_payload[EncodableValue("x")] =
+      EncodableValue(static_cast<double>(virt_x));
+  region_payload[EncodableValue("y")] =
+      EncodableValue(static_cast<double>(virt_y));
+  region_payload[EncodableValue("width")] =
+      EncodableValue(static_cast<double>(rw));
+  region_payload[EncodableValue("height")] =
+      EncodableValue(static_cast<double>(rh));
+  region_payload[EncodableValue("coordinateSpace")] =
+      EncodableValue(std::string("virtualPixels"));
+  InvokeDartMethod("onLastCaptureRegion", EncodableValue(region_payload));
+  (void)keep_hidden;
+
   PlatformSafeResult shared_res(std::move(res));
   std::thread([pixels = std::move(cropped), rw, rh, dst_stride, target_w,
                shared_res]() mutable {
@@ -2763,11 +2910,35 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
   return ::DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+// Gene - Dec, 26, 2026: accept keep_main_window_hidden in StartWin32InteractiveOverlay
+// void StartWin32InteractiveOverlay(
+//     const std::wstring& target_path, const std::string& initial_mode,
+//     int initial_fps, bool initial_record_mic,
+//     const std::string& initial_mic_id, bool initial_sys_audio,
+//     bool initial_cursor, bool initial_clicks,
+//     std::unique_ptr<CaptureMethodResult> result) {
+//   RecordCrashBreadcrumb("StartWin32InteractiveOverlay:enter");
+//   if (g_overlay.pending_result && !g_overlay.settled) {
+//     FinishOverlayCancelled();
+//   } else {
+//     CloseInteractiveOverlay();
+//   }
+//
+//   g_overlay = InteractiveOverlayState{};
+//   g_overlay.target_path = target_path;
+//   g_overlay.initial_mode = initial_mode;
+//   g_overlay.selected_fps = (initial_fps == 30) ? 30 : 60;
+//   g_overlay.record_mic = initial_record_mic;
+//   g_overlay.mic_device_id = initial_mic_id;
+//   g_overlay.record_sys_audio = initial_sys_audio;
+//   g_overlay.record_cursor = initial_cursor;
+//   g_overlay.highlight_clicks = initial_clicks;
+//   g_overlay.pending_result = std::move(result);
 void StartWin32InteractiveOverlay(
     const std::wstring& target_path, const std::string& initial_mode,
     int initial_fps, bool initial_record_mic,
     const std::string& initial_mic_id, bool initial_sys_audio,
-    bool initial_cursor, bool initial_clicks,
+    bool initial_cursor, bool initial_clicks, bool keep_main_window_hidden,
     std::unique_ptr<CaptureMethodResult> result) {
   RecordCrashBreadcrumb("StartWin32InteractiveOverlay:enter");
   if (g_overlay.pending_result && !g_overlay.settled) {
@@ -2785,6 +2956,7 @@ void StartWin32InteractiveOverlay(
   g_overlay.record_sys_audio = initial_sys_audio;
   g_overlay.record_cursor = initial_cursor;
   g_overlay.highlight_clicks = initial_clicks;
+  g_overlay.keep_main_window_hidden = keep_main_window_hidden;
   g_overlay.pending_result = std::move(result);
 
   if (initial_mode == "record") {
@@ -5896,6 +6068,14 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
   g_show_window_msg =
       ::RegisterWindowMessageW(L"dev.genexis.snipsnap.ShowWindow");
   InstallTrayIcon(g_main_hwnd);
+  // Gene - Dec, 26, 2026: create quick-access overlay manager and marshal actions via PostToPlatformThread
+  g_quick_access_manager = std::make_unique<QuickAccessOverlayManager>(
+      [](const std::string& id, const std::string& action) {
+        EncodableMap action_args;
+        action_args[EncodableValue("id")] = EncodableValue(id);
+        action_args[EncodableValue("action")] = EncodableValue(action);
+        InvokeDartMethod("onQuickAccessAction", EncodableValue(action_args));
+      });
   if (!g_audio_refresh_in_flight.exchange(true)) {
     EnumerateWindowsAudioDevicesWorker(nullptr, false);
   }
@@ -5980,9 +6160,29 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           return;
         }
 
+        // Gene - Dec, 26, 2026: sync theme change to active quick-access cards
+        // if (method == "setWindowTheme") {
+        //   SetMainWindowDarkMode(get_bool("darkMode", true));
+        //   result->Success(EncodableValue(true));
+        //   return;
+        // }
         if (method == "setWindowTheme") {
-          SetMainWindowDarkMode(get_bool("darkMode", true));
+          bool dark_mode = get_bool("darkMode", get_bool("isDark", true));
+          SetMainWindowDarkMode(dark_mode);
+          if (g_quick_access_manager) {
+            g_quick_access_manager->SetTheme(dark_mode);
+          }
           result->Success(EncodableValue(true));
+          return;
+        }
+
+        if (method == "isMainWindowFrontmost") {
+          HWND main_hwnd = FindMainAppHwnd();
+          bool frontmost = main_hwnd != nullptr && ::IsWindow(main_hwnd) &&
+                           ::IsWindowVisible(main_hwnd) &&
+                           !::IsIconic(main_hwnd) &&
+                           ::GetForegroundWindow() == main_hwnd;
+          result->Success(EncodableValue(frontmost));
           return;
         }
 
@@ -6129,6 +6329,29 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           return;
         }
 
+        // Gene - Dec, 26, 2026: parse keepMainWindowHidden in captureInteractive and validate virtual-screen bounds in captureRect
+        // if (method == "captureInteractive") {
+        //   RecordCrashBreadcrumb("captureInteractive:enter");
+        //   std::string target = get_str("targetPath");
+        //   std::string initial_mode = get_str("initialMode");
+        //   if (initial_mode.empty()) initial_mode = "capture";
+        //   if (target.empty()) {
+        //     result->Error("bad_args", "targetPath missing");
+        //     return;
+        //   }
+        //   int initial_fps = static_cast<int>(get_double("initialFps", 60.0));
+        //   bool initial_mic = get_bool("initialRecordMic", false);
+        //   std::string initial_mic_id = get_str("initialMicDeviceId");
+        //   bool initial_sys = get_bool("initialRecordSystemAudio", true);
+        //   bool initial_cursor = get_bool("initialRecordCursor", true);
+        //   bool initial_clicks = get_bool("initialHighlightClicks", true);
+        //
+        //   StartWin32InteractiveOverlay(
+        //       Utf8ToWide(target), initial_mode, initial_fps, initial_mic,
+        //       initial_mic_id, initial_sys, initial_cursor, initial_clicks,
+        //       std::move(result));
+        //   return;
+        // }
         if (method == "captureInteractive") {
           RecordCrashBreadcrumb("captureInteractive:enter");
           std::string target = get_str("targetPath");
@@ -6144,11 +6367,12 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           bool initial_sys = get_bool("initialRecordSystemAudio", true);
           bool initial_cursor = get_bool("initialRecordCursor", true);
           bool initial_clicks = get_bool("initialHighlightClicks", true);
+          bool keep_main_window_hidden = get_bool("keepMainWindowHidden", false);
 
           StartWin32InteractiveOverlay(
               Utf8ToWide(target), initial_mode, initial_fps, initial_mic,
               initial_mic_id, initial_sys, initial_cursor, initial_clicks,
-              std::move(result));
+              keep_main_window_hidden, std::move(result));
           return;
         }
 
@@ -6169,14 +6393,60 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
         //   }
         //   return;
         // }
+        // Gene - Dec, 26, 2026: return empty cleanly when captureRect is completely outside the virtual desktop
+        // if (method == "captureRect") {
+        //   int rx = static_cast<int>(std::round(get_double("x")));
+        //   int ry = static_cast<int>(std::round(get_double("y")));
+        //   int rw = static_cast<int>(std::round(get_double("width")));
+        //   int rh = static_cast<int>(std::round(get_double("height")));
+        //   std::vector<uint8_t> bgra;
+        //   if (rw > 0 && rh > 0 &&
+        //       CaptureRectFast(rx, ry, rw, rh, false, false, nullptr, &bgra)) {
+        //     PlatformSafeResult shared_res(std::move(result));
+        //     std::thread(
+        //         [pixels = std::move(bgra), rw, rh, shared_res]() mutable {
+        //           HRESULT co_hr =
+        //               ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        //           bool did_init = (co_hr == S_OK || co_hr == S_FALSE);
+        //           std::vector<uint8_t> png;
+        //           bool ok = EncodeBgraToPngBytes(pixels.data(), rw, rh, rw * 4,
+        //                                          &png);
+        //           if (did_init) ::CoUninitialize();
+        //           PostToPlatformThread(
+        //               [shared_res, ok, png = std::move(png)]() mutable {
+        //                 if (!shared_res) return;
+        //                 if (ok && !png.empty()) {
+        //                   shared_res->Success(EncodableValue(png));
+        //                 } else {
+        //                   shared_res->Success(EncodableValue());
+        //                 }
+        //               });
+        //         })
+        //         .detach();
+        //   } else {
+        //     result->Success(EncodableValue());
+        //   }
+        //   return;
+        // }
         if (method == "captureRect") {
           int rx = static_cast<int>(std::round(get_double("x")));
           int ry = static_cast<int>(std::round(get_double("y")));
           int rw = static_cast<int>(std::round(get_double("width")));
           int rh = static_cast<int>(std::round(get_double("height")));
+          const int vx = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+          const int vy = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+          const int vw = ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
+          const int vh = ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+          const RECT virt_rect = {vx, vy, vx + vw, vy + vh};
+          const RECT req_rect = {rx, ry, rx + rw, ry + rh};
+          RECT intersect = {};
+          if (rw <= 0 || rh <= 0 || vw <= 0 || vh <= 0 ||
+              !::IntersectRect(&intersect, &req_rect, &virt_rect)) {
+            result->Success(EncodableValue());
+            return;
+          }
           std::vector<uint8_t> bgra;
-          if (rw > 0 && rh > 0 &&
-              CaptureRectFast(rx, ry, rw, rh, false, false, nullptr, &bgra)) {
+          if (CaptureRectFast(rx, ry, rw, rh, false, false, nullptr, &bgra)) {
             PlatformSafeResult shared_res(std::move(result));
             std::thread(
                 [pixels = std::move(bgra), rw, rh, shared_res]() mutable {
@@ -7122,6 +7392,58 @@ void RegisterCaptureHandler(flutter::FlutterEngine* engine) {
           return;
         }
 
+        // Gene - Dec, 26, 2026: quick-access floating overlay MethodChannel handlers
+        if (method == "showQuickAccessOverlay") {
+          std::string id = get_str("id");
+          std::string image_path = get_str("imagePath");
+          if (id.empty() || image_path.empty() || !g_quick_access_manager) {
+            result->Success(EncodableValue(false));
+            return;
+          }
+          std::string title = get_str("title");
+          if (title.empty()) title = "SnipSnap Capture";
+          QuickAccessCardSpec spec;
+          spec.id = id;
+          spec.image_path = Utf8ToWide(image_path);
+          spec.title = Utf8ToWide(title);
+          spec.initial_badge = Utf8ToWide(get_str("initialBadge"));
+          spec.is_dark = get_bool("isDark", false);
+          spec.auto_dismiss_seconds =
+              static_cast<int>(get_int64("autoDismissSeconds", 8));
+          spec.max_visible_cards =
+              static_cast<int>(get_int64("maxVisibleCards", 3));
+          bool shown = g_quick_access_manager->ShowCard(spec);
+          result->Success(EncodableValue(shown));
+          return;
+        }
+
+        if (method == "dismissQuickAccessOverlay") {
+          std::string id = get_str("id");
+          if (g_quick_access_manager && !id.empty()) {
+            g_quick_access_manager->DismissCard(id, false);
+          }
+          result->Success(EncodableValue());
+          return;
+        }
+
+        if (method == "dismissAllQuickAccessOverlays") {
+          if (g_quick_access_manager) {
+            g_quick_access_manager->DismissAll(false);
+          }
+          result->Success(EncodableValue());
+          return;
+        }
+
+        if (method == "showQuickAccessFeedback") {
+          std::string id = get_str("id");
+          std::string message = get_str("message");
+          if (g_quick_access_manager && !id.empty() && !message.empty()) {
+            g_quick_access_manager->ShowFeedback(id, Utf8ToWide(message));
+          }
+          result->Success(EncodableValue());
+          return;
+        }
+
         result->NotImplemented();
       });
 }
@@ -7242,6 +7564,11 @@ void ShutdownCaptureHandler() {
   CloseInteractiveOverlay();
   // Gene - Dec, 20, 2026: destroy any open floating pin windows on shutdown
   CloseAllFloatingPinWindows();
+  // Gene - Dec, 26, 2026: dismiss open quick-access overlay cards on shutdown
+  if (g_quick_access_manager) {
+    g_quick_access_manager->DismissAll(false);
+    g_quick_access_manager.reset();
+  }
   // Gene - Nov, 20, 2026: Tear down active Windows scrolling capture engine before engine destruction.
   if (g_scrolling_engine) {
     g_scrolling_engine->Cancel();

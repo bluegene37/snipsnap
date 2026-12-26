@@ -33,6 +33,15 @@ class ShortcutService {
       ctrl: true,
       shift: true,
     ),
+    // Gene - Dec, 26, 2026: default global hotkey for Repeat Last Region
+    AppShortcutAction.repeatLastRegion: CustomShortcut(
+      action: AppShortcutAction.repeatLastRegion,
+      keyId: LogicalKeyboardKey.keyL.keyId,
+      keyLabel: 'L',
+      meta: Platform.isMacOS,
+      ctrl: !Platform.isMacOS,
+      shift: true,
+    ),
     // Gene - Oct, 27, 2026: Added default hotkey for scrollingSnip (Panoramic Snip).
     AppShortcutAction.scrollingSnip: CustomShortcut(
       action: AppShortcutAction.scrollingSnip,
@@ -431,8 +440,18 @@ class ShortcutService {
     return false;
   }
 
+  // Gene - Dec, 26, 2026: include repeatLastRegion in global capture hotkeys
+  // static bool _isCaptureHotKeyAction(AppShortcutAction action) {
+  //   return action == AppShortcutAction.interactiveSnip ||
+  //       action == AppShortcutAction.scrollingSnip ||
+  //       action == AppShortcutAction.fullScreenSnip ||
+  //       action == AppShortcutAction.timerSnip ||
+  //       action == AppShortcutAction.recordArea ||
+  //       action == AppShortcutAction.recordFullScreen;
+  // }
   static bool _isCaptureHotKeyAction(AppShortcutAction action) {
     return action == AppShortcutAction.interactiveSnip ||
+        action == AppShortcutAction.repeatLastRegion ||
         action == AppShortcutAction.scrollingSnip ||
         action == AppShortcutAction.fullScreenSnip ||
         action == AppShortcutAction.timerSnip ||

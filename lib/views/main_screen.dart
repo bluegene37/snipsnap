@@ -17,6 +17,8 @@ import '../models/app_shortcut.dart';
 // Gene - Dec, 26, 2026: import canvas framing model and preset service for live backdrop studio
 import '../models/canvas_framing.dart';
 import '../models/capture_item.dart';
+// Gene - Dec, 26, 2026: import LastCaptureRegion and Phase 2B services for repeat region and quick-access overlays
+import '../models/last_capture_region.dart';
 import '../models/tool_properties.dart';
 import '../services/batch_export_service.dart';
 import '../services/capture_service.dart';
@@ -25,9 +27,11 @@ import '../services/clipboard_service.dart';
 import '../services/crash_log_service.dart';
 import '../services/database_service.dart';
 import '../services/framing_preset_service.dart';
+import '../services/last_capture_region_service.dart';
 import '../services/ocr/ocr_engine.dart';
 import '../services/ocr/ocr_service.dart';
 import '../services/ocr_indexer_service.dart';
+import '../services/quick_access_overlay_service.dart';
 import '../services/render_service.dart';
 import '../services/shortcut_service.dart';
 import '../services/storage_service.dart';
@@ -752,6 +756,11 @@ class _MainScreenState extends State<MainScreen> {
 
   // Gene - Nov, 08, 2026: Added ScreenRecordingController and auto-copy after capture preference.
   late final ScreenRecordingController _recordingController;
+  // Gene - Dec, 26, 2026: own last-region and quick-access overlay services for Phase 2B
+  final LastCaptureRegionService _lastRegionService =
+      LastCaptureRegionService();
+  late final QuickAccessOverlayService _quickAccessOverlayService =
+      QuickAccessOverlayService(captureService: _captureService);
   bool _autoCopyAfterCapture = false;
   // Gene - Dec, 01, 2026: Show the blocking Screen Recording modal at most once per launch so subsequent clicks stay non-intrusive.
   bool _permissionDialogShownThisLaunch = false;
@@ -811,6 +820,14 @@ class _MainScreenState extends State<MainScreen> {
       },
     );
     unawaited(_recordingController.refreshAudioDevices());
+    // Gene - Dec, 26, 2026: wire native callbacks for last capture region and quick-access overlay actions
+    _captureService.setLastCaptureRegionCallback(
+      _handleLastCaptureRegionRecorded,
+    );
+    _captureService.setQuickAccessActionCallback(
+      _quickAccessOverlayService.handleNativeAction,
+    );
+    _quickAccessOverlayService.onAction = _handleQuickAccessAction;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _lifecycleListener = AppLifecycleListener(
@@ -915,6 +932,17 @@ class _MainScreenState extends State<MainScreen> {
   //   unawaited(_registerGlobalHotKeys());
   // }
   Future<void> _loadInitialPreferences() async {
+    // Gene - Dec, 26, 2026: load last region and quick-access overlay preferences at startup
+    // Old implementation:
+    // final results = await Future.wait<Object?>([
+    //   ShortcutService.loadShortcuts(),
+    //   DatabaseService.getSetting('theme_mode'),
+    //   DatabaseService.getSetting('auto_copy_after_capture'),
+    //   DatabaseService.getSetting('saved_colors'),
+    //   FramingPresetService.loadCustomPresets(),
+    //   FramingPresetService.loadDefaultCaptureFraming(),
+    //   OcrIndexerService.loadAutoIndexEnabled(),
+    // ]);
     final results = await Future.wait<Object?>([
       ShortcutService.loadShortcuts(),
       DatabaseService.getSetting('theme_mode'),
@@ -923,6 +951,8 @@ class _MainScreenState extends State<MainScreen> {
       FramingPresetService.loadCustomPresets(),
       FramingPresetService.loadDefaultCaptureFraming(),
       OcrIndexerService.loadAutoIndexEnabled(),
+      _lastRegionService.load(),
+      _quickAccessOverlayService.loadPreferences(),
     ]);
     if (!mounted) return;
 
@@ -1011,6 +1041,11 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   void dispose() {
+    // Gene - Dec, 26, 2026: dismiss active quick-access overlays and detach callbacks on teardown
+    unawaited(_quickAccessOverlayService.dismissAll());
+    _quickAccessOverlayService.onAction = null;
+    _captureService.setLastCaptureRegionCallback(null);
+    _captureService.setQuickAccessActionCallback(null);
     // Gene - Dec, 26, 2026: dispose OCR indexer queue on screen teardown
     _ocrIndexer.dispose();
     _recordingController.dispose();
@@ -1880,10 +1915,52 @@ class _MainScreenState extends State<MainScreen> {
   //       return _annotations.isNotEmpty ? _handleFlattenCanvas : null;
   //   }
   // }
+  // Gene - Dec, 26, 2026: add repeatLastRegion placeholder until Task 6 wires the handler
+  // VoidCallback? _getHandlerForAction(AppShortcutAction action) {
+  //   switch (action) {
+  //     case AppShortcutAction.interactiveSnip:
+  //       return _handleInteractiveCapture;
+  //     case AppShortcutAction.scrollingSnip:
+  //       return _handleScrollingCapture;
+  //     case AppShortcutAction.fullScreenSnip:
+  //       return _handleFullScreenCapture;
+  //     case AppShortcutAction.timerSnip:
+  //       return _handleTimerCapture;
+  //     case AppShortcutAction.recordArea:
+  //       return _handleRecordArea;
+  //     case AppShortcutAction.recordFullScreen:
+  //       return _handleRecordFullScreen;
+  //     case AppShortcutAction.openImage:
+  //       return _handleImportImage;
+  //     case AppShortcutAction.pasteImage:
+  //       return _handlePasteFromClipboard;
+  //     case AppShortcutAction.copyToClipboard:
+  //       return _handleCopyToClipboard;
+  //     case AppShortcutAction.saveAs:
+  //       return _handleSaveAs;
+  //     case AppShortcutAction.undo:
+  //       return _undoStack.isNotEmpty ? _undo : null;
+  //     case AppShortcutAction.redo:
+  //       return _redoStack.isNotEmpty ? _redo : null;
+  //     case AppShortcutAction.clearAnnotations:
+  //       return _annotations.isNotEmpty ? _clearAnnotations : null;
+  //     case AppShortcutAction.toggleHistory:
+  //       return () => setState(() => _isSidebarOpen = !_isSidebarOpen);
+  //     case AppShortcutAction.flattenCanvas:
+  //       return _annotations.isNotEmpty ? _handleFlattenCanvas : null;
+  //     case AppShortcutAction.pinToScreen:
+  //       return _handlePinToScreen;
+  //   }
+  // }
   VoidCallback? _getHandlerForAction(AppShortcutAction action) {
     switch (action) {
       case AppShortcutAction.interactiveSnip:
         return _handleInteractiveCapture;
+      // Gene - Dec, 26, 2026: wire repeatLastRegion shortcut action
+      // case AppShortcutAction.repeatLastRegion:
+      //   return null;
+      case AppShortcutAction.repeatLastRegion:
+        return _handleRepeatLastRegion;
       // Gene - Nov, 20, 2026: Re-enabled AppShortcutAction.scrollingSnip global hotkey dispatch.
       // Old implementation:
       // case AppShortcutAction.scrollingSnip:
@@ -3172,10 +3249,70 @@ class _MainScreenState extends State<MainScreen> {
   //   ...
   //   await _addCaptureFromPath(path);
   // }
-  Future<void> _handleInteractiveCapture() async {
+  // Gene - Dec, 26, 2026: route background still captures to quick-access overlay and keep frontmost captures in editor
+  // Old implementation:
+  // Future<void> _handleInteractiveCapture() async {
+  //   if (_isCapturing) return;
+  //   if (!await _ensureCapturePermission()) return;
+  //   // Gene - Dec, 01, 2026: Record capture flow breadcrumbs in memory / native ring buffer for post-capture crash diagnosis.
+  //   CrashLogService.recordBreadcrumb('interactiveCapture:start');
+  //   setState(() => _isCapturing = true);
+  //   final path = await _captureService.captureInteractive(
+  //     initialFps: _recordingController.fps,
+  //     initialRecordMic: _recordingController.recordMicrophone,
+  //     initialMicDeviceId: _recordingController.selectedMicrophoneId,
+  //     initialRecordSystemAudio: _recordingController.recordSystemAudio,
+  //     initialRecordCursor: _recordingController.recordCursor,
+  //     initialHighlightClicks: _recordingController.highlightClicks,
+  //   );
+  //   setState(() => _isCapturing = false);
+  //   if (path != null) {
+  //     if (path.startsWith('scrolling:')) {
+  //       CrashLogService.recordBreadcrumb('interactiveCapture:scrolling');
+  //       final parts = path.substring('scrolling:'.length).split(':');
+  //       if (parts.length == 4) {
+  //         final x = double.tryParse(parts[0]) ?? 0.0;
+  //         final y = double.tryParse(parts[1]) ?? 0.0;
+  //         final w = double.tryParse(parts[2]) ?? 800.0;
+  //         final h = double.tryParse(parts[3]) ?? 600.0;
+  //         await _captureService.setMainWindowVisible(false);
+  //         await Future<void>.delayed(
+  //           Duration(milliseconds: Platform.isWindows ? 30 : 80),
+  //         );
+  //         await _handleScrollingCapture(Rect.fromLTWH(x, y, w, h));
+  //       }
+  //       return;
+  //     }
+  //     if (path.startsWith('record:')) {
+  //       CrashLogService.recordBreadcrumb('interactiveCapture:record');
+  //       await _captureService.setMainWindowVisible(false);
+  //       await Future<void>.delayed(
+  //         Duration(milliseconds: Platform.isWindows ? 30 : 120),
+  //       );
+  //       await _startRecordingFromOverlayString(path);
+  //       return;
+  //     }
+  //     CrashLogService.recordBreadcrumb('interactiveCapture:addCapture');
+  //     await _addCaptureFromPath(path);
+  //     CrashLogService.recordBreadcrumb('interactiveCapture:addCapture_done');
+  //     if (Platform.isWindows) {
+  //       CrashLogService.recordBreadcrumb('interactiveCapture:showWindow');
+  //       unawaited(_captureService.setMainWindowVisible(true));
+  //     }
+  //   } else {
+  //     CrashLogService.recordBreadcrumb('interactiveCapture:cancelled');
+  //   }
+  // }
+  // Gene - Dec, 26, 2026: accept wasFrontmostOverride so off-screen repeat fallback preserves frontmost state
+  // Future<void> _handleInteractiveCapture() async {
+  Future<void> _handleInteractiveCapture({bool? wasFrontmostOverride}) async {
     if (_isCapturing) return;
     if (!await _ensureCapturePermission()) return;
-    // Gene - Dec, 01, 2026: Record capture flow breadcrumbs in memory / native ring buffer for post-capture crash diagnosis.
+    if (!mounted) return;
+    // final wasFrontmost = await _captureService.isMainWindowFrontmost();
+    final wasFrontmost =
+        wasFrontmostOverride ?? await _captureService.isMainWindowFrontmost();
+    if (!mounted) return;
     CrashLogService.recordBreadcrumb('interactiveCapture:start');
     setState(() => _isCapturing = true);
     final path = await _captureService.captureInteractive(
@@ -3185,8 +3322,10 @@ class _MainScreenState extends State<MainScreen> {
       initialRecordSystemAudio: _recordingController.recordSystemAudio,
       initialRecordCursor: _recordingController.recordCursor,
       initialHighlightClicks: _recordingController.highlightClicks,
+      keepMainWindowHidden: !wasFrontmost && _quickAccessOverlayService.enabled,
     );
-    setState(() => _isCapturing = false);
+    if (mounted) setState(() => _isCapturing = false);
+    if (!mounted) return;
     if (path != null) {
       if (path.startsWith('scrolling:')) {
         CrashLogService.recordBreadcrumb('interactiveCapture:scrolling');
@@ -3200,7 +3339,11 @@ class _MainScreenState extends State<MainScreen> {
           await Future<void>.delayed(
             Duration(milliseconds: Platform.isWindows ? 30 : 80),
           );
-          await _handleScrollingCapture(Rect.fromLTWH(x, y, w, h));
+          await _handleScrollingCapture(
+            Rect.fromLTWH(x, y, w, h),
+            null,
+            wasFrontmost,
+          );
         }
         return;
       }
@@ -3214,15 +3357,251 @@ class _MainScreenState extends State<MainScreen> {
         return;
       }
       CrashLogService.recordBreadcrumb('interactiveCapture:addCapture');
-      await _addCaptureFromPath(path);
+      final created = await _addCaptureFromPath(
+        path,
+        selectInEditor: wasFrontmost || !_quickAccessOverlayService.enabled,
+      );
       CrashLogService.recordBreadcrumb('interactiveCapture:addCapture_done');
-      if (Platform.isWindows) {
-        CrashLogService.recordBreadcrumb('interactiveCapture:showWindow');
-        unawaited(_captureService.setMainWindowVisible(true));
-      }
+      await _routeStillCapturePresentation(created, wasFrontmost: wasFrontmost);
     } else {
       CrashLogService.recordBreadcrumb('interactiveCapture:cancelled');
     }
+  }
+
+  void _handleLastCaptureRegionRecorded(LastCaptureRegion region) {
+    unawaited(_lastRegionService.record(region));
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _handleRepeatLastRegion() async {
+    if (_isCapturing) return;
+    if (!await _ensureCapturePermission()) return;
+    if (!mounted) return;
+    final region =
+        _lastRegionService.current ?? await _lastRegionService.load();
+    if (!mounted) return;
+    if (region == null || !region.isValid) {
+      _showToast('No previous region saved. Drag to select an area.');
+      await _handleInteractiveCapture();
+      return;
+    }
+
+    final wasFrontmost = await _captureService.isMainWindowFrontmost();
+    if (!mounted) return;
+    setState(() => _isCapturing = true);
+    if (wasFrontmost) {
+      await _captureService.setMainWindowVisible(false);
+      await Future<void>.delayed(
+        Duration(milliseconds: Platform.isWindows ? 40 : 120),
+      );
+    }
+    final path = await _captureService.captureRegionToFile(region);
+    if (mounted) setState(() => _isCapturing = false);
+    if (!mounted) return;
+    if (path == null) {
+      // Gene - Dec, 26, 2026: wait for window restore and keep frontmost state on fallback snip
+      // if (wasFrontmost) {
+      //   unawaited(_captureService.setMainWindowVisible(true));
+      // }
+      // _showToast('Previous region is off-screen. Drag to select a new area.');
+      // await _handleInteractiveCapture();
+      if (wasFrontmost) {
+        await _captureService.setMainWindowVisible(true);
+        if (!mounted) return;
+      }
+      _showToast('Previous region is off-screen. Drag to select a new area.');
+      await _handleInteractiveCapture(wasFrontmostOverride: wasFrontmost);
+      return;
+    }
+
+    final created = await _addCaptureFromPath(
+      path,
+      selectInEditor: wasFrontmost || !_quickAccessOverlayService.enabled,
+    );
+    await _routeStillCapturePresentation(created, wasFrontmost: wasFrontmost);
+  }
+
+  Future<void> _routeStillCapturePresentation(
+    CaptureItem? item, {
+    required bool wasFrontmost,
+  }) async {
+    if (!mounted) return;
+    if (item != null && !wasFrontmost && _quickAccessOverlayService.enabled) {
+      final darkTheme = _theme.isDark;
+      final shown = await _quickAccessOverlayService.showCard(
+        id: item.id,
+        imagePath: item.filePath,
+        title: item.title,
+        isDark: darkTheme,
+        initialBadge: _autoCopyAfterCapture ? 'Copied' : null,
+      );
+      if (shown) {
+        return;
+      }
+    }
+    if (!mounted) return;
+    if (item != null && _activeCapture?.id != item.id) {
+      _selectCaptureItem(item);
+    }
+    unawaited(_captureService.setMainWindowVisible(true));
+  }
+
+  Future<CaptureItem?> _resolveCaptureById(String id) async {
+    // Gene - Dec, 26, 2026: prefer _activeCapture first so live framing and metadata are kept
+    if (_activeCapture?.id == id) return _activeCapture;
+    for (final c in _captures) {
+      if (c.id == id) return c;
+    }
+    // if (_activeCapture?.id == id) return _activeCapture;
+    if (_lastPersist != null) {
+      await _lastPersist;
+    }
+    return DatabaseService.loadCaptureByIdFromDb(id);
+  }
+
+  Future<Uint8List?> _renderBytesForQuickAccess(CaptureItem item) async {
+    if (item.isVideo) return null;
+    final hasLiveFraming = item.framing?.enabled == true;
+    final anns = item.id == _activeCapture?.id
+        ? _annotations
+        : item.annotations;
+    if (!hasLiveFraming && anns.isEmpty) {
+      if (File(item.filePath).existsSync()) {
+        return File(item.filePath).readAsBytes();
+      }
+      return null;
+    }
+    if (hasLiveFraming ||
+        (anns.isNotEmpty && !item.annotationsNeedConversion)) {
+      try {
+        Color? edgeColor = item.id == _activeCapture?.id
+            ? _activeSampledEdgeColor
+            : null;
+        if (edgeColor == null && hasLiveFraming && item.framing!.inset > 0) {
+          final decoded = await RenderService.decodeImageFile(item.filePath);
+          if (decoded != null) {
+            try {
+              edgeColor = await FramingEdgeSampler.sampleFromUiImage(decoded);
+            } finally {
+              decoded.dispose();
+            }
+          }
+        }
+        final rendered = await RenderService.renderFlattenedPng(
+          imagePath: item.filePath,
+          annotations: item.annotationsNeedConversion ? const [] : anns,
+          canvasSize: _canvasSize,
+          framing: hasLiveFraming ? item.framing : null,
+          autoEdgeColor: edgeColor,
+        );
+        if (rendered != null) return rendered;
+      } catch (e) {
+        debugPrint('SnipSnap quick-access render fallback: $e');
+      }
+    }
+    if (File(item.filePath).existsSync()) {
+      return File(item.filePath).readAsBytes();
+    }
+    return null;
+  }
+
+  Future<void> _handleQuickAccessAction(
+    String id,
+    QuickAccessAction action,
+  ) async {
+    switch (action) {
+      case QuickAccessAction.copy:
+        final item = await _resolveCaptureById(id);
+        if (!mounted || item == null) return;
+        if (item.isVideo) {
+          final ok = await ClipboardService.copyFileToClipboard(item.filePath);
+          if (ok) {
+            unawaited(_quickAccessOverlayService.showFeedback(id, 'Copied'));
+          }
+          return;
+        }
+        final bytes = await _renderBytesForQuickAccess(item);
+        if (!mounted || bytes == null || bytes.isEmpty) return;
+        final ok = await ClipboardService.copyImageBytesToClipboard(bytes);
+        if (ok) {
+          unawaited(_quickAccessOverlayService.showFeedback(id, 'Copied'));
+        }
+      case QuickAccessAction.edit:
+        unawaited(_quickAccessOverlayService.dismissCard(id));
+        final item = await _resolveCaptureById(id);
+        if (!mounted || item == null) return;
+        _selectCaptureItem(item);
+        await _captureService.setMainWindowVisible(true);
+      case QuickAccessAction.pin:
+        final item = await _resolveCaptureById(id);
+        if (!mounted || item == null || item.isVideo) return;
+        final bytes = await _renderBytesForQuickAccess(item);
+        if (!mounted || bytes == null || bytes.isEmpty) return;
+        await _captureService.pinImageToScreen(
+          pngBytes: bytes,
+          title: item.title,
+        );
+        if (!mounted) return;
+        unawaited(_quickAccessOverlayService.dismissCard(id));
+      case QuickAccessAction.ocr:
+        final item = await _resolveCaptureById(id);
+        if (!mounted || item == null || item.isVideo) return;
+        final result = await _ocrService.extractText(item.filePath);
+        if (!mounted) return;
+        if (!result.hasError) {
+          final text = result.plainText.trim();
+          if (_lastPersist != null) {
+            await _lastPersist;
+          }
+          await DatabaseService.updateCaptureOcrText(item.id, text);
+          _handleCaptureOcrIndexed(item.id, text);
+          if (text.isNotEmpty) {
+            await Clipboard.setData(ClipboardData(text: text));
+            unawaited(
+              _quickAccessOverlayService.showFeedback(id, 'Text copied'),
+            );
+          } else {
+            unawaited(
+              _quickAccessOverlayService.showFeedback(id, 'No text found'),
+            );
+          }
+        } else {
+          unawaited(
+            _quickAccessOverlayService.showFeedback(id, 'OCR unavailable'),
+          );
+        }
+      case QuickAccessAction.save:
+        unawaited(_quickAccessOverlayService.dismissCard(id));
+        final item = await _resolveCaptureById(id);
+        if (!mounted || item == null) return;
+        _selectCaptureItem(item);
+        await _captureService.setMainWindowVisible(true);
+        if (!mounted) return;
+        await _handleSaveAs();
+      case QuickAccessAction.dismissed:
+        break;
+    }
+  }
+
+  Future<void> _handleToggleQuickAccessOverlay(bool next) async {
+    await _quickAccessOverlayService.setEnabled(next);
+    if (!mounted) return;
+    setState(() {});
+    _showToast(
+      next ? 'Quick-Access Overlay enabled' : 'Quick-Access Overlay disabled',
+    );
+  }
+
+  Future<void> _handleCycleQuickAccessAutoDismiss() async {
+    final nextSeconds = _quickAccessOverlayService.nextAutoDismissSeconds();
+    await _quickAccessOverlayService.setAutoDismissSeconds(nextSeconds);
+    if (!mounted) return;
+    setState(() {});
+    _showToast(
+      'Overlay auto-dismiss: ${_quickAccessOverlayService.autoDismissLabel}',
+    );
   }
 
   // Gene - Nov, 13, 2026: Parse extended Snagit pre-recording overlay config, auto-hide/restore SnipSnap window, run 3-2-1 countdown, and support in-place Cut/Trim + Undo/Save Copy + Animated GIF export.
@@ -4327,31 +4706,33 @@ class _MainScreenState extends State<MainScreen> {
   //     await _addCaptureFromPath(path);
   //   }
   // }
-  Future<void> _handleFullScreenCapture() async {
-    if (_isCapturing) return;
-    if (!await _ensureCapturePermission()) return;
-    // Gene - Dec, 01, 2026: Record capture flow breadcrumbs in memory / native ring buffer.
-    CrashLogService.recordBreadcrumb('fullScreenCapture:start');
-    setState(() => _isCapturing = true);
-    final path = await _captureService.captureFullScreen();
-    setState(() => _isCapturing = false);
-    if (path != null) {
-      CrashLogService.recordBreadcrumb('fullScreenCapture:addCapture');
-      await _addCaptureFromPath(path);
-      CrashLogService.recordBreadcrumb('fullScreenCapture:addCapture_done');
-      if (Platform.isWindows) {
-        CrashLogService.recordBreadcrumb('fullScreenCapture:showWindow');
-        unawaited(_captureService.setMainWindowVisible(true));
-      }
-    } else {
-      CrashLogService.recordBreadcrumb('fullScreenCapture:failed');
-    }
-  }
-
-  // Gene - Dec, 02, 2026: Guard overlapping timer captures, verify mounted across async gap, and restore main window on Windows after tray-triggered timer captures.
+  // Gene - Dec, 26, 2026: route full-screen and timer captures through still presentation helper
   // Old implementation:
-  // Future<void> _handleTimerCapture() async {
+  // Future<void> _handleFullScreenCapture() async {
+  //   if (_isCapturing) return;
   //   if (!await _ensureCapturePermission()) return;
+  //   // Gene - Dec, 01, 2026: Record capture flow breadcrumbs in memory / native ring buffer.
+  //   CrashLogService.recordBreadcrumb('fullScreenCapture:start');
+  //   setState(() => _isCapturing = true);
+  //   final path = await _captureService.captureFullScreen();
+  //   setState(() => _isCapturing = false);
+  //   if (path != null) {
+  //     CrashLogService.recordBreadcrumb('fullScreenCapture:addCapture');
+  //     await _addCaptureFromPath(path);
+  //     CrashLogService.recordBreadcrumb('fullScreenCapture:addCapture_done');
+  //     if (Platform.isWindows) {
+  //       CrashLogService.recordBreadcrumb('fullScreenCapture:showWindow');
+  //       unawaited(_captureService.setMainWindowVisible(true));
+  //     }
+  //   } else {
+  //     CrashLogService.recordBreadcrumb('fullScreenCapture:failed');
+  //   }
+  // }
+  //
+  // Future<void> _handleTimerCapture() async {
+  //   if (_isCapturing) return;
+  //   if (!await _ensureCapturePermission()) return;
+  //   if (!mounted) return;
   //   setState(() => _isCapturing = true);
   //   final t = _theme;
   //   _scaffoldMessengerKey.currentState?.showSnackBar(
@@ -4365,14 +4746,43 @@ class _MainScreenState extends State<MainScreen> {
   //     ),
   //   );
   //   final path = await _captureService.captureTimer(3);
-  //   setState(() => _isCapturing = false);
+  //   if (mounted) setState(() => _isCapturing = false);
   //   if (path != null) {
   //     await _addCaptureFromPath(path);
+  //     if (Platform.isWindows) {
+  //       unawaited(_captureService.setMainWindowVisible(true));
+  //     }
   //   }
   // }
+  Future<void> _handleFullScreenCapture() async {
+    if (_isCapturing) return;
+    if (!await _ensureCapturePermission()) return;
+    if (!mounted) return;
+    final wasFrontmost = await _captureService.isMainWindowFrontmost();
+    if (!mounted) return;
+    CrashLogService.recordBreadcrumb('fullScreenCapture:start');
+    setState(() => _isCapturing = true);
+    final path = await _captureService.captureFullScreen();
+    if (mounted) setState(() => _isCapturing = false);
+    if (!mounted) return;
+    if (path != null) {
+      CrashLogService.recordBreadcrumb('fullScreenCapture:addCapture');
+      final created = await _addCaptureFromPath(
+        path,
+        selectInEditor: wasFrontmost || !_quickAccessOverlayService.enabled,
+      );
+      CrashLogService.recordBreadcrumb('fullScreenCapture:addCapture_done');
+      await _routeStillCapturePresentation(created, wasFrontmost: wasFrontmost);
+    } else {
+      CrashLogService.recordBreadcrumb('fullScreenCapture:failed');
+    }
+  }
+
   Future<void> _handleTimerCapture() async {
     if (_isCapturing) return;
     if (!await _ensureCapturePermission()) return;
+    if (!mounted) return;
+    final wasFrontmost = await _captureService.isMainWindowFrontmost();
     if (!mounted) return;
     setState(() => _isCapturing = true);
     final t = _theme;
@@ -4388,11 +4798,13 @@ class _MainScreenState extends State<MainScreen> {
     );
     final path = await _captureService.captureTimer(3);
     if (mounted) setState(() => _isCapturing = false);
+    if (!mounted) return;
     if (path != null) {
-      await _addCaptureFromPath(path);
-      if (Platform.isWindows) {
-        unawaited(_captureService.setMainWindowVisible(true));
-      }
+      final created = await _addCaptureFromPath(
+        path,
+        selectInEditor: wasFrontmost || !_quickAccessOverlayService.enabled,
+      );
+      await _routeStillCapturePresentation(created, wasFrontmost: wasFrontmost);
     }
   }
 
@@ -4526,13 +4938,142 @@ class _MainScreenState extends State<MainScreen> {
   // }
 
   // Gene - Nov, 20, 2026: Production scrolling capture orchestration (native Rust engine on macOS/Windows, O(N) strip session on Linux/fallback).
+  // Gene - Dec, 26, 2026: accept and route wasFrontmost into still capture presentation on scrolling completion
+  // Old implementation:
+  // Future<void> _handleScrollingCapture([
+  //   Rect? initialRect,
+  //   ScrollingCaptureController? customController,
+  // ]) async {
+  //   if (_isCapturing) return;
+  //   if (!await _ensureCapturePermission()) return;
+  //   if (!mounted) return;
+  //
+  //   Rect? region = initialRect;
+  //   if (region == null) {
+  //     setState(() => _isCapturing = true);
+  //     final overlayResult = await _captureService.captureInteractive(
+  //       initialMode: 'scrolling',
+  //       initialFps: _recordingController.fps,
+  //       initialRecordMic: _recordingController.recordMicrophone,
+  //       initialMicDeviceId: _recordingController.selectedMicrophoneId,
+  //       initialRecordSystemAudio: _recordingController.recordSystemAudio,
+  //       initialRecordCursor: _recordingController.recordCursor,
+  //       initialHighlightClicks: _recordingController.highlightClicks,
+  //     );
+  //     if (mounted) setState(() => _isCapturing = false);
+  //     if (overlayResult == null) return;
+  //
+  //     if (overlayResult.startsWith('scrolling:')) {
+  //       final parts = overlayResult.substring('scrolling:'.length).split(':');
+  //       if (parts.length == 4) {
+  //         final x = double.tryParse(parts[0]) ?? 0.0;
+  //         final y = double.tryParse(parts[1]) ?? 0.0;
+  //         final w = double.tryParse(parts[2]) ?? 800.0;
+  //         final h = double.tryParse(parts[3]) ?? 600.0;
+  //         region = Rect.fromLTWH(x, y, w, h);
+  //         await _captureService.setMainWindowVisible(false);
+  //         await Future<void>.delayed(
+  //           Duration(milliseconds: Platform.isWindows ? 30 : 80),
+  //         );
+  //       }
+  //     } else if (overlayResult.startsWith('record:')) {
+  //       await _captureService.setMainWindowVisible(false);
+  //       await Future<void>.delayed(
+  //         Duration(milliseconds: Platform.isWindows ? 30 : 120),
+  //       );
+  //       await _startRecordingFromOverlayString(overlayResult);
+  //       return;
+  //     } else {
+  //       await _addCaptureFromPath(overlayResult);
+  //       if (Platform.isWindows) {
+  //         unawaited(_captureService.setMainWindowVisible(true));
+  //       }
+  //       return;
+  //     }
+  //   }
+  //
+  //   if (region == null || !mounted) return;
+  //
+  //   final useNative =
+  //       customController == null &&
+  //       ScrollingCaptureController.supportsNativeRustEngine;
+  //   final controller =
+  //       customController ??
+  //       ScrollingCaptureController(
+  //         captureService: _captureService,
+  //         useNativeEngine: useNative,
+  //       );
+  //   setState(() {
+  //     _scrollingController = controller;
+  //     _isCapturing = true;
+  //   });
+  //
+  //   try {
+  //     final dpr = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
+  //     await controller.startCapture(
+  //       viewportRect: region,
+  //       devicePixelRatio: dpr,
+  //       maxDimension: 16000,
+  //       axisMode: 0,
+  //     );
+  //
+  //     if (controller.status == ScrollingCaptureStatus.cancelled) {
+  //       if (useNative) {
+  //         await _captureService.setMainWindowVisible(true);
+  //       }
+  //       if (mounted && controller.warningMessage != null) {
+  //         _showToast(controller.warningMessage!);
+  //       }
+  //       return;
+  //     }
+  //
+  //     String? resultPath;
+  //     if (useNative) {
+  //       resultPath = await controller.waitForNativeCompletion();
+  //       await _captureService.setMainWindowVisible(true);
+  //     } else {
+  //       final completer = Completer<String?>();
+  //       _scrollingCompleter = completer;
+  //       resultPath = await completer.future;
+  //     }
+  //
+  //     if (resultPath != null && mounted) {
+  //       if (controller.warningMessage != null) {
+  //         _showToast(controller.warningMessage!);
+  //       }
+  //       await _addCaptureFromPath(resultPath);
+  //     } else if (mounted && controller.warningMessage != null) {
+  //       _showToast(controller.warningMessage!);
+  //     }
+  //   } catch (e) {
+  //     debugPrint('SnipSnap scrolling capture error: $e');
+  //     if (useNative) {
+  //       await _captureService.setMainWindowVisible(true);
+  //     }
+  //   } finally {
+  //     controller.dispose();
+  //     if (mounted) {
+  //       setState(() {
+  //         if (identical(_scrollingController, controller)) {
+  //           _scrollingController = null;
+  //         }
+  //         _scrollingCompleter = null;
+  //         _isCapturing = false;
+  //       });
+  //     }
+  //   }
+  // }
   Future<void> _handleScrollingCapture([
     Rect? initialRect,
     ScrollingCaptureController? customController,
+    bool? wasFrontmost,
   ]) async {
-    // Gene - Nov, 24, 2026: Guard re-entrant capture and pass initialMode: 'scrolling' so overlay defaults to Start Scroll + surfaces main window on Windows.
     if (_isCapturing) return;
     if (!await _ensureCapturePermission()) return;
+    if (!mounted) return;
+
+    final effectiveWasFrontmost =
+        wasFrontmost ?? await _captureService.isMainWindowFrontmost();
     if (!mounted) return;
 
     Rect? region = initialRect;
@@ -4546,9 +5087,11 @@ class _MainScreenState extends State<MainScreen> {
         initialRecordSystemAudio: _recordingController.recordSystemAudio,
         initialRecordCursor: _recordingController.recordCursor,
         initialHighlightClicks: _recordingController.highlightClicks,
+        keepMainWindowHidden:
+            !effectiveWasFrontmost && _quickAccessOverlayService.enabled,
       );
       if (mounted) setState(() => _isCapturing = false);
-      if (overlayResult == null) return;
+      if (!mounted || overlayResult == null) return;
 
       if (overlayResult.startsWith('scrolling:')) {
         final parts = overlayResult.substring('scrolling:'.length).split(':');
@@ -4571,10 +5114,15 @@ class _MainScreenState extends State<MainScreen> {
         await _startRecordingFromOverlayString(overlayResult);
         return;
       } else {
-        await _addCaptureFromPath(overlayResult);
-        if (Platform.isWindows) {
-          unawaited(_captureService.setMainWindowVisible(true));
-        }
+        final created = await _addCaptureFromPath(
+          overlayResult,
+          selectInEditor:
+              effectiveWasFrontmost || !_quickAccessOverlayService.enabled,
+        );
+        await _routeStillCapturePresentation(
+          created,
+          wasFrontmost: effectiveWasFrontmost,
+        );
         return;
       }
     }
@@ -4605,7 +5153,7 @@ class _MainScreenState extends State<MainScreen> {
       );
 
       if (controller.status == ScrollingCaptureStatus.cancelled) {
-        if (useNative) {
+        if (useNative && effectiveWasFrontmost) {
           await _captureService.setMainWindowVisible(true);
         }
         if (mounted && controller.warningMessage != null) {
@@ -4617,7 +5165,6 @@ class _MainScreenState extends State<MainScreen> {
       String? resultPath;
       if (useNative) {
         resultPath = await controller.waitForNativeCompletion();
-        await _captureService.setMainWindowVisible(true);
       } else {
         final completer = Completer<String?>();
         _scrollingCompleter = completer;
@@ -4628,13 +5175,26 @@ class _MainScreenState extends State<MainScreen> {
         if (controller.warningMessage != null) {
           _showToast(controller.warningMessage!);
         }
-        await _addCaptureFromPath(resultPath);
-      } else if (mounted && controller.warningMessage != null) {
-        _showToast(controller.warningMessage!);
+        final created = await _addCaptureFromPath(
+          resultPath,
+          selectInEditor:
+              effectiveWasFrontmost || !_quickAccessOverlayService.enabled,
+        );
+        await _routeStillCapturePresentation(
+          created,
+          wasFrontmost: effectiveWasFrontmost,
+        );
+      } else {
+        if (useNative && effectiveWasFrontmost) {
+          await _captureService.setMainWindowVisible(true);
+        }
+        if (mounted && controller.warningMessage != null) {
+          _showToast(controller.warningMessage!);
+        }
       }
     } catch (e) {
       debugPrint('SnipSnap scrolling capture error: $e');
-      if (useNative) {
+      if (useNative && effectiveWasFrontmost) {
         await _captureService.setMainWindowVisible(true);
       }
     } finally {
@@ -4693,7 +5253,61 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _addCaptureFromPath(String path) async {
+  // Gene - Dec, 26, 2026: return created CaptureItem and allow adding background captures without replacing active editor state
+  // Old implementation:
+  // Future<void> _addCaptureFromPath(String path) async {
+  //   CrashLogService.recordBreadcrumb('addCapture:enter');
+  //   _syncCurrentCaptureAnnotations();
+  //   _flushPendingFramingBeforeSwitch();
+  //   int width = 0;
+  //   int height = 0;
+  //   try {
+  //     final dims = await ImageHeaderParser.readDimensions(path);
+  //     if (dims != null) {
+  //       width = dims.width;
+  //       height = dims.height;
+  //     }
+  //     CrashLogService.recordBreadcrumb('addCapture:dims_${width}x$height');
+  //   } catch (e) {
+  //     debugPrint('SnipSnap dimension read error: $e');
+  //   }
+  //   final now = DateTime.now();
+  //   final newItem = CaptureItem(
+  //     id: '${now.millisecondsSinceEpoch}_${_captures.length}',
+  //     filePath: path,
+  //     title:
+  //         'Snap ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}',
+  //     createdAt: now,
+  //     width: width,
+  //     height: height,
+  //     framing: _applyDefaultFramingToNewCaptures
+  //         ? _defaultCaptureFraming
+  //         : null,
+  //   );
+  //   CrashLogService.recordBreadcrumb('addCapture:setState');
+  //   setState(() {
+  //     _resetOcr();
+  //     _activeSampledEdgeColor = null;
+  //     _backdropImageMissing = false;
+  //     _captures.insert(0, newItem);
+  //     _historyDbOffset++;
+  //     _activeCapture = newItem;
+  //     _annotations = [];
+  //     _undoStack.clear();
+  //     _redoStack.clear();
+  //     _stepCounter = 1;
+  //     _zoomScale = 1.0;
+  //     _maxZoomScale = 4.0;
+  //   });
+  //   CrashLogService.recordBreadcrumb('addCapture:saveDb');
+  //   _lastPersist = StorageService.saveCaptureItem(newItem);
+  //   unawaited(_lastPersist);
+  //   unawaited(DatabaseService.setSetting('active_capture_id', newItem.id));
+  //   _ocrIndexer.enqueueCapture(newItem, onIndexed: _handleCaptureOcrIndexed);
+  Future<CaptureItem?> _addCaptureFromPath(
+    String path, {
+    bool selectInEditor = true,
+  }) async {
     // Gene - Dec, 01, 2026: Record lightweight post-capture milestones for crash diagnostics.
     CrashLogService.recordBreadcrumb('addCapture:enter');
     // Gene - Dec, 26, 2026: flush pending framing/annotation saves, attach default framing, and reset backdrop transient state
@@ -4705,16 +5319,6 @@ class _MainScreenState extends State<MainScreen> {
     int width = 0;
     int height = 0;
     try {
-      // Gene - Nov, 08, 2026: Use fast ImageHeaderParser instead of full image decode on capture addition.
-      // Old implementation:
-      // final decoded = await compute(
-      //   img.decodeImage,
-      //   await File(path).readAsBytes(),
-      // );
-      // if (decoded != null) {
-      //   width = decoded.width;
-      //   height = decoded.height;
-      // }
       final dims = await ImageHeaderParser.readDimensions(path);
       if (dims != null) {
         width = dims.width;
@@ -4725,16 +5329,8 @@ class _MainScreenState extends State<MainScreen> {
       debugPrint('SnipSnap dimension read error: $e');
     }
 
+    if (!mounted) return null;
     final now = DateTime.now();
-    // final newItem = CaptureItem(
-    //   id: '${now.millisecondsSinceEpoch}_${_captures.length}',
-    //   filePath: path,
-    //   title:
-    //       'Snap ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}',
-    //   createdAt: now,
-    //   width: width,
-    //   height: height,
-    // );
     final newItem = CaptureItem(
       id: '${now.millisecondsSinceEpoch}_${_captures.length}',
       filePath: path,
@@ -4750,29 +5346,33 @@ class _MainScreenState extends State<MainScreen> {
 
     CrashLogService.recordBreadcrumb('addCapture:setState');
     setState(() {
-      _resetOcr();
-      _activeSampledEdgeColor = null;
-      _backdropImageMissing = false;
       _captures.insert(0, newItem);
-      // Gene - Nov, 20, 2026: Advance pagination DB offset when inserting a new recording at the top.
+      // Gene - Nov, 20, 2026: Advance pagination DB offset when inserting a new capture at the top.
       _historyDbOffset++;
-      _activeCapture = newItem;
-      _annotations = [];
-      _undoStack.clear();
-      _redoStack.clear();
-      _stepCounter = 1;
-      // Gene - Nov, 20, 2026: Reset zoom bounds when switching to a newly added capture.
-      _zoomScale = 1.0;
-      _maxZoomScale = 4.0;
+      if (selectInEditor) {
+        _resetOcr();
+        _activeSampledEdgeColor = null;
+        _backdropImageMissing = false;
+        _selectedAnnotationId = null;
+        _selectedAnnotationIds = <String>{};
+        _activeCapture = newItem;
+        _annotations = [];
+        _undoStack.clear();
+        _redoStack.clear();
+        _stepCounter = 1;
+        // Gene - Nov, 20, 2026: Reset zoom bounds when switching to a newly added capture.
+        _zoomScale = 1.0;
+        _maxZoomScale = 4.0;
+      }
     });
     // Persisted in the background: the capture is already on screen and usable,
     // and blocking on SQLite here would stall the frame that shows it.
-    // Gene - Nov, 13, 2026: Persist only the newly added capture item instead of rewriting the entire _captures library.
-    // unawaited(StorageService.saveHistory(_captures));
     CrashLogService.recordBreadcrumb('addCapture:saveDb');
     _lastPersist = StorageService.saveCaptureItem(newItem);
     unawaited(_lastPersist);
-    unawaited(DatabaseService.setSetting('active_capture_id', newItem.id));
+    if (selectInEditor) {
+      unawaited(DatabaseService.setSetting('active_capture_id', newItem.id));
+    }
     // Gene - Dec, 26, 2026: queue newly added image captures for background OCR indexing
     _ocrIndexer.enqueueCapture(newItem, onIndexed: _handleCaptureOcrIndexed);
     // if (_autoCopyAfterCapture) {
@@ -4827,6 +5427,7 @@ class _MainScreenState extends State<MainScreen> {
         unawaited(ClipboardService.copyImageToClipboard(path));
       }
     }
+    return newItem;
   }
 
   /// Size of the editor canvas the annotations were laid out against, or
@@ -6004,6 +6605,8 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _removeCaptureFromStateAndDisk(CaptureItem item) async {
+    // Gene - Dec, 26, 2026: dismiss any active quick-access card when removing a capture
+    unawaited(_quickAccessOverlayService.dismissCard(item.id));
     // Read before the setState below reassigns _activeCapture.
     final wasActive = _activeCapture?.id == item.id;
     if (wasActive) {
@@ -6084,6 +6687,8 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _deleteCaptureItem(CaptureItem item) async {
+    // Gene - Dec, 26, 2026: dismiss any active quick-access card when a capture is deleted
+    unawaited(_quickAccessOverlayService.dismissCard(item.id));
     await _removeCaptureFromStateAndDisk(item);
     await _flushPersist();
     await StorageService.deleteCaptureItem(item.id);
@@ -6318,6 +6923,8 @@ class _MainScreenState extends State<MainScreen> {
       var deletedCount = 0;
       for (final item in items) {
         if (!mounted) return;
+        // Gene - Dec, 26, 2026: dismiss quick-access overlay card for each batch-deleted item
+        unawaited(_quickAccessOverlayService.dismissCard(item.id));
         await _deleteCaptureItem(item);
         deletedCount++;
       }
@@ -6426,6 +7033,18 @@ class _MainScreenState extends State<MainScreen> {
                       listenable: _recordingController,
                       builder: (context, _) => HeaderBar(
                         onSnipInteractive: _handleInteractiveCapture,
+                        // Gene - Dec, 26, 2026: wire repeat last region and quick-access overlay controls into HeaderBar
+                        onRepeatLastRegion: _handleRepeatLastRegion,
+                        lastRegionDimensionsLabel:
+                            _lastRegionService.current?.dimensionsLabel,
+                        quickAccessOverlayEnabled:
+                            _quickAccessOverlayService.enabled,
+                        onToggleQuickAccessOverlay:
+                            _handleToggleQuickAccessOverlay,
+                        quickAccessAutoDismissSeconds:
+                            _quickAccessOverlayService.autoDismissSeconds,
+                        onCycleQuickAccessAutoDismiss:
+                            _handleCycleQuickAccessAutoDismiss,
                         // Gene - Nov, 20, 2026: Re-enabled onSnipScrolling dropdown action in HeaderBar.
                         // Old: onSnipScrolling: null,
                         onSnipScrolling: _handleScrollingCapture,
@@ -7062,6 +7681,7 @@ class _MainScreenState extends State<MainScreen> {
                           setState(() => _isSidebarOpen = !_isSidebarOpen),
                       // Old implementation: inline onSelectItem, onDeleteItem, onOpenLibraryLocation, onRevealItemInFolder callbacks.
                       onSelectItem: _selectCaptureItem,
+                      // Gene - Dec, 26, 2026: keep inline onDeleteItem wrapper for coordinate_space_guard_test while dismissing quick-access card in _removeCaptureFromStateAndDisk
                       onDeleteItem: (item) async {
                         await _removeCaptureFromStateAndDisk(item);
                         await _flushPersist();

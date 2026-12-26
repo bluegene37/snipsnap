@@ -35,6 +35,13 @@ class HeaderBar extends StatelessWidget {
   // final VoidCallback? onSnipFullScreen;
   // final VoidCallback? onSnipTimer;
   final VoidCallback onSnipInteractive;
+  // Gene - Dec, 26, 2026: add repeat last region and quick-access overlay options
+  final VoidCallback? onRepeatLastRegion;
+  final String? lastRegionDimensionsLabel;
+  final bool quickAccessOverlayEnabled;
+  final ValueChanged<bool>? onToggleQuickAccessOverlay;
+  final int quickAccessAutoDismissSeconds;
+  final VoidCallback? onCycleQuickAccessAutoDismiss;
   final VoidCallback? onSnipFullScreen;
   final VoidCallback? onSnipTimer;
   final VoidCallback? onSnipScrolling;
@@ -108,6 +115,13 @@ class HeaderBar extends StatelessWidget {
   const HeaderBar({
     super.key,
     required this.onSnipInteractive,
+    // Gene - Dec, 26, 2026: accept repeat last region and quick-access overlay props
+    this.onRepeatLastRegion,
+    this.lastRegionDimensionsLabel,
+    this.quickAccessOverlayEnabled = true,
+    this.onToggleQuickAccessOverlay,
+    this.quickAccessAutoDismissSeconds = 8,
+    this.onCycleQuickAccessAutoDismiss,
     this.onSnipFullScreen,
     this.onSnipTimer,
     this.onSnipScrolling,
@@ -541,8 +555,28 @@ class HeaderBar extends StatelessWidget {
                 //   'timer' => onSnipTimer?.call(),
                 //   _ => null,
                 // },
+                // Gene - Dec, 26, 2026: handle repeat_last_region in Capture Modes menu
+                // onSelected: (val) => switch (val) {
+                //   'area' => onSnipInteractive(),
+                //   'scroll' => onSnipScrolling?.call(),
+                //   'full' => onSnipFullScreen?.call(),
+                //   'timer' => onSnipTimer?.call(),
+                //   'record_area' => onRecordArea?.call(),
+                //   'record_full' => onRecordFullScreen?.call(),
+                //   'toggle_mic' => onToggleRecordMicrophone?.call(
+                //     !recordMicrophone,
+                //   ),
+                //   'toggle_sys_audio' => onToggleRecordSystemAudio?.call(
+                //     !recordSystemAudio,
+                //   ),
+                //   'paste_canvas' => onPasteOntoCanvas?.call(),
+                //   'insert_image' => onInsertImageOnCanvas?.call(),
+                //   'paste' => onPasteFromClipboard?.call(),
+                //   _ => null,
+                // },
                 onSelected: (val) => switch (val) {
                   'area' => onSnipInteractive(),
+                  'repeat_last_region' => onRepeatLastRegion?.call(),
                   'scroll' => onSnipScrolling?.call(),
                   'full' => onSnipFullScreen?.call(),
                   'timer' => onSnipTimer?.call(),
@@ -578,6 +612,22 @@ class HeaderBar extends StatelessWidget {
                       'Ctrl+Shift+X',
                     ),
                   ),
+                  // Gene - Dec, 26, 2026: show Repeat Last Region right after Interactive Area Snip
+                  if (onRepeatLastRegion != null)
+                    _captureMenuItem(
+                      t,
+                      value: 'repeat_last_region',
+                      icon: Icons.replay_rounded,
+                      title:
+                          lastRegionDimensionsLabel != null &&
+                              lastRegionDimensionsLabel!.isNotEmpty
+                          ? 'Repeat Last Region ($lastRegionDimensionsLabel)'
+                          : 'Repeat Last Region',
+                      subtitle: _shortcut(
+                        AppShortcutAction.repeatLastRegion,
+                        'Cmd+Shift+L',
+                      ),
+                    ),
                   // Gene - Nov, 20, 2026: Re-enabled Scrolling Capture dropdown item inside Capture Modes menu when onSnipScrolling is wired.
                   // Old implementation:
                   // // Gene - Oct, 27, 2026: Removed Scrolling Capture dropdown option from top left bar as requested; panoramic capture is initiated from the interactive selection overlay.
@@ -1122,12 +1172,27 @@ class HeaderBar extends StatelessWidget {
       //   'about' => onOpenAboutDialog(),
       //   _ => null,
       // },
+      // Gene - Dec, 26, 2026: handle quick-access overlay toggle and auto-dismiss items
+      // onSelected: (val) => switch (val) {
+      //   'copy_raw' => onCopyRawToClipboard?.call(),
+      //   'auto_redact' => onAutoRedact?.call(),
+      //   'manual' => onOpenUserManual?.call(),
+      //   'shortcuts' => onOpenShortcutSettings(),
+      //   'auto_copy' => onToggleAutoCopy?.call(!autoCopyAfterCapture),
+      //   'theme' => onToggleThemeMode(),
+      //   'about' => onOpenAboutDialog(),
+      //   _ => null,
+      // },
       onSelected: (val) => switch (val) {
         'copy_raw' => onCopyRawToClipboard?.call(),
         'auto_redact' => onAutoRedact?.call(),
         'manual' => onOpenUserManual?.call(),
         'shortcuts' => onOpenShortcutSettings(),
         'auto_copy' => onToggleAutoCopy?.call(!autoCopyAfterCapture),
+        'quick_access_overlay' => onToggleQuickAccessOverlay?.call(
+          !quickAccessOverlayEnabled,
+        ),
+        'quick_access_auto_dismiss' => onCycleQuickAccessAutoDismiss?.call(),
         'theme' => onToggleThemeMode(),
         'about' => onOpenAboutDialog(),
         _ => null,
@@ -1170,6 +1235,25 @@ class HeaderBar extends StatelessWidget {
             autoCopyAfterCapture
                 ? 'Auto-Copy After Capture: ON'
                 : 'Auto-Copy After Capture: OFF',
+          ),
+        // Gene - Dec, 26, 2026: add quick-access overlay toggle and auto-dismiss timer items
+        if (onToggleQuickAccessOverlay != null)
+          _overflowItem(
+            t,
+            'quick_access_overlay',
+            quickAccessOverlayEnabled
+                ? Icons.check_box_rounded
+                : Icons.check_box_outline_blank_rounded,
+            quickAccessOverlayEnabled
+                ? 'Quick-Access Overlay: ON'
+                : 'Quick-Access Overlay: OFF',
+          ),
+        if (quickAccessOverlayEnabled && onCycleQuickAccessAutoDismiss != null)
+          _overflowItem(
+            t,
+            'quick_access_auto_dismiss',
+            Icons.timer_outlined,
+            'Overlay Auto-Dismiss: ${quickAccessAutoDismissSeconds == 0 ? 'Off' : '${quickAccessAutoDismissSeconds}s'}',
           ),
         _overflowItem(
           t,

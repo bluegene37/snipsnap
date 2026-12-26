@@ -6,6 +6,9 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+// Gene - Dec, 26, 2026: import LastCaptureRegion for Phase 2B capture bridge
+import '../models/last_capture_region.dart';
+
 // Gene - Nov, 13, 2026: Added AudioInputDevice, OverlayRecordRequest, and NativeVideoPlayerInfo models for Snagit-grade screen recording and native 60fps video playback.
 class AudioInputDevice {
   final String id;
@@ -506,6 +509,32 @@ class CaptureService {
   //             'initialMode': initialMode,
   //           },
   //         );
+  // Gene - Dec, 26, 2026: pass keepMainWindowHidden and honor debug OS overrides in captureInteractive
+  // Old implementation:
+  // Future<String?> captureInteractive({
+  //   String initialMode = 'capture',
+  //   int initialFps = 60,
+  //   bool initialRecordMic = false,
+  //   String? initialMicDeviceId,
+  //   bool initialRecordSystemAudio = true,
+  //   bool initialRecordCursor = true,
+  //   bool initialHighlightClicks = true,
+  // }) async {
+  //   final targetPath = await _generateNewPath();
+  //   final invokeArgs = <String, dynamic>{
+  //     'targetPath': targetPath,
+  //     'initialMode': initialMode,
+  //     if (initialMode == 'record') ...{
+  //       'initialFps': initialFps,
+  //       'initialRecordMic': initialRecordMic,
+  //       'initialMicDeviceId': ?initialMicDeviceId,
+  //       'initialRecordSystemAudio': initialRecordSystemAudio,
+  //       'initialRecordCursor': initialRecordCursor,
+  //       'initialHighlightClicks': initialHighlightClicks,
+  //     },
+  //   };
+  //   try {
+  //     if (Platform.isMacOS) {
   Future<String?> captureInteractive({
     String initialMode = 'capture',
     int initialFps = 60,
@@ -514,11 +543,13 @@ class CaptureService {
     bool initialRecordSystemAudio = true,
     bool initialRecordCursor = true,
     bool initialHighlightClicks = true,
+    bool keepMainWindowHidden = false,
   }) async {
     final targetPath = await _generateNewPath();
     final invokeArgs = <String, dynamic>{
       'targetPath': targetPath,
       'initialMode': initialMode,
+      'keepMainWindowHidden': keepMainWindowHidden,
       if (initialMode == 'record') ...{
         'initialFps': initialFps,
         'initialRecordMic': initialRecordMic,
@@ -533,7 +564,7 @@ class CaptureService {
       },
     };
     try {
-      if (Platform.isMacOS) {
+      if (_isMacOS) {
         try {
           final result = await _channel.invokeMethod<String?>(
             'captureInteractive',
@@ -578,7 +609,9 @@ class CaptureService {
           }
           return null;
         }
-      } else if (Platform.isWindows) {
+        // Gene - Dec, 26, 2026: use _isWindows override in captureFullScreen
+        // } else if (Platform.isWindows) {
+      } else if (_isWindows) {
         // Gene - Nov, 08, 2026: Use native C++ Win32 captureInteractive overlay first (<15ms GDI/WIC); fall back to PowerShell ms-screenclip only on MissingPluginException.
         // Gene - Nov, 13, 2026: Pass Snagit pre-recording options to native Windows interactive overlay as well.
         // Old implementation:
@@ -645,7 +678,9 @@ while ((Get-Date) -lt \$deadline) {
         if (result.exitCode != 0) return null;
         // Nothing on the clipboard within the window means the user cancelled.
         return await _acceptIfNonEmpty(targetPath);
-      } else if (Platform.isLinux) {
+        // Gene - Dec, 26, 2026: skip Linux branch when OS overrides force macOS or Windows
+        // } else if (Platform.isLinux) {
+      } else if (Platform.isLinux && !_isMacOS && !_isWindows) {
         // Gene - Dec, 02, 2026: Handle missing Linux screenshot binaries per tool without aborting fallback chain, and support Wayland (slurp+grim, spectacle) alongside X11 (gnome-screenshot, maim, scrot, xfce4-screenshooter).
         // Old implementation:
         // var result = await Process.run('gnome-screenshot', [
@@ -676,7 +711,9 @@ while ((Get-Date) -lt \$deadline) {
   Future<String?> captureFullScreen() async {
     final targetPath = await _generateNewPath();
     try {
-      if (Platform.isMacOS) {
+      // Gene - Dec, 26, 2026: use _isMacOS override in captureFullScreen
+      // if (Platform.isMacOS) {
+      if (_isMacOS) {
         try {
           final result = await _channel.invokeMethod<String?>(
             'captureFullScreen',
@@ -702,7 +739,9 @@ while ((Get-Date) -lt \$deadline) {
             return await _acceptIfNonEmpty(targetPath);
           }
         }
-      } else if (Platform.isWindows) {
+        // Gene - Dec, 26, 2026: use _isWindows override in captureFullScreen
+        // } else if (Platform.isWindows) {
+      } else if (_isWindows) {
         // Gene - Nov, 08, 2026: Use native C++ Win32 captureFullScreen (<15ms BitBlt + WIC PNG) first; fall back to PowerShell only on MissingPluginException.
         try {
           final result = await _channel.invokeMethod<String?>(
@@ -740,7 +779,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
         if (result.exitCode == 0) {
           return await _acceptIfNonEmpty(targetPath);
         }
-      } else if (Platform.isLinux) {
+        // Gene - Dec, 26, 2026: skip Linux branch when OS overrides force macOS or Windows
+        // } else if (Platform.isLinux) {
+      } else if (Platform.isLinux && !_isMacOS && !_isWindows) {
         // Gene - Dec, 02, 2026: Handle missing Linux screenshot binaries gracefully per tool and support Wayland (grim, spectacle) alongside X11 (gnome-screenshot, maim, scrot, xfce4-screenshooter).
         // Old implementation:
         // var result = await Process.run('gnome-screenshot', ['-f', targetPath]);
@@ -981,14 +1022,33 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   //     return null;
   //   }
   // }
+  // Gene - Dec, 26, 2026: add logicalPoints option for unscaled Quartz point captures
+  // Old implementation:
+  // Future<Uint8List?> captureRectBytes(
+  //   Rect rect, {
+  //   double devicePixelRatio = 1.0,
+  // }) async {
+  //   final x = rect.left * devicePixelRatio;
+  //   final y = rect.top * devicePixelRatio;
+  //   final w = rect.width * devicePixelRatio;
+  //   final h = rect.height * devicePixelRatio;
+  //
+  //   try {
+  //     final bytes = await _channel.invokeMethod<Uint8List>('captureRect', {
+  //       'x': x,
+  //       'y': y,
+  //       'width': w,
+  //       'height': h,
+  //     });
   Future<Uint8List?> captureRectBytes(
     Rect rect, {
     double devicePixelRatio = 1.0,
+    bool logicalPoints = false,
   }) async {
-    final x = rect.left * devicePixelRatio;
-    final y = rect.top * devicePixelRatio;
-    final w = rect.width * devicePixelRatio;
-    final h = rect.height * devicePixelRatio;
+    final x = logicalPoints ? rect.left : rect.left * devicePixelRatio;
+    final y = logicalPoints ? rect.top : rect.top * devicePixelRatio;
+    final w = logicalPoints ? rect.width : rect.width * devicePixelRatio;
+    final h = logicalPoints ? rect.height : rect.height * devicePixelRatio;
 
     try {
       final bytes = await _channel.invokeMethod<Uint8List>('captureRect', {
@@ -996,10 +1056,13 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
         'y': y,
         'width': w,
         'height': h,
+        if (logicalPoints) 'logicalPoints': true,
       });
       return bytes;
     } on MissingPluginException {
-      if (!Platform.isLinux) return null;
+      // Gene - Dec, 26, 2026: respect OS test overrides before Linux CLI fallback
+      // if (!Platform.isLinux) return null;
+      if (!Platform.isLinux || _isMacOS || _isWindows) return null;
       final rx = x.round();
       final ry = y.round();
       final rw = w.round().clamp(1, 32768);
@@ -1024,6 +1087,38 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     } catch (e) {
       debugPrint('SnipSnap captureRect error: $e');
       return null;
+    }
+  }
+
+  // Gene - Dec, 26, 2026: re-capture a recorded LastCaptureRegion to a PNG file
+  Future<String?> captureRegionToFile(LastCaptureRegion region) async {
+    if (!region.isValid) return null;
+    final bytes = await captureRectBytes(
+      region.toRect(),
+      logicalPoints:
+          region.coordinateSpace == CaptureCoordinateSpace.quartzPoints,
+    );
+    if (bytes == null || bytes.isEmpty) return null;
+    try {
+      final path = await createCaptureOutputPath(prefix: 'snipsnap');
+      await File(path).writeAsBytes(bytes, flush: true);
+      return path;
+    } catch (e) {
+      debugPrint('SnipSnap captureRegionToFile error: $e');
+      return null;
+    }
+  }
+
+  // Gene - Dec, 26, 2026: query whether main app window is frontmost for quick-access routing
+  Future<bool> isMainWindowFrontmost() async {
+    if (!(_isMacOS || _isWindows)) return true;
+    try {
+      return await _channel.invokeMethod<bool>('isMainWindowFrontmost') ?? true;
+    } on MissingPluginException {
+      return true;
+    } catch (e) {
+      debugPrint('SnipSnap isMainWindowFrontmost error: $e');
+      return true;
     }
   }
 
@@ -1057,10 +1152,29 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   static ValueChanged<bool>? _onRecordingMicMutedChanged;
   // Gene - Nov, 24, 2026: Native Win32 WM_HOTKEY and tray menu trigger callback.
   static void Function(String action)? _onGlobalHotKey;
+  // Gene - Dec, 26, 2026: native callbacks for last capture region and quick-access actions
+  static ValueChanged<LastCaptureRegion>? _onLastCaptureRegion;
+  static void Function(String id, String action)? _onQuickAccessAction;
   static final Map<int, VideoPlayerListener> _videoPlayerListeners = {};
 
-  @visibleForTesting
-  static void resetNativeCallbacksForTesting() {
+  // Gene - Dec, 26, 2026: expose clearCallbacks and share it with resetNativeCallbacksForTesting
+  // Old implementation:
+  // @visibleForTesting
+  // static void resetNativeCallbacksForTesting() {
+  //   _onScrollingDone = null;
+  //   _onScrollingCancel = null;
+  //   _onScrollingProgress = null;
+  //   _onScrollingCompleted = null;
+  //   _onScrollingError = null;
+  //   _onRecordingStopped = null;
+  //   _onRecordingCancelled = null;
+  //   _onRecordingStateChanged = null;
+  //   _onRecordingRestartRequested = null;
+  //   _onRecordingMicMutedChanged = null;
+  //   _onGlobalHotKey = null;
+  //   _videoPlayerListeners.clear();
+  // }
+  static void clearCallbacks() {
     _onScrollingDone = null;
     _onScrollingCancel = null;
     _onScrollingProgress = null;
@@ -1072,11 +1186,33 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     _onRecordingRestartRequested = null;
     _onRecordingMicMutedChanged = null;
     _onGlobalHotKey = null;
+    _onLastCaptureRegion = null;
+    _onQuickAccessAction = null;
     _videoPlayerListeners.clear();
   }
 
+  @visibleForTesting
+  static void resetNativeCallbacksForTesting() => clearCallbacks();
+
   void setGlobalHotKeyCallback(void Function(String action)? callback) {
     _onGlobalHotKey = callback;
+    if (callback != null) {
+      _channel.setMethodCallHandler(_handleNativeMethodCall);
+    }
+  }
+
+  // Gene - Dec, 26, 2026: register callbacks for native last-region updates and quick-access actions
+  void setLastCaptureRegionCallback(ValueChanged<LastCaptureRegion>? callback) {
+    _onLastCaptureRegion = callback;
+    if (callback != null) {
+      _channel.setMethodCallHandler(_handleNativeMethodCall);
+    }
+  }
+
+  void setQuickAccessActionCallback(
+    void Function(String id, String action)? callback,
+  ) {
+    _onQuickAccessAction = callback;
     if (callback != null) {
       _channel.setMethodCallHandler(_handleNativeMethodCall);
     }
@@ -1219,6 +1355,28 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
               ?.toInt();
           if (textureId != null) {
             _videoPlayerListeners[textureId]?.onCompleted?.call();
+          }
+        }
+      // Gene - Dec, 26, 2026: forward native last-capture region and quick-access overlay actions
+      case 'onLastCaptureRegion':
+        if (call.arguments is Map) {
+          final region = LastCaptureRegion.fromChannelMap(
+            call.arguments as Map,
+          );
+          if (region != null) {
+            _onLastCaptureRegion?.call(region);
+          }
+        }
+      case 'onQuickAccessAction':
+        if (call.arguments is Map) {
+          final map = call.arguments as Map;
+          final id = map['id'];
+          final action = map['action'];
+          if (id is String &&
+              id.isNotEmpty &&
+              action is String &&
+              action.isNotEmpty) {
+            _onQuickAccessAction?.call(id, action);
           }
         }
     }
@@ -1425,7 +1583,9 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
   }
 
   Future<void> setWindowTheme({required bool darkMode}) async {
-    if (!_isWindows) return;
+    // Gene - Dec, 26, 2026: include macOS so quick-access overlay cards update theme live
+    // if (!_isWindows) return;
+    if (!(_isMacOS || _isWindows)) return;
     try {
       await _channel.invokeMethod<void>('setWindowTheme', {
         'darkMode': darkMode,
@@ -1905,6 +2065,69 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     } catch (e) {
       debugPrint('SnipSnap closeAllPins error: $e');
       return 0;
+    }
+  }
+
+  // Gene - Dec, 26, 2026: quick-access floating overlay MethodChannel helpers
+  Future<bool> showQuickAccessOverlay({
+    required String id,
+    required String imagePath,
+    required String title,
+    required bool isDark,
+    required int autoDismissSeconds,
+    int maxVisibleCards = 3,
+    String? initialBadge,
+  }) async {
+    if (!(_isMacOS || _isWindows) || id.isEmpty || imagePath.isEmpty) {
+      return false;
+    }
+    try {
+      return await _channel.invokeMethod<bool>('showQuickAccessOverlay', {
+            'id': id,
+            'imagePath': imagePath,
+            'title': title,
+            'isDark': isDark,
+            'autoDismissSeconds': autoDismissSeconds,
+            'maxVisibleCards': maxVisibleCards,
+            if (initialBadge != null && initialBadge.isNotEmpty)
+              'initialBadge': initialBadge,
+          }) ??
+          false;
+    } catch (e) {
+      debugPrint('SnipSnap showQuickAccessOverlay error: $e');
+      return false;
+    }
+  }
+
+  Future<void> dismissQuickAccessOverlay(String id) async {
+    if (!(_isMacOS || _isWindows) || id.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('dismissQuickAccessOverlay', {
+        'id': id,
+      });
+    } catch (e) {
+      debugPrint('SnipSnap dismissQuickAccessOverlay error: $e');
+    }
+  }
+
+  Future<void> dismissAllQuickAccessOverlays() async {
+    if (!(_isMacOS || _isWindows)) return;
+    try {
+      await _channel.invokeMethod<void>('dismissAllQuickAccessOverlays');
+    } catch (e) {
+      debugPrint('SnipSnap dismissAllQuickAccessOverlays error: $e');
+    }
+  }
+
+  Future<void> showQuickAccessFeedback(String id, String message) async {
+    if (!(_isMacOS || _isWindows) || id.isEmpty || message.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('showQuickAccessFeedback', {
+        'id': id,
+        'message': message,
+      });
+    } catch (e) {
+      debugPrint('SnipSnap showQuickAccessFeedback error: $e');
     }
   }
 }

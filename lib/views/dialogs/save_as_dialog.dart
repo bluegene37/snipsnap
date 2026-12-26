@@ -724,15 +724,30 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
                           children: [
                             Icon(Icons.palette_rounded, size: 16, color: t.ink),
                             const SizedBox(width: 8),
-                            Text(
-                              'Social Framing & Padding',
-                              style: TextStyle(
-                                color: t.ink,
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
+                            // Gene - Dec, 26, 2026: wrap title in Expanded so wide fallback fonts do not overflow the row
+                            // Old implementation:
+                            // Text(
+                            //   'Social Framing & Padding',
+                            //   style: TextStyle(
+                            //     color: t.ink,
+                            //     fontSize: 13,
+                            //     fontWeight: FontWeight.bold,
+                            //   ),
+                            // ),
+                            // const Spacer(),
+                            Expanded(
+                              child: Text(
+                                'Social Framing & Padding',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: t.ink,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ),
-                            const Spacer(),
+                            const SizedBox(width: 8),
                             Text(
                               _framingPadding > 0
                                   ? '${_framingPadding.toInt()}px framed'
