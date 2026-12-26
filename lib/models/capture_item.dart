@@ -1,4 +1,8 @@
 import 'annotation.dart';
+import 'canvas_framing.dart';
+
+// Gene - Dec, 26, 2026: sentinel so copyWith can clear nullable fields like framing
+const Object _unset = Object();
 
 // Gene - Oct, 27, 2026: Added CaptureMediaType enum to support still image and video screen recordings.
 enum CaptureMediaType {
@@ -30,6 +34,9 @@ class CaptureItem {
   final bool hasAudio;
   final String? thumbnailPath;
 
+  // Gene - Dec, 26, 2026: optional canvas framing config persisted with the capture
+  final CanvasFraming? framing;
+
   bool get isVideo => mediaType == CaptureMediaType.video;
   bool get isImage => mediaType == CaptureMediaType.image;
 
@@ -45,6 +52,21 @@ class CaptureItem {
   //   this.annotations = const [],
   //   this.annotationsNeedConversion = false,
   // });
+  // Gene - Dec, 26, 2026: accept optional CanvasFraming in CaptureItem constructor
+  // CaptureItem({
+  //   required this.id,
+  //   required this.filePath,
+  //   required this.title,
+  //   required this.createdAt,
+  //   this.width = 0,
+  //   this.height = 0,
+  //   this.annotations = const [],
+  //   this.annotationsNeedConversion = false,
+  //   this.mediaType = CaptureMediaType.image,
+  //   this.durationMs = 0,
+  //   this.hasAudio = false,
+  //   this.thumbnailPath,
+  // });
   CaptureItem({
     required this.id,
     required this.filePath,
@@ -58,6 +80,7 @@ class CaptureItem {
     this.durationMs = 0,
     this.hasAudio = false,
     this.thumbnailPath,
+    this.framing,
   });
 
   /// True when both dimensions were recorded. Captures created before
@@ -88,6 +111,37 @@ class CaptureItem {
   //         annotationsNeedConversion ?? this.annotationsNeedConversion,
   //   );
   // }
+  // Gene - Dec, 26, 2026: support updating or clearing framing via _unset sentinel in copyWith
+  // CaptureItem copyWith({
+  //   String? id,
+  //   String? filePath,
+  //   String? title,
+  //   DateTime? createdAt,
+  //   int? width,
+  //   int? height,
+  //   List<Annotation>? annotations,
+  //   bool? annotationsNeedConversion,
+  //   CaptureMediaType? mediaType,
+  //   int? durationMs,
+  //   bool? hasAudio,
+  //   String? thumbnailPath,
+  // }) {
+  //   return CaptureItem(
+  //     id: id ?? this.id,
+  //     filePath: filePath ?? this.filePath,
+  //     title: title ?? this.title,
+  //     createdAt: createdAt ?? this.createdAt,
+  //     width: width ?? this.width,
+  //     height: height ?? this.height,
+  //     annotations: annotations ?? this.annotations,
+  //     annotationsNeedConversion:
+  //         annotationsNeedConversion ?? this.annotationsNeedConversion,
+  //     mediaType: mediaType ?? this.mediaType,
+  //     durationMs: durationMs ?? this.durationMs,
+  //     hasAudio: hasAudio ?? this.hasAudio,
+  //     thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+  //   );
+  // }
   CaptureItem copyWith({
     String? id,
     String? filePath,
@@ -101,6 +155,7 @@ class CaptureItem {
     int? durationMs,
     bool? hasAudio,
     String? thumbnailPath,
+    Object? framing = _unset,
   }) {
     return CaptureItem(
       id: id ?? this.id,
@@ -116,6 +171,9 @@ class CaptureItem {
       durationMs: durationMs ?? this.durationMs,
       hasAudio: hasAudio ?? this.hasAudio,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+      framing: identical(framing, _unset)
+          ? this.framing
+          : framing as CanvasFraming?,
     );
   }
 
@@ -131,6 +189,21 @@ class CaptureItem {
   //     'height': height,
   //   };
   // }
+  // Gene - Dec, 26, 2026: serialize optional framing in CaptureItem.toJson
+  // Map<String, dynamic> toJson() {
+  //   return {
+  //     'id': id,
+  //     'filePath': filePath,
+  //     'title': title,
+  //     'createdAt': createdAt.toIso8601String(),
+  //     'width': width,
+  //     'height': height,
+  //     'mediaType': mediaType.name,
+  //     'durationMs': durationMs,
+  //     'hasAudio': hasAudio,
+  //     if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
+  //   };
+  // }
   Map<String, dynamic> toJson() {
     return {
       'id': id,
@@ -143,11 +216,11 @@ class CaptureItem {
       'durationMs': durationMs,
       'hasAudio': hasAudio,
       if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
+      if (framing != null) 'framing': framing!.toJson(),
     };
   }
 
-  // Gene - Oct, 27, 2026: Updated fromJson to deserialize video recording properties.
-  // Old implementation:
+  // Gene - Dec, 26, 2026: deserialize optional framing in CaptureItem.fromJson
   // factory CaptureItem.fromJson(Map<String, dynamic> json) {
   //   return CaptureItem(
   //     id: json['id'] as String,
@@ -156,6 +229,10 @@ class CaptureItem {
   //     createdAt: DateTime.parse(json['createdAt'] as String),
   //     width: json['width'] as int? ?? 0,
   //     height: json['height'] as int? ?? 0,
+  //     mediaType: CaptureMediaType.fromString(json['mediaType'] as String?),
+  //     durationMs: json['durationMs'] as int? ?? 0,
+  //     hasAudio: json['hasAudio'] as bool? ?? false,
+  //     thumbnailPath: json['thumbnailPath'] as String?,
   //   );
   // }
   factory CaptureItem.fromJson(Map<String, dynamic> json) {
@@ -170,6 +247,7 @@ class CaptureItem {
       durationMs: json['durationMs'] as int? ?? 0,
       hasAudio: json['hasAudio'] as bool? ?? false,
       thumbnailPath: json['thumbnailPath'] as String?,
+      framing: CanvasFraming.tryFromJson(json['framing']),
     );
   }
 }

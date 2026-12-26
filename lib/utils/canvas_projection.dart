@@ -33,6 +33,13 @@ class CanvasProjection {
     return CanvasProjection._(imageSize, canvasSize, rect);
   }
 
+  // Gene - Dec, 26, 2026: construct a projection from a custom framed imageRect
+  factory CanvasProjection.fromImageRect({
+    required Size imageSize,
+    required Size canvasSize,
+    required Rect imageRect,
+  }) => CanvasProjection._(imageSize, canvasSize, imageRect);
+
   /// False when either size is degenerate. Callers must not persist or export
   /// through an invalid projection — it cannot place anything correctly.
   bool get isValid =>
@@ -71,14 +78,25 @@ class CanvasProjection {
 
   double toCanvasLength(double imageLength) => imageLength / scale;
 
+  // Gene - Dec, 26, 2026: include imageRect in equality so framed projections compare distinct
+  // @override
+  // bool operator ==(Object other) =>
+  //     other is CanvasProjection &&
+  //     other.imageSize == imageSize &&
+  //     other.canvasSize == canvasSize;
+  //
+  // @override
+  // int get hashCode => Object.hash(imageSize, canvasSize);
+
   @override
   bool operator ==(Object other) =>
       other is CanvasProjection &&
       other.imageSize == imageSize &&
-      other.canvasSize == canvasSize;
+      other.canvasSize == canvasSize &&
+      other.imageRect == imageRect;
 
   @override
-  int get hashCode => Object.hash(imageSize, canvasSize);
+  int get hashCode => Object.hash(imageSize, canvasSize, imageRect);
 }
 
 /// Which coordinate system a persisted annotation's numbers are in.

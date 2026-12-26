@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 // import 'package:flutter/material.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import '../../models/canvas_framing.dart';
 // Gene - Dec, 8, 2026: import StorageService to disable file_picker sandbox entitlement checks
 import '../../services/storage_service.dart';
 import '../../utils/constants.dart';
@@ -50,6 +51,8 @@ class SaveOptions {
   // Gene - Oct, 22, 2026: Added PDF configuration options.
   final PdfPageSize pdfPageSize;
   final PdfMargin pdfMargin;
+  // Gene - Dec, 26, 2026: flag to export with live backdrop framing
+  final bool useLiveFraming;
 
   SaveOptions({
     required this.fileName,
@@ -62,17 +65,21 @@ class SaveOptions {
     this.gradientIndex,
     this.pdfPageSize = PdfPageSize.fitImage,
     this.pdfMargin = PdfMargin.none,
+    this.useLiveFraming = false,
   });
 }
 
 class SaveAsDialog extends StatefulWidget {
   final String initialName;
   final ValueChanged<SaveOptions> onConfirm;
+  // Gene - Dec, 26, 2026: optional active backdrop framing for live export toggle
+  final CanvasFraming? activeFraming;
 
   const SaveAsDialog({
     super.key,
     required this.initialName,
     required this.onConfirm,
+    this.activeFraming,
   });
 
   @override
@@ -94,6 +101,8 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
   // Gene - Oct, 22, 2026: State variables for PDF export options.
   PdfPageSize _selectedPdfPageSize = PdfPageSize.fitImage;
   PdfMargin _selectedPdfMargin = PdfMargin.none;
+  // Gene - Dec, 26, 2026: default live framing toggle from activeFraming
+  late bool _useLiveFraming = widget.activeFraming?.enabled ?? false;
 
   @override
   void initState() {
@@ -665,117 +674,103 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
               Divider(height: 1, color: t.border),
 
               // Social Framing / Canvas Padding Options
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    InkWell(
-                      onTap: () => setState(
-                        () => _isFramingExpanded = !_isFramingExpanded,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.palette_rounded, size: 16, color: t.ink),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Social Framing & Padding',
-                            style: TextStyle(
-                              color: t.ink,
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
+              // Gene - Dec, 26, 2026: show live backdrop switch when activeFraming is enabled and hide redundant legacy framing
+              if (widget.activeFraming?.enabled == true)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                  child: Row(
+                    children: [
+                      Icon(Icons.filter_frames_rounded, size: 16, color: t.ink),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Include Live Backdrop',
+                              style: TextStyle(
+                                color: t.ink,
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
-                          const Spacer(),
-                          Text(
-                            _framingPadding > 0
-                                ? '${_framingPadding.toInt()}px framed'
-                                : 'None',
-                            style: TextStyle(color: t.inkMuted, fontSize: 11),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            _isFramingExpanded
-                                ? Icons.expand_less_rounded
-                                : Icons.expand_more_rounded,
-                            size: 18,
-                            color: t.inkMuted,
-                          ),
-                        ],
+                            Text(
+                              widget.activeFraming!.summaryLabel,
+                              style: TextStyle(color: t.inkMuted, fontSize: 11),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    if (_isFramingExpanded) ...[
-                      const SizedBox(height: 14),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Padding:',
-                            style: TextStyle(color: t.inkMuted, fontSize: 12),
-                          ),
-                          Wrap(
-                            spacing: 6,
-                            children: [0.0, 32.0, 64.0].map((pVal) {
-                              final isSelected = _framingPadding == pVal;
-                              // A genuine "exactly one of N" radio group —
-                              // ChoiceChip can't take a BoxDecoration, so the
-                              // exclusive-active tokens are wired field by
-                              // field instead, same technique Task 4 used
-                              // for FilterChip-based radio groups.
-                              return ChoiceChip(
-                                label: Text(
-                                  pVal == 0 ? 'None' : '${pVal.toInt()}px',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: t.controlForeground(
-                                      active: isSelected,
-                                      exclusive: true,
-                                    ),
-                                  ),
-                                ),
-                                selected: isSelected,
-                                selectedColor: t.activeFill,
-                                backgroundColor: Colors.transparent,
-                                side: BorderSide(
-                                  color: isSelected ? t.activeFill : t.border,
-                                ),
-                                showCheckmark: false,
-                                onSelected: (sel) {
-                                  if (sel) {
-                                    setState(() {
-                                      _framingPadding = pVal;
-                                      if (pVal > 0 && _cornerRadius == 0) {
-                                        // Gene - Dec, 20, 2026: pick 12px so it matches the chip options (0, 12, 24)
-                                        // _cornerRadius = 16.0;
-                                        _cornerRadius = 12.0;
-                                      }
-                                      if (pVal > 0) {
-                                        _enableShadow = true;
-                                      }
-                                    });
-                                  }
-                                },
-                              );
-                            }).toList(),
-                          ),
-                        ],
+                      Switch(
+                        key: const ValueKey('save_as_live_backdrop_switch'),
+                        value: _useLiveFraming,
+                        activeTrackColor: t.activeFill,
+                        onChanged: (v) => setState(() => _useLiveFraming = v),
                       ),
-                      if (_framingPadding > 0) ...[
-                        const SizedBox(height: 10),
+                    ],
+                  ),
+                ),
+              if (!_useLiveFraming)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      InkWell(
+                        onTap: () => setState(
+                          () => _isFramingExpanded = !_isFramingExpanded,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.palette_rounded, size: 16, color: t.ink),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Social Framing & Padding',
+                              style: TextStyle(
+                                color: t.ink,
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const Spacer(),
+                            Text(
+                              _framingPadding > 0
+                                  ? '${_framingPadding.toInt()}px framed'
+                                  : 'None',
+                              style: TextStyle(color: t.inkMuted, fontSize: 11),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              _isFramingExpanded
+                                  ? Icons.expand_less_rounded
+                                  : Icons.expand_more_rounded,
+                              size: 18,
+                              color: t.inkMuted,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_isFramingExpanded) ...[
+                        const SizedBox(height: 14),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              'Corner Radius:',
+                              'Padding:',
                               style: TextStyle(color: t.inkMuted, fontSize: 12),
                             ),
                             Wrap(
                               spacing: 6,
-                              children: [0.0, 12.0, 24.0].map((rVal) {
-                                final isSelected = _cornerRadius == rVal;
+                              children: [0.0, 32.0, 64.0].map((pVal) {
+                                final isSelected = _framingPadding == pVal;
+                                // A genuine "exactly one of N" radio group —
+                                // ChoiceChip can't take a BoxDecoration, so the
+                                // exclusive-active tokens are wired field by
+                                // field instead, same technique Task 4 used
+                                // for FilterChip-based radio groups.
                                 return ChoiceChip(
                                   label: Text(
-                                    rVal == 0 ? 'Sharp' : '${rVal.toInt()}px',
+                                    pVal == 0 ? 'None' : '${pVal.toInt()}px',
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: t.controlForeground(
@@ -793,7 +788,17 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
                                   showCheckmark: false,
                                   onSelected: (sel) {
                                     if (sel) {
-                                      setState(() => _cornerRadius = rVal);
+                                      setState(() {
+                                        _framingPadding = pVal;
+                                        if (pVal > 0 && _cornerRadius == 0) {
+                                          // Gene - Dec, 20, 2026: pick 12px so it matches the chip options (0, 12, 24)
+                                          // _cornerRadius = 16.0;
+                                          _cornerRadius = 12.0;
+                                        }
+                                        if (pVal > 0) {
+                                          _enableShadow = true;
+                                        }
+                                      });
                                     }
                                   },
                                 );
@@ -801,94 +806,145 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 10),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              'Drop Shadow:',
-                              style: TextStyle(color: t.inkMuted, fontSize: 12),
-                            ),
-                            Switch(
-                              value: _enableShadow,
-                              activeTrackColor: t.activeFill,
-                              onChanged: (v) =>
-                                  setState(() => _enableShadow = v),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Background Gradient:',
-                          style: TextStyle(color: t.inkMuted, fontSize: 12),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: List.generate(
-                            AppColors.framingGradients.length,
-                            (idx) {
-                              final isSel = _selectedGradientIndex == idx;
-                              // The gradient preview itself keeps its real,
-                              // unconverted colour — same rule as the
-                              // annotation swatches. Only the chrome around it
-                              // (the selected ring, the check glyph) is
-                              // monochrome, and since a gradient has more than
-                              // one stop, a single-colour ringOn isn't enough:
-                              // a ring picked against just one endpoint can
-                              // still vanish against the other, so this uses
-                              // ringOnGradient, which is guaranteed safe
-                              // against every stop.
-                              final stops =
-                                  (AppColors.framingGradients[idx]
-                                          as LinearGradient)
-                                      .colors;
-                              final ring = t.ringOnGradient(stops);
-                              return GestureDetector(
-                                onTap: () => setState(
-                                  () => _selectedGradientIndex = idx,
+                        if (_framingPadding > 0) ...[
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Corner Radius:',
+                                style: TextStyle(
+                                  color: t.inkMuted,
+                                  fontSize: 12,
                                 ),
-                                child: Container(
-                                  width: 34,
-                                  height: 34,
-                                  decoration: BoxDecoration(
-                                    gradient: AppColors.framingGradients[idx],
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: isSel ? ring : Colors.transparent,
-                                      width: 2.5,
+                              ),
+                              Wrap(
+                                spacing: 6,
+                                children: [0.0, 12.0, 24.0].map((rVal) {
+                                  final isSelected = _cornerRadius == rVal;
+                                  return ChoiceChip(
+                                    label: Text(
+                                      rVal == 0 ? 'Sharp' : '${rVal.toInt()}px',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: t.controlForeground(
+                                          active: isSelected,
+                                          exclusive: true,
+                                        ),
+                                      ),
                                     ),
-                                    // Elevation shadow on the selected tile —
-                                    // decorative, mode-invariant, matching the
-                                    // other incidental drop shadows in this
-                                    // file's dialogs.
-                                    boxShadow: isSel
-                                        ? const [
-                                            BoxShadow(
-                                              color: Colors.black45,
-                                              blurRadius: 4,
-                                            ),
-                                          ]
+                                    selected: isSelected,
+                                    selectedColor: t.activeFill,
+                                    backgroundColor: Colors.transparent,
+                                    side: BorderSide(
+                                      color: isSelected
+                                          ? t.activeFill
+                                          : t.border,
+                                    ),
+                                    showCheckmark: false,
+                                    onSelected: (sel) {
+                                      if (sel) {
+                                        setState(() => _cornerRadius = rVal);
+                                      }
+                                    },
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Drop Shadow:',
+                                style: TextStyle(
+                                  color: t.inkMuted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              Switch(
+                                value: _enableShadow,
+                                activeTrackColor: t.activeFill,
+                                onChanged: (v) =>
+                                    setState(() => _enableShadow = v),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Background Gradient:',
+                            style: TextStyle(color: t.inkMuted, fontSize: 12),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: List.generate(
+                              AppColors.framingGradients.length,
+                              (idx) {
+                                final isSel = _selectedGradientIndex == idx;
+                                // The gradient preview itself keeps its real,
+                                // unconverted colour — same rule as the
+                                // annotation swatches. Only the chrome around it
+                                // (the selected ring, the check glyph) is
+                                // monochrome, and since a gradient has more than
+                                // one stop, a single-colour ringOn isn't enough:
+                                // a ring picked against just one endpoint can
+                                // still vanish against the other, so this uses
+                                // ringOnGradient, which is guaranteed safe
+                                // against every stop.
+                                final stops =
+                                    (AppColors.framingGradients[idx]
+                                            as LinearGradient)
+                                        .colors;
+                                final ring = t.ringOnGradient(stops);
+                                return GestureDetector(
+                                  onTap: () => setState(
+                                    () => _selectedGradientIndex = idx,
+                                  ),
+                                  child: Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      gradient: AppColors.framingGradients[idx],
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: isSel
+                                            ? ring
+                                            : Colors.transparent,
+                                        width: 2.5,
+                                      ),
+                                      // Elevation shadow on the selected tile —
+                                      // decorative, mode-invariant, matching the
+                                      // other incidental drop shadows in this
+                                      // file's dialogs.
+                                      boxShadow: isSel
+                                          ? const [
+                                              BoxShadow(
+                                                color: Colors.black45,
+                                                blurRadius: 4,
+                                              ),
+                                            ]
+                                          : null,
+                                    ),
+                                    child: isSel
+                                        ? Icon(
+                                            Icons.check_rounded,
+                                            size: 16,
+                                            color: ring,
+                                          )
                                         : null,
                                   ),
-                                  child: isSel
-                                      ? Icon(
-                                          Icons.check_rounded,
-                                          size: 16,
-                                          color: ring,
-                                        )
-                                      : null,
-                                ),
-                              );
-                            },
+                                );
+                              },
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
               Divider(height: 1, color: t.border),
 
               // Bottom Actions: Cancel & Save
@@ -956,6 +1012,26 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
                         //         : null,
                         //   ),
                         // );
+                        // Gene - Dec, 26, 2026: include useLiveFraming in SaveOptions
+                        // Old implementation:
+                        // widget.onConfirm(
+                        //   SaveOptions(
+                        //     fileName: name,
+                        //     format: _selectedFormat,
+                        //     quality: _jpgQuality.round(),
+                        //     customFolderPath: _selectedLocationKey == 'custom'
+                        //         ? _customFolderPath
+                        //         : _selectedLocationKey,
+                        //     framingPadding: _framingPadding,
+                        //     cornerRadius: _cornerRadius,
+                        //     shadowBlur: _enableShadow ? 24.0 : 0.0,
+                        //     gradientIndex: _framingPadding > 0
+                        //         ? _selectedGradientIndex
+                        //         : null,
+                        //     pdfPageSize: _selectedPdfPageSize,
+                        //     pdfMargin: _selectedPdfMargin,
+                        //   ),
+                        // );
                         widget.onConfirm(
                           SaveOptions(
                             fileName: name,
@@ -972,6 +1048,7 @@ class _SaveAsDialogState extends State<SaveAsDialog> {
                                 : null,
                             pdfPageSize: _selectedPdfPageSize,
                             pdfMargin: _selectedPdfMargin,
+                            useLiveFraming: _useLiveFraming,
                           ),
                         );
                       },

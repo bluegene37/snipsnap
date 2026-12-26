@@ -7,11 +7,15 @@ import 'package:flutter/painting.dart';
 import 'package:image/image.dart' as img;
 
 import '../models/annotation.dart';
+// Gene - Dec, 26, 2026: wire CanvasFraming, FramingLayout, and FramingRenderer into RenderService
+import '../models/canvas_framing.dart';
 import '../utils/canvas_image_insert.dart';
 import '../utils/canvas_projection.dart';
 import '../utils/constants.dart';
+import '../utils/framing_layout.dart';
 import '../utils/image_operations.dart';
 import '../views/components/annotation_renderer.dart';
+import '../views/components/framing_renderer.dart';
 
 Uint8List? _expandBaseImageCpu(
   ({Uint8List bytes, int targetLeft, int targetTop, int width, int height}) req,
@@ -117,6 +121,17 @@ class RenderService {
   /// back through, and a degenerate one therefore throws a [StateError] rather
   /// than writing a file whose markup is silently misplaced or missing.
   /// Returns null when the image cannot be read.
+  // Gene - Dec, 26, 2026: add optional CanvasFraming and autoEdgeColor to renderFlattenedPng while keeping legacy params
+  // Old signature:
+  // static Future<Uint8List?> renderFlattenedPng({
+  //   required String imagePath,
+  //   required List<Annotation> annotations,
+  //   required Size canvasSize,
+  //   double framingPadding = 0.0,
+  //   double cornerRadius = 0.0,
+  //   double shadowBlur = 0.0,
+  //   Gradient? framingGradient,
+  // }) async {
   static Future<Uint8List?> renderFlattenedPng({
     required String imagePath,
     required List<Annotation> annotations,
@@ -125,6 +140,8 @@ class RenderService {
     double cornerRadius = 0.0,
     double shadowBlur = 0.0,
     Gradient? framingGradient,
+    CanvasFraming? framing,
+    Color? autoEdgeColor,
   }) async {
     final baseImage = await decodeImageFile(imagePath);
     if (baseImage == null) return null;
@@ -134,7 +151,16 @@ class RenderService {
         baseImage.width.toDouble(),
         baseImage.height.toDouble(),
       );
+      // Gene - Dec, 26, 2026: include live CanvasFraming in hasFraming so raw-file early return is skipped
+      // Old implementation:
+      // final hasFraming =
+      //     framingPadding > 0 ||
+      //     cornerRadius > 0 ||
+      //     shadowBlur > 0 ||
+      //     framingGradient != null;
+      final useLiveFraming = framing != null && framing.enabled;
       final hasFraming =
+          useLiveFraming ||
           framingPadding > 0 ||
           cornerRadius > 0 ||
           shadowBlur > 0 ||
@@ -164,11 +190,19 @@ class RenderService {
         return await File(imagePath).readAsBytes();
       }
 
-      // Gene - Dec, 8, 2026: expand export output bounds when an image patch extends outside the base image
+      final expansion = CanvasImageInsert.computeRequiredExpansion(
+        baseSize: imageSize,
+        annotations: annotations,
+      );
+      final effWidth = expansion?.width ?? baseImage.width;
+      final effHeight = expansion?.height ?? baseImage.height;
+      final baseShift = expansion?.shift ?? Offset.zero;
+
+      // Gene - Dec, 26, 2026: decode patch and backdrop images up front and dispose both in finally
       // Old implementation:
       // final pad = framingPadding;
-      // final outWidth = (baseImage.width + pad * 2).round();
-      // final outHeight = (baseImage.height + pad * 2).round();
+      // final outWidth = (effWidth + pad * 2).round();
+      // final outHeight = (effHeight + pad * 2).round();
       // final outRect = Rect.fromLTWH(
       //   0,
       //   0,
@@ -178,89 +212,51 @@ class RenderService {
       // final innerImageRect = Rect.fromLTWH(
       //   pad,
       //   pad,
-      //   imageSize.width,
-      //   imageSize.height,
+      //   effWidth.toDouble(),
+      //   effHeight.toDouble(),
       // );
-      final expansion = CanvasImageInsert.computeRequiredExpansion(
-        baseSize: imageSize,
-        annotations: annotations,
-      );
-      final effWidth = expansion?.width ?? baseImage.width;
-      final effHeight = expansion?.height ?? baseImage.height;
-      final baseShift = expansion?.shift ?? Offset.zero;
-
-      final pad = framingPadding;
-      final outWidth = (effWidth + pad * 2).round();
-      final outHeight = (effHeight + pad * 2).round();
-      final outRect = Rect.fromLTWH(
-        0,
-        0,
-        outWidth.toDouble(),
-        outHeight.toDouble(),
-      );
-      final innerImageRect = Rect.fromLTWH(
-        pad,
-        pad,
-        effWidth.toDouble(),
-        effHeight.toDouble(),
-      );
-
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder, outRect);
-
-      if (hasFraming && framingGradient != null) {
-        final bgPaint = Paint()..shader = framingGradient.createShader(outRect);
-        canvas.drawRect(outRect, bgPaint);
-      } else if (hasFraming && pad > 0) {
-        canvas.drawRect(outRect, Paint()..color = const Color(0xFF18181B));
-      }
-
-      if (hasFraming && shadowBlur > 0) {
-        final shadowRRect = RRect.fromRectAndRadius(
-          innerImageRect,
-          Radius.circular(cornerRadius),
-        );
-        final shadowPaint = Paint()
-          ..color = const Color(0x66000000)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, shadowBlur);
-        canvas.drawRRect(
-          shadowRRect.shift(Offset(0, shadowBlur * 0.3)),
-          shadowPaint,
-        );
-      }
-
-      canvas.save();
-      if (cornerRadius > 0) {
-        canvas.clipRRect(
-          RRect.fromRectAndRadius(
-            innerImageRect,
-            Radius.circular(cornerRadius),
-          ),
-        );
-      }
-      canvas.translate(pad, pad);
-
-      // Gene - Dec, 8, 2026: shift base image and clip rect to match expanded bounds when patches overhang
-      // Old implementation:
+      //
+      // final recorder = ui.PictureRecorder();
+      // final canvas = Canvas(recorder, outRect);
+      //
+      // if (hasFraming && framingGradient != null) {
+      //   final bgPaint = Paint()..shader = framingGradient.createShader(outRect);
+      //   canvas.drawRect(outRect, bgPaint);
+      // } else if (hasFraming && pad > 0) {
+      //   canvas.drawRect(outRect, Paint()..color = const Color(0xFF18181B));
+      // }
+      //
+      // if (hasFraming && shadowBlur > 0) {
+      //   final shadowRRect = RRect.fromRectAndRadius(
+      //     innerImageRect,
+      //     Radius.circular(cornerRadius),
+      //   );
+      //   final shadowPaint = Paint()
+      //     ..color = const Color(0x66000000)
+      //     ..maskFilter = MaskFilter.blur(BlurStyle.normal, shadowBlur);
+      //   canvas.drawRRect(
+      //     shadowRRect.shift(Offset(0, shadowBlur * 0.3)),
+      //     shadowPaint,
+      //   );
+      // }
+      //
+      // canvas.save();
+      // if (cornerRadius > 0) {
+      //   canvas.clipRRect(
+      //     RRect.fromRectAndRadius(
+      //       innerImageRect,
+      //       Radius.circular(cornerRadius),
+      //     ),
+      //   );
+      // }
+      // canvas.translate(pad, pad);
+      //
       // canvas.drawImage(
       //   baseImage,
-      //   Offset.zero,
+      //   baseShift,
       //   Paint()..filterQuality = FilterQuality.high,
       // );
       //
-      // // Switch into canvas (viewport) coordinates so annotation geometry can be
-      // // replayed verbatim through the shared renderer. The stored annotations
-      // // are in image pixels, so they are mapped down into that space first —
-      // // the exact inverse of the transform applied to the canvas, which is what
-      // // makes the export identical to what the editor draws.
-      // //
-      // // Guaranteed non-empty here whenever there is anything to map: the check
-      // // above already threw. A framing-only export can still reach this point
-      // // with an empty rect, hence the guard on the annotation list.
-      // // Decoded before recording starts, and disposed below: these are native
-      // // image handles (AGENTS.md §2.1), and the renderer skips any patch it has
-      // // no bitmap for — which here would mean silently dropping a moved region
-      // // out of the saved file.
       // final patchImages = annotations.isEmpty
       //     ? const <String, ui.Image>{}
       //     : await decodePatchImages(annotations);
@@ -272,9 +268,22 @@ class RenderService {
       //   );
       //   final scale = projection.scale;
       //   canvas.save();
+      //   if (baseShift != Offset.zero) {
+      //     canvas.translate(baseShift.dx, baseShift.dy);
+      //   }
       //   canvas.scale(scale);
       //   canvas.translate(-imageRect.left, -imageRect.top);
-      //   canvas.clipRect(imageRect);
+      //   final clipInCanvas = expansion == null
+      //       ? imageRect
+      //       : projection.toCanvasRect(
+      //           Rect.fromLTWH(
+      //             -baseShift.dx,
+      //             -baseShift.dy,
+      //             effWidth.toDouble(),
+      //             effHeight.toDouble(),
+      //           ),
+      //         );
+      //   canvas.clipRect(clipInCanvas);
       //   AnnotationRenderer.paintAll(
       //     canvas,
       //     annotations.map((a) => a.mappedToCanvasSpace(projection)).toList(),
@@ -285,73 +294,188 @@ class RenderService {
       //   );
       //   canvas.restore();
       // }
-      canvas.drawImage(
-        baseImage,
-        baseShift,
-        Paint()..filterQuality = FilterQuality.high,
-      );
-
+      //
+      // for (final image in patchImages.values) {
+      //   image.dispose();
+      // }
+      //
+      // canvas.restore();
+      //
+      // final picture = recorder.endRecording();
+      // // `finally`, not a trailing call: a very large framed export can throw
+      // // out of `toImage`, and the Picture's native handle would leak with it.
+      // final ui.Image rendered;
+      // try {
+      //   rendered = await picture.toImage(outWidth, outHeight);
+      // } finally {
+      //   picture.dispose();
+      // }
+      //
+      // try {
+      //   final byteData = await rendered.toByteData(
+      //     format: ui.ImageByteFormat.png,
+      //   );
+      //   return byteData?.buffer.asUint8List();
+      // } finally {
+      //   rendered.dispose();
+      // }
       final patchImages = annotations.isEmpty
           ? const <String, ui.Image>{}
           : await decodePatchImages(annotations);
 
-      if (annotations.isNotEmpty) {
-        final projection = CanvasProjection(
-          imageSize: imageSize,
-          canvasSize: canvasSize,
-        );
-        final scale = projection.scale;
-        canvas.save();
-        if (baseShift != Offset.zero) {
-          canvas.translate(baseShift.dx, baseShift.dy);
+      ui.Image? backdropImage;
+      if (useLiveFraming &&
+          framing.backdropKind == FramingBackdropKind.image &&
+          framing.backgroundImagePath != null) {
+        backdropImage = await decodeImageFile(framing.backgroundImagePath!);
+      }
+
+      try {
+        final int outWidth;
+        final int outHeight;
+        final ui.PictureRecorder recorder;
+
+        if (useLiveFraming) {
+          final layout = FramingLayout.compute(
+            imageSize: Size(effWidth.toDouble(), effHeight.toDouble()),
+            framing: framing,
+          );
+          outWidth = layout.outputSize.width.round();
+          outHeight = layout.outputSize.height.round();
+          final outRect = Rect.fromLTWH(
+            0,
+            0,
+            outWidth.toDouble(),
+            outHeight.toDouble(),
+          );
+          recorder = ui.PictureRecorder();
+          final canvas = Canvas(recorder, outRect);
+
+          FramingRenderer.paintBackdrop(
+            canvas,
+            outRect,
+            framing,
+            backdropImage: backdropImage,
+            autoEdgeColor: autoEdgeColor,
+            drawTransparencyGrid: false,
+          );
+          FramingRenderer.paintCardUnderlay(
+            canvas,
+            layout,
+            framing,
+            autoEdgeColor: autoEdgeColor,
+          );
+
+          canvas.save();
+          canvas.clipRRect(FramingRenderer.contentClipRRect(layout, framing));
+          canvas.translate(layout.contentRect.left, layout.contentRect.top);
+          _paintBaseAndAnnotations(
+            canvas: canvas,
+            baseImage: baseImage,
+            imageSize: imageSize,
+            canvasSize: canvasSize,
+            imageRect: imageRect,
+            annotations: annotations,
+            patchImages: patchImages,
+            baseShift: baseShift,
+            effWidth: effWidth,
+            effHeight: effHeight,
+            hasExpansion: expansion != null,
+          );
+          canvas.restore();
+
+          FramingRenderer.paintCardRim(canvas, layout, framing);
+        } else {
+          final pad = framingPadding;
+          outWidth = (effWidth + pad * 2).round();
+          outHeight = (effHeight + pad * 2).round();
+          final outRect = Rect.fromLTWH(
+            0,
+            0,
+            outWidth.toDouble(),
+            outHeight.toDouble(),
+          );
+          final innerImageRect = Rect.fromLTWH(
+            pad,
+            pad,
+            effWidth.toDouble(),
+            effHeight.toDouble(),
+          );
+
+          recorder = ui.PictureRecorder();
+          final canvas = Canvas(recorder, outRect);
+
+          if (hasFraming && framingGradient != null) {
+            final bgPaint = Paint()
+              ..shader = framingGradient.createShader(outRect);
+            canvas.drawRect(outRect, bgPaint);
+          } else if (hasFraming && pad > 0) {
+            canvas.drawRect(outRect, Paint()..color = const Color(0xFF18181B));
+          }
+
+          if (hasFraming && shadowBlur > 0) {
+            final shadowRRect = RRect.fromRectAndRadius(
+              innerImageRect,
+              Radius.circular(cornerRadius),
+            );
+            final shadowPaint = Paint()
+              ..color = const Color(0x66000000)
+              ..maskFilter = MaskFilter.blur(BlurStyle.normal, shadowBlur);
+            canvas.drawRRect(
+              shadowRRect.shift(Offset(0, shadowBlur * 0.3)),
+              shadowPaint,
+            );
+          }
+
+          canvas.save();
+          if (cornerRadius > 0) {
+            canvas.clipRRect(
+              RRect.fromRectAndRadius(
+                innerImageRect,
+                Radius.circular(cornerRadius),
+              ),
+            );
+          }
+          canvas.translate(pad, pad);
+          _paintBaseAndAnnotations(
+            canvas: canvas,
+            baseImage: baseImage,
+            imageSize: imageSize,
+            canvasSize: canvasSize,
+            imageRect: imageRect,
+            annotations: annotations,
+            patchImages: patchImages,
+            baseShift: baseShift,
+            effWidth: effWidth,
+            effHeight: effHeight,
+            hasExpansion: expansion != null,
+          );
+          canvas.restore();
         }
-        canvas.scale(scale);
-        canvas.translate(-imageRect.left, -imageRect.top);
-        final clipInCanvas = expansion == null
-            ? imageRect
-            : projection.toCanvasRect(
-                Rect.fromLTWH(
-                  -baseShift.dx,
-                  -baseShift.dy,
-                  effWidth.toDouble(),
-                  effHeight.toDouble(),
-                ),
-              );
-        canvas.clipRect(clipInCanvas);
-        AnnotationRenderer.paintAll(
-          canvas,
-          annotations.map((a) => a.mappedToCanvasSpace(projection)).toList(),
-          baseImage: baseImage,
-          imageRect: imageRect,
-          pixelScale: scale,
-          patchImages: patchImages,
-        );
-        canvas.restore();
-      }
 
-      for (final image in patchImages.values) {
-        image.dispose();
-      }
+        final picture = recorder.endRecording();
+        // `finally`, not a trailing call: a very large framed export can throw
+        // out of `toImage`, and the Picture's native handle would leak with it.
+        final ui.Image rendered;
+        try {
+          rendered = await picture.toImage(outWidth, outHeight);
+        } finally {
+          picture.dispose();
+        }
 
-      canvas.restore();
-
-      final picture = recorder.endRecording();
-      // `finally`, not a trailing call: a very large framed export can throw
-      // out of `toImage`, and the Picture's native handle would leak with it.
-      final ui.Image rendered;
-      try {
-        rendered = await picture.toImage(outWidth, outHeight);
+        try {
+          final byteData = await rendered.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          return byteData?.buffer.asUint8List();
+        } finally {
+          rendered.dispose();
+        }
       } finally {
-        picture.dispose();
-      }
-
-      try {
-        final byteData = await rendered.toByteData(
-          format: ui.ImageByteFormat.png,
-        );
-        return byteData?.buffer.asUint8List();
-      } finally {
-        rendered.dispose();
+        backdropImage?.dispose();
+        for (final image in patchImages.values) {
+          image.dispose();
+        }
       }
     } on StateError {
       // The invalid-canvas failure above is the whole point of this method's
@@ -364,6 +488,61 @@ class RenderService {
     } finally {
       baseImage.dispose();
     }
+  }
+
+  // Gene - Dec, 26, 2026: share base image + annotation painting between framed and legacy exports
+  static void _paintBaseAndAnnotations({
+    required Canvas canvas,
+    required ui.Image baseImage,
+    required Size imageSize,
+    required Size canvasSize,
+    required Rect imageRect,
+    required List<Annotation> annotations,
+    required Map<String, ui.Image> patchImages,
+    required Offset baseShift,
+    required int effWidth,
+    required int effHeight,
+    required bool hasExpansion,
+  }) {
+    canvas.drawImage(
+      baseImage,
+      baseShift,
+      Paint()..filterQuality = FilterQuality.high,
+    );
+
+    if (annotations.isEmpty) return;
+
+    final projection = CanvasProjection(
+      imageSize: imageSize,
+      canvasSize: canvasSize,
+    );
+    final scale = projection.scale;
+    canvas.save();
+    if (baseShift != Offset.zero) {
+      canvas.translate(baseShift.dx, baseShift.dy);
+    }
+    canvas.scale(scale);
+    canvas.translate(-imageRect.left, -imageRect.top);
+    final clipInCanvas = !hasExpansion
+        ? imageRect
+        : projection.toCanvasRect(
+            Rect.fromLTWH(
+              -baseShift.dx,
+              -baseShift.dy,
+              effWidth.toDouble(),
+              effHeight.toDouble(),
+            ),
+          );
+    canvas.clipRect(clipInCanvas);
+    AnnotationRenderer.paintAll(
+      canvas,
+      annotations.map((a) => a.mappedToCanvasSpace(projection)).toList(),
+      baseImage: baseImage,
+      imageRect: imageRect,
+      pixelScale: scale,
+      patchImages: patchImages,
+    );
+    canvas.restore();
   }
 
   // Gene - Nov, 08, 2026: Added GPU-direct crop and canvas-expansion renderer to eliminate pure-Dart img.decodeImage + img.encodePng round-trips during crop.

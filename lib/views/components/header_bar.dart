@@ -23,8 +23,11 @@ class HeaderBar extends StatelessWidget {
   @visibleForTesting
   static bool? debugIsMacOSOverride;
 
-  static const double _compactBreakpoint = 1180;
-  static const double _iconOnlyBreakpoint = 940;
+  // Gene - Dec, 26, 2026: raise compact and icon-only breakpoints so full controls fit cleanly at 1440px and compact widths
+  // static const double _compactBreakpoint = 1180;
+  // static const double _iconOnlyBreakpoint = 940;
+  static const double _compactBreakpoint = 1340;
+  static const double _iconOnlyBreakpoint = 1040;
 
   // Gene - Oct, 27, 2026: Added optional onSnipScrolling callback to HeaderBar.
   // Old implementation:
@@ -77,6 +80,10 @@ class HeaderBar extends StatelessWidget {
   final bool canClear;
   final VoidCallback? onToggleProperties;
   final bool isPropertiesOpen;
+  // Gene - Dec, 26, 2026: add backdrop toggle and unframed copy callbacks
+  final bool isBackdropActive;
+  final VoidCallback? onToggleBackdrop;
+  final VoidCallback? onCopyRawToClipboard;
   final bool isSidebarOpen;
   final bool hasCapture;
   final Map<AppShortcutAction, CustomShortcut>? shortcuts;
@@ -137,6 +144,10 @@ class HeaderBar extends StatelessWidget {
     required this.onToggleSidebar,
     this.onToggleProperties,
     this.isPropertiesOpen = true,
+    // Gene - Dec, 26, 2026: wire optional backdrop studio and raw copy options
+    this.isBackdropActive = false,
+    this.onToggleBackdrop,
+    this.onCopyRawToClipboard,
     required this.onOpenShortcutSettings,
     required this.onToggleThemeMode,
     required this.onOpenAboutDialog,
@@ -170,10 +181,69 @@ class HeaderBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = SnipTheme.of(context);
 
+    // Gene - Dec, 26, 2026: tighten horizontal padding and group spacing so all controls with labels fit at 1440px
+    // Old implementation:
+    // return Container(
+    //   height: 64,
+    //   width: double.infinity,
+    //   padding: const EdgeInsets.symmetric(horizontal: 14),
+    //   decoration: BoxDecoration(
+    //     color: t.surface,
+    //     border: Border(bottom: BorderSide(color: t.border)),
+    //   ),
+    //   child: LayoutBuilder(
+    //     builder: (context, constraints) {
+    //       final showLabels = constraints.maxWidth >= _compactBreakpoint;
+    //       final showCentre = constraints.maxWidth >= _iconOnlyBreakpoint;
+    //       final showBrandText = constraints.maxWidth >= 760;
+    //
+    //       return Row(
+    //         children: [
+    //           _buildBrand(t, showText: showBrandText),
+    //           SizedBox(width: showBrandText ? 14 : 8),
+    //           _buildCaptureGroup(t, showLabels),
+    //           if (showCentre) ...[
+    //             const Spacer(),
+    //             _buildEditGroup(t),
+    //             if (onZoomScaleChanged != null && hasCapture) ...[
+    //               const SizedBox(width: 8),
+    //               _divider(t.border),
+    //               const SizedBox(width: 8),
+    //               _buildZoomGroup(t),
+    //             ],
+    //             const Spacer(),
+    //           ] else
+    //             const Spacer(),
+    //           _buildViewGroup(t, showLabels),
+    //           const SizedBox(width: 10),
+    //           _divider(t.border),
+    //           const SizedBox(width: 6),
+    //           _buildExportGroup(t, showLabels),
+    //           if (updateController != null) ...[
+    //             const SizedBox(width: 6),
+    //             UpdateCheckButton(controller: updateController!),
+    //           ],
+    //           const SizedBox(width: 6),
+    //           _HeaderButton(
+    //             icon: t.isDark
+    //                 ? Icons.light_mode_rounded
+    //                 : Icons.dark_mode_rounded,
+    //             tooltip: t.isDark
+    //                 ? 'Switch to Light Mode'
+    //                 : 'Switch to Dark Mode',
+    //             onPressed: onToggleThemeMode,
+    //           ),
+    //           const SizedBox(width: 6),
+    //           _buildOverflowMenu(t),
+    //         ],
+    //       );
+    //     },
+    //   ),
+    // );
     return Container(
       height: 64,
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: t.surface,
         border: Border(bottom: BorderSide(color: t.border)),
@@ -182,12 +252,14 @@ class HeaderBar extends StatelessWidget {
         builder: (context, constraints) {
           final showLabels = constraints.maxWidth >= _compactBreakpoint;
           final showCentre = constraints.maxWidth >= _iconOnlyBreakpoint;
-          final showBrandText = constraints.maxWidth >= 760;
+          // Gene - Dec, 26, 2026: hide brand wordmark below 820px so all right-side controls fit at 800px
+          // final showBrandText = constraints.maxWidth >= 760;
+          final showBrandText = constraints.maxWidth >= 820;
 
           return Row(
             children: [
               _buildBrand(t, showText: showBrandText),
-              SizedBox(width: showBrandText ? 14 : 8),
+              SizedBox(width: showBrandText ? 10 : 6),
               _buildCaptureGroup(t, showLabels),
 
               // Centre: editing controls, kept optically centred by the two
@@ -196,9 +268,9 @@ class HeaderBar extends StatelessWidget {
                 const Spacer(),
                 _buildEditGroup(t),
                 if (onZoomScaleChanged != null && hasCapture) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   _divider(t.border),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   _buildZoomGroup(t),
                 ],
                 const Spacer(),
@@ -206,15 +278,15 @@ class HeaderBar extends StatelessWidget {
                 const Spacer(),
 
               _buildViewGroup(t, showLabels),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
               _divider(t.border),
               const SizedBox(width: 6),
               _buildExportGroup(t, showLabels),
               if (updateController != null) ...[
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 UpdateCheckButton(controller: updateController!),
               ],
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               _HeaderButton(
                 icon: t.isDark
                     ? Icons.light_mode_rounded
@@ -224,7 +296,7 @@ class HeaderBar extends StatelessWidget {
                     : 'Switch to Dark Mode',
                 onPressed: onToggleThemeMode,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               _buildOverflowMenu(t),
             ],
           );
@@ -268,15 +340,28 @@ class HeaderBar extends StatelessWidget {
             ),
           ),
         ),
+        // Gene - Dec, 26, 2026: tighten brand title spacing and size slightly to gain headroom
+        // if (showText) ...[
+        //   const SizedBox(width: 9),
+        //   Text(
+        //     'SnipSnap',
+        //     style: TextStyle(
+        //       color: t.ink,
+        //       fontSize: 17,
+        //       fontWeight: FontWeight.bold,
+        //       letterSpacing: 0.4,
+        //     ),
+        //   ),
+        // ],
         if (showText) ...[
-          const SizedBox(width: 9),
+          const SizedBox(width: 7),
           Text(
             'SnipSnap',
             style: TextStyle(
               color: t.ink,
-              fontSize: 17,
+              fontSize: 16,
               fontWeight: FontWeight.bold,
-              letterSpacing: 0.4,
+              letterSpacing: 0.3,
             ),
           ),
         ],
@@ -313,8 +398,20 @@ class HeaderBar extends StatelessWidget {
                     //     'Capture Area (${_shortcut(AppShortcutAction.interactiveSnip, 'Cmd+Shift+1')})',
                     message:
                         'Capture Area (${_shortcut(AppShortcutAction.interactiveSnip, 'Ctrl+Shift+X')})',
+                    // Gene - Dec, 26, 2026: tighten Snip pill horizontal padding
+                    // child: Padding(
+                    //   padding: const EdgeInsets.symmetric(horizontal: 10),
+                    //   child: Row(
+                    //     mainAxisSize: MainAxisSize.min,
+                    //     children: [
+                    //       Icon(
+                    //         Icons.crop_free_rounded,
+                    //         color: t.emphasis,
+                    //         size: 16,
+                    //       ),
+                    //       const SizedBox(width: 6),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -323,7 +420,7 @@ class HeaderBar extends StatelessWidget {
                             color: t.emphasis,
                             size: 16,
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 4),
                           Text(
                             'Snip',
                             style: TextStyle(
@@ -628,7 +725,9 @@ class HeaderBar extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: 6),
+        // Gene - Dec, 26, 2026: tighten gap before Open button
+        // const SizedBox(width: 6),
+        const SizedBox(width: 4),
         _HeaderButton(
           icon: Icons.file_open_rounded,
           label: 'Open',
@@ -779,14 +878,17 @@ class HeaderBar extends StatelessWidget {
           enabled: canUndo,
           onPressed: canUndo ? onUndo : null,
         ),
-        const SizedBox(width: 6),
+        // Gene - Dec, 26, 2026: tighten edit group gaps
+        // const SizedBox(width: 6),
+        const SizedBox(width: 4),
         _HeaderButton(
           icon: Icons.redo_rounded,
           tooltip: 'Redo (${_shortcut(AppShortcutAction.redo, 'Cmd+Shift+Z')})',
           enabled: canRedo,
           onPressed: canRedo ? onRedo : null,
         ),
-        const SizedBox(width: 6),
+        // const SizedBox(width: 6),
+        const SizedBox(width: 4),
         _HeaderButton(
           icon: Icons.delete_outline_rounded,
           tooltip:
@@ -828,14 +930,17 @@ class HeaderBar extends StatelessWidget {
                 )
               : null,
         ),
-        const SizedBox(width: 6),
+        // Gene - Dec, 26, 2026: tighten zoom stepper gaps
+        // const SizedBox(width: 6),
+        const SizedBox(width: 4),
         _HeaderButton(
           label: '${(zoomScale * 100).round()}%',
           isBold: !isDefaultZoom,
           tooltip: 'Reset Zoom to 100%',
           onPressed: () => onZoomScaleChanged!(1.0),
         ),
-        const SizedBox(width: 6),
+        // const SizedBox(width: 6),
+        const SizedBox(width: 4),
         _HeaderButton(
           icon: Icons.add_rounded,
           tooltip: 'Zoom In',
@@ -868,7 +973,9 @@ class HeaderBar extends StatelessWidget {
           onPressed: onCopyToClipboard,
           enabled: hasCapture,
         ),
-        const SizedBox(width: 6),
+        // Gene - Dec, 26, 2026: tighten export group button gaps
+        // const SizedBox(width: 6),
+        const SizedBox(width: 4),
         // Gene - Dec, 20, 2026: pin button to float active capture above other windows
         _HeaderButton(
           icon: Icons.push_pin_outlined,
@@ -880,7 +987,8 @@ class HeaderBar extends StatelessWidget {
           onPressed: onPinToScreen,
           enabled: hasCapture && onPinToScreen != null,
         ),
-        const SizedBox(width: 6),
+        // const SizedBox(width: 6),
+        const SizedBox(width: 4),
         _HeaderButton(
           icon: Icons.layers_clear_rounded,
           label: 'Flatten',
@@ -891,7 +999,8 @@ class HeaderBar extends StatelessWidget {
           onPressed: onFlattenCanvas,
           enabled: onFlattenCanvas != null,
         ),
-        const SizedBox(width: 6),
+        // const SizedBox(width: 6),
+        const SizedBox(width: 4),
         _HeaderButton(
           icon: Icons.download_rounded,
           label: 'Save As',
@@ -934,6 +1043,17 @@ class HeaderBar extends StatelessWidget {
         //     onPressed: onToggleProperties,
         //   ),
         // ],
+        // Gene - Dec, 26, 2026: add compact Backdrop Studio toggle next to Properties
+        // Old implementation:
+        // if (onToggleProperties != null)
+        //   _HeaderButton(
+        //     icon: isPropertiesOpen ? Icons.tune_rounded : Icons.tune_outlined,
+        //     isActive: isPropertiesOpen,
+        //     tooltip: isPropertiesOpen
+        //         ? 'Hide Tool Properties'
+        //         : 'Show Tool Properties',
+        //     onPressed: onToggleProperties,
+        //   ),
         if (onToggleProperties != null)
           _HeaderButton(
             icon: isPropertiesOpen ? Icons.tune_rounded : Icons.tune_outlined,
@@ -943,6 +1063,20 @@ class HeaderBar extends StatelessWidget {
                 : 'Show Tool Properties',
             onPressed: onToggleProperties,
           ),
+        if (onToggleBackdrop != null) ...[
+          // Gene - Dec, 26, 2026: tighten gap between view group buttons
+          // if (onToggleProperties != null) const SizedBox(width: 6),
+          if (onToggleProperties != null) const SizedBox(width: 4),
+          _HeaderButton(
+            icon: isBackdropActive
+                ? Icons.filter_frames_rounded
+                : Icons.filter_frames_outlined,
+            isActive: isBackdropActive,
+            enabled: hasCapture,
+            tooltip: 'Backdrop Studio',
+            onPressed: onToggleBackdrop,
+          ),
+        ],
       ],
     );
   }
@@ -965,7 +1099,18 @@ class HeaderBar extends StatelessWidget {
       //   'about' => onOpenAboutDialog(),
       //   _ => null,
       // },
+      // Gene - Dec, 26, 2026: add Copy Raw (Unframed) option when backdrop is active
+      // Old implementation:
+      // onSelected: (val) => switch (val) {
+      //   'manual' => onOpenUserManual?.call(),
+      //   'shortcuts' => onOpenShortcutSettings(),
+      //   'auto_copy' => onToggleAutoCopy?.call(!autoCopyAfterCapture),
+      //   'theme' => onToggleThemeMode(),
+      //   'about' => onOpenAboutDialog(),
+      //   _ => null,
+      // },
       onSelected: (val) => switch (val) {
+        'copy_raw' => onCopyRawToClipboard?.call(),
         'manual' => onOpenUserManual?.call(),
         'shortcuts' => onOpenShortcutSettings(),
         'auto_copy' => onToggleAutoCopy?.call(!autoCopyAfterCapture),
@@ -974,6 +1119,13 @@ class HeaderBar extends StatelessWidget {
         _ => null,
       },
       itemBuilder: (ctx) => [
+        if (isBackdropActive && onCopyRawToClipboard != null && hasCapture)
+          _overflowItem(
+            t,
+            'copy_raw',
+            Icons.filter_none_rounded,
+            'Copy Raw (Unframed)',
+          ),
         if (onOpenUserManual != null)
           _overflowItem(
             t,
@@ -1101,11 +1253,41 @@ class _HeaderButton extends StatelessWidget {
       return BorderSide(color: t.border, width: t.hairline);
     });
 
+    // Gene - Dec, 26, 2026: tighten labeled header button horizontal padding and icon-to-label gap
+    // Old implementation:
+    // final style =
+    //     ElevatedButton.styleFrom(
+    //       elevation: 0,
+    //       padding: EdgeInsets.symmetric(
+    //         horizontal: (showLabel && label != null) || icon == null ? 10 : 0,
+    //         vertical: 8,
+    //       ),
+    //       minimumSize: const Size(36, 36),
+    //       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    //     ).copyWith(
+    //       backgroundColor: bgColor,
+    //       foregroundColor: fgColor,
+    //       side: border,
+    //     );
+    //
+    // Widget child;
+    // if (icon != null && label != null && showLabel) {
+    //   child = Row(
+    //     mainAxisSize: MainAxisSize.min,
+    //     children: [
+    //       Icon(icon, size: 15),
+    //       const SizedBox(width: 6),
+    //       Text(
+    //         label!,
+    //         style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+    //       ),
+    //     ],
+    //   );
     final style =
         ElevatedButton.styleFrom(
           elevation: 0,
           padding: EdgeInsets.symmetric(
-            horizontal: (showLabel && label != null) || icon == null ? 10 : 0,
+            horizontal: (showLabel && label != null) || icon == null ? 8 : 0,
             vertical: 8,
           ),
           minimumSize: const Size(36, 36),
@@ -1122,10 +1304,10 @@ class _HeaderButton extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, size: 15),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           Text(
             label!,
-            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            style: const TextStyle(fontSize: 12.0, fontWeight: FontWeight.w600),
           ),
         ],
       );

@@ -21,6 +21,9 @@ class Captures extends Table {
   BoolColumn get hasAudio => boolean().withDefault(const Constant(false))();
   TextColumn get thumbnailPath => text().nullable()();
 
+  // Gene - Dec, 26, 2026: store optional CanvasFraming JSON on each capture
+  TextColumn get framingJson => text().nullable()();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -105,8 +108,11 @@ class AppDatabase extends _$AppDatabase {
   // Gene - Dec, 20, 2026: bump schemaVersion to 7 for capture and annotation indexes
   // @override
   // int get schemaVersion => 6;
+  // Gene - Dec, 26, 2026: bump schemaVersion to 8 for capture framing_json column
+  // @override
+  // int get schemaVersion => 7;
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   // Gene - Nov, 09, 2026: Made schema migrations idempotent by checking PRAGMA table_info before calling m.addColumn, preventing "duplicate column name" crashes when a column already exists prior to user_version bump.
   // Old implementation:
@@ -233,6 +239,10 @@ class AppDatabase extends _$AppDatabase {
         }
         if (from < 7) {
           await _ensureIndexes();
+        }
+        // Gene - Dec, 26, 2026: add framing_json column when upgrading from v7 or earlier
+        if (from < 8) {
+          await _addColumnIfNotExists(m, captures, captures.framingJson);
         }
       },
     );

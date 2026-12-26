@@ -2,6 +2,7 @@
 // import 'package:flutter/material.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:snipsnap/services/update/update_controller.dart';
 import 'package:snipsnap/utils/snip_theme.dart';
 import 'package:snipsnap/views/components/header_bar.dart';
 
@@ -462,5 +463,74 @@ void main() {
       _harness(width: 1440, hasCapture: true, onPinToScreen: null),
     );
     expect(pinButton().onPressed, isNull);
+  });
+
+  // Gene - Dec, 26, 2026: verify zero overflow across widths when all MainScreen header controls are wired
+  group('all MainScreen controls wired simultaneously', () {
+    for (final width in <double>[1920, 1440, 1280, 1180, 1000, 940, 800, 720]) {
+      testWidgets('zero overflow at ${width.toInt()}px with all controls', (
+        tester,
+      ) async {
+        tester.view.physicalSize = Size(width, 700);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final updateController = UpdateController();
+        addTearDown(updateController.dispose);
+
+        await tester.pumpWidget(
+          SnipThemeScope(
+            theme: SnipTheme.forMode(SnipThemeMode.dark),
+            child: MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: width,
+                  child: HeaderBar(
+                    onSnipInteractive: () {},
+                    onSnipFullScreen: () {},
+                    onSnipTimer: () {},
+                    onSnipScrolling: () {},
+                    onImportImage: () {},
+                    onUndo: () {},
+                    onRedo: () {},
+                    onClear: () {},
+                    onCopyToClipboard: () {},
+                    onSaveAs: () {},
+                    onFlattenCanvas: () {},
+                    onPinToScreen: () {},
+                    onToggleSidebar: () {},
+                    onToggleProperties: () {},
+                    isBackdropActive: true,
+                    onToggleBackdrop: () {},
+                    onCopyRawToClipboard: () {},
+                    onOpenShortcutSettings: () {},
+                    onToggleThemeMode: () {},
+                    onOpenAboutDialog: () {},
+                    canUndo: true,
+                    canRedo: true,
+                    canClear: true,
+                    hasCapture: true,
+                    isSidebarOpen: true,
+                    zoomScale: 1.0,
+                    onZoomScaleChanged: (_) {},
+                    updateController: updateController,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(tester.takeException(), isNull);
+        if (width >= 1440) {
+          expect(find.text('Snip'), findsOneWidget);
+          expect(find.text('Open'), findsOneWidget);
+          expect(find.text('Copy'), findsOneWidget);
+          expect(find.text('Pin'), findsOneWidget);
+          expect(find.text('Flatten'), findsOneWidget);
+          expect(find.text('Save As'), findsOneWidget);
+        }
+      });
+    }
   });
 }

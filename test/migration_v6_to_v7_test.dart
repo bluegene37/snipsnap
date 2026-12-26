@@ -86,7 +86,9 @@ void main() {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
 
-    expect(db.schemaVersion, 7);
+    // Gene - Dec, 26, 2026: allow schema versions above 7 after v8 framing migration
+    // expect(db.schemaVersion, 7);
+    expect(db.schemaVersion, greaterThanOrEqualTo(7));
     expect(
       await _indexNames(db, 'captures'),
       contains('idx_captures_created_at'),

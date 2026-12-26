@@ -14,6 +14,8 @@ import 'package:uuid/uuid.dart';
 import '../app_info.dart';
 import '../models/annotation.dart';
 import '../models/app_shortcut.dart';
+// Gene - Dec, 26, 2026: import canvas framing model and preset service for live backdrop studio
+import '../models/canvas_framing.dart';
 import '../models/capture_item.dart';
 import '../models/tool_properties.dart';
 import '../services/capture_service.dart';
@@ -21,6 +23,7 @@ import '../services/clipboard_service.dart';
 // Gene - Dec, 01, 2026: Import CrashLogService for lightweight capture breadcrumbs.
 import '../services/crash_log_service.dart';
 import '../services/database_service.dart';
+import '../services/framing_preset_service.dart';
 import '../services/ocr/ocr_engine.dart';
 import '../services/ocr/ocr_service.dart';
 import '../services/render_service.dart';
@@ -44,12 +47,16 @@ import '../utils/canvas_projection.dart';
 // Gene - Nov, 25, 2026: Imported date grouping utility and CaptureHistoryDialog for 7-day tray loading and date-grouped archive browser.
 import '../utils/capture_date_group.dart';
 import '../utils/constants.dart';
+// Gene - Dec, 26, 2026: import edge sampler for auto-copy framed captures with inset > 0
+import '../utils/framing_edge_sampler.dart';
 import '../utils/image_eviction.dart';
 import '../utils/image_header_parser.dart';
 import '../utils/image_operations.dart';
 import '../utils/snip_theme.dart';
+import 'components/backdrop_panel.dart';
 import 'components/canvas_busy_overlay.dart';
 import 'components/header_bar.dart';
+import 'components/inspector_panel.dart';
 import 'components/ocr_result_panel.dart';
 import 'components/style_picker.dart';
 import 'components/tool_sidebar.dart';
@@ -413,6 +420,20 @@ class _MainScreenState extends State<MainScreen> {
   SnipTheme get _theme =>
       SnipTheme.forMode(_darkMode ? SnipThemeMode.dark : SnipThemeMode.light);
 
+  // Gene - Dec, 26, 2026: live backdrop studio state and helpers
+  InspectorTab _inspectorTab = InspectorTab.style;
+  List<FramingPreset> _customFramingPresets = const [];
+  CanvasFraming? _defaultCaptureFraming;
+  Color? _activeSampledEdgeColor;
+  bool _backdropImageMissing = false;
+  bool _pendingLegacyFramingSave = false;
+
+  CanvasFraming get _activeFraming =>
+      _activeCapture?.framing ?? CanvasFraming.defaults;
+  bool get _hasActiveFraming => _activeCapture?.framing?.enabled == true;
+  bool get _applyDefaultFramingToNewCaptures =>
+      _defaultCaptureFraming?.enabled == true;
+
   String? _selectedAnnotationId;
 
   Annotation? get _selectedAnnotation {
@@ -664,12 +685,50 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   // Gene - Nov, 20, 2026: Coalesce startup preference reads (shortcuts, theme, auto-copy, saved colors) into a single parallel Future.wait + single setState.
+  // Gene - Dec, 26, 2026: also load custom framing presets and default capture framing at startup
+  // Old implementation:
+  // Future<void> _loadInitialPreferences() async {
+  //   final results = await Future.wait<Object?>([
+  //     ShortcutService.loadShortcuts(),
+  //     DatabaseService.getSetting('theme_mode'),
+  //     DatabaseService.getSetting('auto_copy_after_capture'),
+  //     DatabaseService.getSetting('saved_colors'),
+  //   ]);
+  //   if (!mounted) return;
+  //   final loadedShortcuts =
+  //       results[0] as Map<AppShortcutAction, CustomShortcut>;
+  //   final themePref = results[1] as String?;
+  //   final autoCopyPref = results[2] as String?;
+  //   final colorsRaw = results[3] as String?;
+  //   final parsedColors = (colorsRaw != null && colorsRaw.isNotEmpty)
+  //       ? <Color>[
+  //           for (final part in colorsRaw.split(','))
+  //             if (int.tryParse(part) case final v?) Color(v),
+  //         ]
+  //       : null;
+  //   setState(() {
+  //     _shortcuts = loadedShortcuts;
+  //     if (themePref != null) {
+  //       _darkMode = themePref == 'dark';
+  //     }
+  //     if (autoCopyPref != null) {
+  //       _autoCopyAfterCapture = autoCopyPref == 'true';
+  //     }
+  //     if (parsedColors != null) {
+  //       _savedColors = parsedColors;
+  //     }
+  //   });
+  //   unawaited(_captureService.setWindowTheme(darkMode: _darkMode));
+  //   unawaited(_registerGlobalHotKeys());
+  // }
   Future<void> _loadInitialPreferences() async {
     final results = await Future.wait<Object?>([
       ShortcutService.loadShortcuts(),
       DatabaseService.getSetting('theme_mode'),
       DatabaseService.getSetting('auto_copy_after_capture'),
       DatabaseService.getSetting('saved_colors'),
+      FramingPresetService.loadCustomPresets(),
+      FramingPresetService.loadDefaultCaptureFraming(),
     ]);
     if (!mounted) return;
 
@@ -678,6 +737,8 @@ class _MainScreenState extends State<MainScreen> {
     final themePref = results[1] as String?;
     final autoCopyPref = results[2] as String?;
     final colorsRaw = results[3] as String?;
+    final loadedFramingPresets = results[4] as List<FramingPreset>;
+    final loadedDefaultFraming = results[5] as CanvasFraming?;
 
     final parsedColors = (colorsRaw != null && colorsRaw.isNotEmpty)
         ? <Color>[
@@ -697,6 +758,8 @@ class _MainScreenState extends State<MainScreen> {
       if (parsedColors != null) {
         _savedColors = parsedColors;
       }
+      _customFramingPresets = loadedFramingPresets;
+      _defaultCaptureFraming = loadedDefaultFraming;
     });
     // Gene - Nov, 24, 2026: Sync Windows DWM titlebar dark/light theme on startup.
     unawaited(_captureService.setWindowTheme(darkMode: _darkMode));
@@ -771,6 +834,9 @@ class _MainScreenState extends State<MainScreen> {
     // permanently mislabel its still-viewport annotations.
     if (pending != null && !pending.annotationsNeedConversion) {
       StorageService.saveCaptureItem(pending);
+    } else if (pending != null && _pendingLegacyFramingSave) {
+      _pendingLegacyFramingSave = false;
+      DatabaseService.saveCaptureToDb(pending);
     }
     super.dispose();
   }
@@ -902,16 +968,139 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   /// The debounced write, split out so [_flushPersist] can fire it early.
+  // Gene - Dec, 26, 2026: handle framing persistence on unconverted legacy captures as well
+  // Old implementation:
+  // void _persistActiveCaptureNow() {
+  //   final pending = _activeCapture;
+  //   if (pending != null && !pending.annotationsNeedConversion) {
+  //     _lastPersist = StorageService.saveCaptureItem(pending);
+  //   }
+  // }
   void _persistActiveCaptureNow() {
     final pending = _activeCapture;
+    if (pending == null) return;
     // Must re-check the flag here, at fire time, not rely on the guard in
     // `_syncCurrentCaptureAnnotations` at schedule time: the active capture
     // can change during the 400ms window (e.g. the user switches to a legacy
     // capture that still needs conversion), and this always persists whatever
     // _activeCapture is when it actually fires.
-    if (pending != null && !pending.annotationsNeedConversion) {
+    if (!pending.annotationsNeedConversion) {
+      _pendingLegacyFramingSave = false;
       _lastPersist = StorageService.saveCaptureItem(pending);
+    } else if (_pendingLegacyFramingSave) {
+      _pendingLegacyFramingSave = false;
+      _lastPersist = DatabaseService.saveCaptureToDb(pending);
     }
+  }
+
+  // Gene - Dec, 26, 2026: update active capture framing, toggle backdrop from header, and manage presets
+  void _flushPendingFramingBeforeSwitch() {
+    if (_persistDebounce?.isActive ?? false) {
+      _persistDebounce!.cancel();
+      _persistActiveCaptureNow();
+    } else if (_pendingLegacyFramingSave && _activeCapture != null) {
+      _pendingLegacyFramingSave = false;
+      _lastPersist = DatabaseService.saveCaptureToDb(_activeCapture!);
+    }
+  }
+
+  void _updateActiveFraming(CanvasFraming next, {bool debounce = true}) {
+    final capture = _activeCapture;
+    if (capture == null || capture.isVideo) return;
+
+    final updated = capture.copyWith(framing: next);
+    final resetMissing =
+        next.backdropKind != FramingBackdropKind.image ||
+        next.backgroundImagePath != capture.framing?.backgroundImagePath;
+
+    setState(() {
+      _activeCapture = updated;
+      final idx = _captures.indexWhere((c) => c.id == updated.id);
+      if (idx != -1) {
+        _captures[idx] = updated;
+      }
+      if (resetMissing) {
+        _backdropImageMissing = false;
+      }
+    });
+
+    _persistDebounce?.cancel();
+    if (!updated.annotationsNeedConversion) {
+      _pendingLegacyFramingSave = false;
+      if (!debounce) {
+        _lastPersist = StorageService.saveCaptureItem(updated);
+      } else {
+        _persistDebounce = Timer(
+          const Duration(milliseconds: 400),
+          _persistActiveCaptureNow,
+        );
+      }
+    } else {
+      if (!debounce) {
+        _pendingLegacyFramingSave = false;
+        _lastPersist = DatabaseService.saveCaptureToDb(updated);
+      } else {
+        _pendingLegacyFramingSave = true;
+        _persistDebounce = Timer(
+          const Duration(milliseconds: 400),
+          _persistActiveCaptureNow,
+        );
+      }
+    }
+  }
+
+  void _toggleBackdropFromHeader() {
+    final capture = _activeCapture;
+    if (capture == null || capture.isVideo) return;
+
+    if (!_isPropertiesOpen || _inspectorTab != InspectorTab.backdrop) {
+      setState(() {
+        _isPropertiesOpen = true;
+        _inspectorTab = InspectorTab.backdrop;
+      });
+      if (!_hasActiveFraming) {
+        _updateActiveFraming(
+          _activeFraming.copyWith(enabled: true),
+          debounce: false,
+        );
+      }
+      return;
+    }
+
+    _updateActiveFraming(
+      _activeFraming.copyWith(enabled: !_hasActiveFraming),
+      debounce: false,
+    );
+  }
+
+  Future<void> _handleSaveCustomFramingPreset(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    final updated = await FramingPresetService.addCustomPreset(
+      name: trimmed,
+      framing: _activeFraming,
+    );
+    if (!mounted) return;
+    setState(() => _customFramingPresets = updated);
+    _showToast('Saved backdrop preset "$trimmed"');
+  }
+
+  Future<void> _handleDeleteCustomFramingPreset(String id) async {
+    final updated = await FramingPresetService.deleteCustomPreset(id);
+    if (!mounted) return;
+    setState(() => _customFramingPresets = updated);
+  }
+
+  Future<void> _handleToggleDefaultFramingForNewCaptures(bool enable) async {
+    final nextDefault = enable ? _activeFraming.copyWith(enabled: true) : null;
+    setState(() => _defaultCaptureFraming = nextDefault);
+    await FramingPresetService.saveDefaultCaptureFraming(nextDefault);
+    if (!mounted) return;
+    _showToast(
+      enable
+          ? 'Applied current backdrop as default for new captures'
+          : 'Cleared default backdrop for new captures',
+    );
   }
 
   /// Brings the database up to date with the working annotations: fires a
@@ -3837,7 +4026,11 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _addCaptureFromPath(String path) async {
     // Gene - Dec, 01, 2026: Record lightweight post-capture milestones for crash diagnostics.
     CrashLogService.recordBreadcrumb('addCapture:enter');
+    // Gene - Dec, 26, 2026: flush pending framing/annotation saves, attach default framing, and reset backdrop transient state
+    // Old implementation:
+    // _syncCurrentCaptureAnnotations();
     _syncCurrentCaptureAnnotations();
+    _flushPendingFramingBeforeSwitch();
 
     int width = 0;
     int height = 0;
@@ -3863,6 +4056,15 @@ class _MainScreenState extends State<MainScreen> {
     }
 
     final now = DateTime.now();
+    // final newItem = CaptureItem(
+    //   id: '${now.millisecondsSinceEpoch}_${_captures.length}',
+    //   filePath: path,
+    //   title:
+    //       'Snap ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}',
+    //   createdAt: now,
+    //   width: width,
+    //   height: height,
+    // );
     final newItem = CaptureItem(
       id: '${now.millisecondsSinceEpoch}_${_captures.length}',
       filePath: path,
@@ -3871,11 +4073,16 @@ class _MainScreenState extends State<MainScreen> {
       createdAt: now,
       width: width,
       height: height,
+      framing: _applyDefaultFramingToNewCaptures
+          ? _defaultCaptureFraming
+          : null,
     );
 
     CrashLogService.recordBreadcrumb('addCapture:setState');
     setState(() {
       _resetOcr();
+      _activeSampledEdgeColor = null;
+      _backdropImageMissing = false;
       _captures.insert(0, newItem);
       // Gene - Nov, 20, 2026: Advance pagination DB offset when inserting a new recording at the top.
       _historyDbOffset++;
@@ -3896,9 +4103,57 @@ class _MainScreenState extends State<MainScreen> {
     _lastPersist = StorageService.saveCaptureItem(newItem);
     unawaited(_lastPersist);
     unawaited(DatabaseService.setSetting('active_capture_id', newItem.id));
+    // if (_autoCopyAfterCapture) {
+    //   CrashLogService.recordBreadcrumb('addCapture:autoCopy');
+    //   unawaited(ClipboardService.copyImageToClipboard(path));
+    // }
     if (_autoCopyAfterCapture) {
       CrashLogService.recordBreadcrumb('addCapture:autoCopy');
-      unawaited(ClipboardService.copyImageToClipboard(path));
+      if (newItem.framing?.enabled == true) {
+        unawaited(() async {
+          Uint8List? framedBytes;
+          // Gene - Dec, 26, 2026: sample edge color before framed auto-copy when inset > 0
+          // try {
+          //   framedBytes = await RenderService.renderFlattenedPng(
+          //     imagePath: path,
+          //     annotations: const [],
+          //     canvasSize: _canvasSize,
+          //     framing: newItem.framing,
+          //   );
+          // } catch (e) {
+          try {
+            Color? edgeColor;
+            if (newItem.framing!.inset > 0) {
+              final decoded = await RenderService.decodeImageFile(path);
+              if (decoded != null) {
+                try {
+                  edgeColor = await FramingEdgeSampler.sampleFromUiImage(
+                    decoded,
+                  );
+                } finally {
+                  decoded.dispose();
+                }
+              }
+            }
+            framedBytes = await RenderService.renderFlattenedPng(
+              imagePath: path,
+              annotations: const [],
+              canvasSize: _canvasSize,
+              framing: newItem.framing,
+              autoEdgeColor: edgeColor,
+            );
+          } catch (e) {
+            debugPrint('SnipSnap framed auto-copy error: $e');
+          }
+          if (framedBytes != null) {
+            await ClipboardService.copyImageBytesToClipboard(framedBytes);
+          } else {
+            await ClipboardService.copyImageToClipboard(path);
+          }
+        }());
+      } else {
+        unawaited(ClipboardService.copyImageToClipboard(path));
+      }
     }
   }
 
@@ -3996,7 +4251,35 @@ class _MainScreenState extends State<MainScreen> {
 
   /// Renders the active capture with its annotations burned in, at the source
   /// image's native resolution and with no editor chrome.
-  Future<Uint8List?> _renderAnnotatedBytes() async {
+  // Gene - Dec, 26, 2026: support optional live framing when rendering export/clipboard bytes
+  // Old implementation:
+  // Future<Uint8List?> _renderAnnotatedBytes() async {
+  //   if (_pendingCanvasExpansion != null) {
+  //     await _pendingCanvasExpansion;
+  //   }
+  //   final capture = _activeCapture;
+  //   if (capture == null) return null;
+  //   if (_blockedByPendingConversion('export')) return null;
+  //   try {
+  //     final bytes = await RenderService.renderFlattenedPng(
+  //       imagePath: capture.filePath,
+  //       annotations: _annotations,
+  //       canvasSize: _canvasSize,
+  //     );
+  //     if (bytes != null) return bytes;
+  //   } on StateError catch (e) {
+  //     debugPrint('SnipSnap export error: $e');
+  //     _showToast('Could not export: the editor is not ready. Try again.');
+  //     return null;
+  //   }
+  //   if (File(capture.filePath).existsSync()) {
+  //     return await File(capture.filePath).readAsBytes();
+  //   }
+  //   return null;
+  // }
+  Future<Uint8List?> _renderAnnotatedBytes({
+    bool includeFraming = false,
+  }) async {
     // Gene - Dec, 8, 2026: finish any pending patch expansion before exporting or copying
     if (_pendingCanvasExpansion != null) {
       await _pendingCanvasExpansion;
@@ -4007,11 +4290,15 @@ class _MainScreenState extends State<MainScreen> {
     // for flatten and crop, which check before touching the undo stack.
     if (_blockedByPendingConversion('export')) return null;
 
+    final applyFraming = includeFraming && capture.framing?.enabled == true;
+
     try {
       final bytes = await RenderService.renderFlattenedPng(
         imagePath: capture.filePath,
         annotations: _annotations,
         canvasSize: _canvasSize,
+        framing: applyFraming ? capture.framing : null,
+        autoEdgeColor: applyFraming ? _activeSampledEdgeColor : null,
       );
       if (bytes != null) return bytes;
     } on StateError catch (e) {
@@ -4079,8 +4366,32 @@ class _MainScreenState extends State<MainScreen> {
       await _pendingCanvasExpansion;
     }
 
-    // Fast path: when there are no annotations, copy directly from the existing PNG file without re-rendering or temp file I/O.
-    if (_annotations.isEmpty && File(capture.filePath).existsSync()) {
+    // Gene - Dec, 26, 2026: bypass raw-file fast path when live framing is active and include framing in copy render
+    // Old implementation:
+    // if (_annotations.isEmpty && File(capture.filePath).existsSync()) {
+    //   final success = await ClipboardService.copyImageToClipboard(
+    //     capture.filePath,
+    //   );
+    //   _showToast(
+    //     success ? 'Copied screenshot to clipboard!' : 'Failed to copy image',
+    //   );
+    //   return;
+    // }
+    // await _runBusy('Copying\u2026', () async {
+    //   final bytes = await _renderAnnotatedBytes();
+    //   if (bytes != null) {
+    //     final success = await ClipboardService.copyImageBytesToClipboard(bytes);
+    //     if (success) {
+    //       _showToast('Copied screenshot to clipboard!');
+    //     } else {
+    //       _showToast('Failed to copy image');
+    //     }
+    //   }
+    // });
+    // Fast path: when there are no annotations and no active framing, copy directly from the existing PNG file without re-rendering or temp file I/O.
+    if (!_hasActiveFraming &&
+        _annotations.isEmpty &&
+        File(capture.filePath).existsSync()) {
       final success = await ClipboardService.copyImageToClipboard(
         capture.filePath,
       );
@@ -4091,11 +4402,53 @@ class _MainScreenState extends State<MainScreen> {
     }
 
     await _runBusy('Copying\u2026', () async {
-      final bytes = await _renderAnnotatedBytes();
+      final bytes = await _renderAnnotatedBytes(includeFraming: true);
       if (bytes != null) {
         final success = await ClipboardService.copyImageBytesToClipboard(bytes);
         if (success) {
-          _showToast('Copied screenshot to clipboard!');
+          _showToast(
+            _hasActiveFraming
+                ? 'Copied framed screenshot to clipboard!'
+                : 'Copied screenshot to clipboard!',
+          );
+        } else {
+          _showToast('Failed to copy image');
+        }
+      }
+    });
+  }
+
+  // Gene - Dec, 26, 2026: copy unframed screenshot to clipboard while keeping live backdrop active
+  Future<void> _handleCopyRawToClipboard() async {
+    final capture = _activeCapture;
+    if (capture == null) {
+      _showToast('No capture to copy!');
+      return;
+    }
+    if (capture.isVideo) {
+      await _handleCopyToClipboard();
+      return;
+    }
+    if (_pendingCanvasExpansion != null) {
+      await _pendingCanvasExpansion;
+    }
+    if (_annotations.isEmpty && File(capture.filePath).existsSync()) {
+      final success = await ClipboardService.copyImageToClipboard(
+        capture.filePath,
+      );
+      _showToast(
+        success
+            ? 'Copied raw screenshot to clipboard!'
+            : 'Failed to copy image',
+      );
+      return;
+    }
+    await _runBusy('Copying\u2026', () async {
+      final bytes = await _renderAnnotatedBytes(includeFraming: false);
+      if (bytes != null) {
+        final success = await ClipboardService.copyImageBytesToClipboard(bytes);
+        if (success) {
+          _showToast('Copied raw screenshot to clipboard!');
         } else {
           _showToast('Failed to copy image');
         }
@@ -4123,7 +4476,29 @@ class _MainScreenState extends State<MainScreen> {
       await _pendingCanvasExpansion;
     }
 
-    if (_annotations.isEmpty && File(capture.filePath).existsSync()) {
+    // Gene - Dec, 26, 2026: bypass raw-file fast path when live framing is enabled
+    // Old implementation:
+    // if (_annotations.isEmpty && File(capture.filePath).existsSync()) {
+    //   try {
+    //     final rawBytes = await File(capture.filePath).readAsBytes();
+    //     final pinId = await _captureService.pinImageToScreen(
+    //       pngBytes: rawBytes,
+    //       title: capture.title,
+    //     );
+    //     _showToast(
+    //       pinId != null ? 'Pinned capture to screen!' : 'Failed to pin capture',
+    //     );
+    //   } catch (e) {
+    //     debugPrint('SnipSnap pin error: $e');
+    //     _showToast('Failed to pin capture');
+    //   }
+    //   return;
+    // }
+    // await _runBusy('Pinning\u2026', () async {
+    //   final bytes = await _renderAnnotatedBytes();
+    if (!_hasActiveFraming &&
+        _annotations.isEmpty &&
+        File(capture.filePath).existsSync()) {
       try {
         final rawBytes = await File(capture.filePath).readAsBytes();
         final pinId = await _captureService.pinImageToScreen(
@@ -4141,7 +4516,7 @@ class _MainScreenState extends State<MainScreen> {
     }
 
     await _runBusy('Pinning\u2026', () async {
-      final bytes = await _renderAnnotatedBytes();
+      final bytes = await _renderAnnotatedBytes(includeFraming: true);
       if (bytes == null) {
         _showToast('Failed to render screenshot bytes');
         return;
@@ -4185,44 +4560,69 @@ class _MainScreenState extends State<MainScreen> {
     if (!mounted) return;
 
     // Not awaited: the confirm callback owns everything that happens next.
+    // Gene - Dec, 26, 2026: pass activeFraming to SaveAsDialog and export with live framing when requested
+    // Old implementation:
+    // unawaited(
+    //   showDialog<void>(
+    //     context: _dialogContext!,
+    //     builder: (ctx) => SaveAsDialog(
+    //       initialName: capture.title,
+    //       onConfirm: (options) async {
+    //         await Future<void>.delayed(const Duration(milliseconds: 150));
+    //         await _runBusy('Saving\u2026', () async {
+    //           final gradient =
+    //               (options.gradientIndex != null &&
+    //                   options.gradientIndex! >= 0 &&
+    //                   options.gradientIndex! <
+    //                       AppColors.framingGradients.length)
+    //               ? AppColors.framingGradients[options.gradientIndex!]
+    //               : null;
+    //           final wantsFraming =
+    //               options.framingPadding > 0 ||
+    //               options.cornerRadius > 0 ||
+    //               options.shadowBlur > 0 ||
+    //               gradient != null;
+    //           Uint8List exportBytes = bytes!;
+    //           if (wantsFraming) {
+    //             try {
+    //               exportBytes =
+    //                   await RenderService.renderFlattenedPng(
+    //                     imagePath: capture.filePath,
+    //                     annotations: _annotations,
+    //                     canvasSize: _canvasSize,
+    //                     framingPadding: options.framingPadding,
+    //                     cornerRadius: options.cornerRadius,
+    //                     shadowBlur: options.shadowBlur,
+    //                     framingGradient: gradient,
+    //                   ) ??
+    //                   bytes!;
+    //             } on StateError catch (e) {
+    //               debugPrint('SnipSnap export error: $e');
+    //               _showToast(
+    //                 'Could not export: the editor is not ready. Try again.',
+    //               );
+    //               return;
+    //             }
+    //           }
     unawaited(
       showDialog<void>(
         context: _dialogContext!,
         builder: (ctx) => SaveAsDialog(
           initialName: capture.title,
+          activeFraming: capture.framing,
           onConfirm: (options) async {
             await Future<void>.delayed(const Duration(milliseconds: 150));
             await _runBusy('Saving\u2026', () async {
-              final gradient =
-                  (options.gradientIndex != null &&
-                      options.gradientIndex! >= 0 &&
-                      options.gradientIndex! <
-                          AppColors.framingGradients.length)
-                  ? AppColors.framingGradients[options.gradientIndex!]
-                  : null;
-
-              final wantsFraming =
-                  options.framingPadding > 0 ||
-                  options.cornerRadius > 0 ||
-                  options.shadowBlur > 0 ||
-                  gradient != null;
-
               Uint8List exportBytes = bytes!;
-              if (wantsFraming) {
-                // Re-renders from scratch because framing changes the output
-                // dimensions. The canvas can have gone away since the dialog
-                // opened, so this call carries the same loud-failure contract as
-                // the one in _renderAnnotatedBytes.
+              if (options.useLiveFraming && capture.framing?.enabled == true) {
                 try {
                   exportBytes =
                       await RenderService.renderFlattenedPng(
                         imagePath: capture.filePath,
                         annotations: _annotations,
                         canvasSize: _canvasSize,
-                        framingPadding: options.framingPadding,
-                        cornerRadius: options.cornerRadius,
-                        shadowBlur: options.shadowBlur,
-                        framingGradient: gradient,
+                        framing: capture.framing,
+                        autoEdgeColor: _activeSampledEdgeColor,
                       ) ??
                       bytes!;
                 } on StateError catch (e) {
@@ -4231,6 +4631,46 @@ class _MainScreenState extends State<MainScreen> {
                     'Could not export: the editor is not ready. Try again.',
                   );
                   return;
+                }
+              } else {
+                final gradient =
+                    (options.gradientIndex != null &&
+                        options.gradientIndex! >= 0 &&
+                        options.gradientIndex! <
+                            AppColors.framingGradients.length)
+                    ? AppColors.framingGradients[options.gradientIndex!]
+                    : null;
+
+                final wantsFraming =
+                    options.framingPadding > 0 ||
+                    options.cornerRadius > 0 ||
+                    options.shadowBlur > 0 ||
+                    gradient != null;
+
+                if (wantsFraming) {
+                  // Re-renders from scratch because framing changes the output
+                  // dimensions. The canvas can have gone away since the dialog
+                  // opened, so this call carries the same loud-failure contract as
+                  // the one in _renderAnnotatedBytes.
+                  try {
+                    exportBytes =
+                        await RenderService.renderFlattenedPng(
+                          imagePath: capture.filePath,
+                          annotations: _annotations,
+                          canvasSize: _canvasSize,
+                          framingPadding: options.framingPadding,
+                          cornerRadius: options.cornerRadius,
+                          shadowBlur: options.shadowBlur,
+                          framingGradient: gradient,
+                        ) ??
+                        bytes!;
+                  } on StateError catch (e) {
+                    debugPrint('SnipSnap export error: $e');
+                    _showToast(
+                      'Could not export: the editor is not ready. Try again.',
+                    );
+                    return;
+                  }
                 }
               }
 
@@ -4774,17 +5214,36 @@ class _MainScreenState extends State<MainScreen> {
       // Gene - Nov, 27, 2026: Empty-state Quick Launchpad explicitly opens clipboard image as a new capture.
       // Old: onQuickPasteClipboard: _handlePasteFromClipboard,
       onQuickPasteClipboard: _handlePasteAsNewCapture,
+      // Gene - Dec, 26, 2026: pass live framing, sampled edge color, and missing-image callback to EditorCanvas
+      framing: _activeCapture?.framing,
+      sampledEdgeColor: _activeSampledEdgeColor,
+      onEdgeColorSampled: (c) {
+        if (mounted && _activeSampledEdgeColor != c) {
+          setState(() => _activeSampledEdgeColor = c);
+        }
+      },
+      onBackdropImageMissingChanged: (missing) {
+        if (mounted && _backdropImageMissing != missing) {
+          setState(() => _backdropImageMissing = missing);
+        }
+      },
     );
   }
 
   // Gene - Nov, 25, 2026: Extracted capture selection, deletion, folder open/reveal, and date-grouped archive dialog helpers for both GallerySidebar and CaptureHistoryDialog.
   void _selectCaptureItem(CaptureItem item) {
+    // Gene - Dec, 26, 2026: flush pending framing/annotation writes and reset transient backdrop state on capture switch
     _syncCurrentCaptureAnnotations();
+    _flushPendingFramingBeforeSwitch();
     setState(() {
       // A different bitmap: nothing cached for the old one can
       // describe it, and the open panel is about the old one.
       final switched = _activeCapture?.id != item.id;
       _resetOcr();
+      if (switched) {
+        _activeSampledEdgeColor = null;
+        _backdropImageMissing = false;
+      }
       _activeCapture = item;
       _annotations = List.from(item.annotations);
       _undoStack.clear();
@@ -4823,6 +5282,9 @@ class _MainScreenState extends State<MainScreen> {
       }
       if (_activeCapture?.id == item.id) {
         _resetOcr();
+        // Gene - Dec, 26, 2026: reset transient backdrop state when promoted capture replaces deleted one
+        _activeSampledEdgeColor = null;
+        _backdropImageMissing = false;
         _activeCapture = _captures.isNotEmpty ? _captures.first : null;
         _annotations = _activeCapture != null
             ? List.from(_activeCapture!.annotations)
@@ -5006,6 +5468,15 @@ class _MainScreenState extends State<MainScreen> {
                           () => _isPropertiesOpen = !_isPropertiesOpen,
                         ),
                         isPropertiesOpen: _isPropertiesOpen,
+                        // Gene - Dec, 26, 2026: wire backdrop toggle and copy raw action into HeaderBar
+                        isBackdropActive: _hasActiveFraming,
+                        onToggleBackdrop:
+                            (_activeCapture != null && !_activeCapture!.isVideo)
+                            ? _toggleBackdropFromHeader
+                            : null,
+                        onCopyRawToClipboard: _hasActiveFraming
+                            ? _handleCopyRawToClipboard
+                            : null,
                         onOpenShortcutSettings: _openShortcutSettingsDialog,
                         onToggleThemeMode: _toggleThemeMode,
                         onOpenAboutDialog: _openAboutDialog,
@@ -5147,140 +5618,172 @@ class _MainScreenState extends State<MainScreen> {
                                     child: SizedBox(
                                       width: 250,
                                       height: double.infinity,
-                                      child: StylePicker(
-                                        selectedColor:
-                                            _currentToolProperties.activeColor,
-                                        onColorChanged: (color) =>
-                                            _updateActiveToolProperty(
-                                              activeColor: color,
-                                            ),
-                                        savedColors: _savedColors,
-                                        onSaveColor: _handleSaveColor,
-                                        onRemoveSavedColor:
-                                            _handleRemoveSavedColor,
-                                        textBackgroundColor:
-                                            _currentToolProperties
-                                                .textBackgroundColor,
-                                        onTextBackgroundColorChanged: (c) =>
-                                            _updateActiveToolProperty(
-                                              textBackgroundColor: c,
-                                            ),
-                                        fillColor:
-                                            _currentToolProperties.fillColor,
-                                        onFillColorChanged: (c) =>
-                                            _updateActiveToolProperty(
-                                              fillColor: c,
-                                            ),
-                                        shapeKind:
-                                            _currentToolProperties.shapeKind,
-                                        onShapeKindChanged: (k) =>
-                                            _updateActiveToolProperty(
-                                              shapeKind: k,
-                                            ),
-                                        blurStrength:
-                                            _currentToolProperties.blurStrength,
-                                        onBlurStrengthChanged: (v) =>
-                                            _updateActiveToolProperty(
-                                              blurStrength: v,
-                                            ),
-                                        hasShadow:
-                                            _currentToolProperties.hasShadow,
-                                        onShadowChanged: (v) =>
-                                            _updateActiveToolProperty(
-                                              hasShadow: v,
-                                            ),
-                                        strokeWidth:
-                                            _currentToolProperties.strokeWidth,
-                                        onStrokeWidthChanged: (val) =>
-                                            _updateActiveToolProperty(
-                                              strokeWidth: val,
-                                            ),
-                                        opacity: _currentToolProperties.opacity,
-                                        onOpacityChanged: (val) =>
-                                            _updateActiveToolProperty(
-                                              opacity: val,
-                                            ),
-                                        fontSize:
-                                            _currentToolProperties.fontSize,
-                                        onFontSizeChanged: (val) =>
-                                            _updateActiveToolProperty(
-                                              fontSize: val,
-                                            ),
-                                        isFilled:
-                                            _currentToolProperties.isFilled,
-                                        onFillChanged: (val) =>
-                                            _updateActiveToolProperty(
-                                              isFilled: val,
-                                            ),
-                                        borderRadius:
-                                            _currentToolProperties.borderRadius,
-                                        onBorderRadiusChanged: (r) =>
-                                            _updateActiveToolProperty(
-                                              borderRadius: r,
-                                            ),
-                                        lineStyle:
-                                            _currentToolProperties.lineStyle,
-                                        onLineStyleChanged: (s) =>
-                                            _updateActiveToolProperty(
-                                              lineStyle: s,
-                                            ),
-                                        blurType:
-                                            _currentToolProperties.blurType,
-                                        onBlurTypeChanged: (b) =>
-                                            _updateActiveToolProperty(
-                                              blurType: b,
-                                            ),
-                                        isDoubleArrow: _currentToolProperties
-                                            .isDoubleArrow,
-                                        onDoubleArrowChanged: (d) =>
-                                            _updateActiveToolProperty(
-                                              isDoubleArrow: d,
-                                            ),
-                                        fillTolerance: _currentToolProperties
-                                            .fillTolerance,
-                                        onFillToleranceChanged: (t) =>
-                                            _updateActiveToolProperty(
-                                              fillTolerance: t,
-                                            ),
-                                        isGlobalFill:
-                                            _currentToolProperties.isGlobalFill,
-                                        onGlobalFillChanged: (g) =>
-                                            _updateActiveToolProperty(
-                                              isGlobalFill: g,
-                                            ),
-                                        activeTool: _activeTool,
-                                        stepCounter: _stepCounter,
-                                        onResetStepCounter: () =>
-                                            setState(() => _stepCounter = 1),
-                                        onRenumberSteps: _renumberStepMarkers,
-                                        onActivateEyedropper: () =>
-                                            _setActiveTool(
-                                              CanvasTool.colorPicker,
-                                            ),
-                                        onFlattenCanvas: _annotations.isNotEmpty
-                                            ? _handleFlattenCanvas
-                                            : null,
+                                      // Gene - Dec, 26, 2026: wrap StylePicker and BackdropPanel inside InspectorPanel
+                                      child: InspectorPanel(
+                                        activeTab: _inspectorTab,
+                                        onTabChanged: (tab) =>
+                                            setState(() => _inspectorTab = tab),
+                                        isBackdropEnabled: _hasActiveFraming,
                                         onCloseDrawer: () => setState(
                                           () => _isPropertiesOpen = false,
                                         ),
-                                        selectedAnnotation: _selectedAnnotation,
-                                        onDuplicateSelected:
-                                            _duplicateSelectedAnnotation,
-                                        onDeleteSelected:
-                                            _deleteSelectedAnnotation,
-                                        onBringToFront: () =>
-                                            _reorderSelectedAnnotation(
-                                              toFront: true,
-                                            ),
-                                        onSendToBack: () =>
-                                            _reorderSelectedAnnotation(
-                                              toFront: false,
-                                            ),
-                                        onDeselect: () {
-                                          setState(() {
-                                            _selectedAnnotationId = null;
-                                          });
-                                        },
+                                        styleChild: StylePicker(
+                                          selectedColor: _currentToolProperties
+                                              .activeColor,
+                                          onColorChanged: (color) =>
+                                              _updateActiveToolProperty(
+                                                activeColor: color,
+                                              ),
+                                          savedColors: _savedColors,
+                                          onSaveColor: _handleSaveColor,
+                                          onRemoveSavedColor:
+                                              _handleRemoveSavedColor,
+                                          textBackgroundColor:
+                                              _currentToolProperties
+                                                  .textBackgroundColor,
+                                          onTextBackgroundColorChanged: (c) =>
+                                              _updateActiveToolProperty(
+                                                textBackgroundColor: c,
+                                              ),
+                                          fillColor:
+                                              _currentToolProperties.fillColor,
+                                          onFillColorChanged: (c) =>
+                                              _updateActiveToolProperty(
+                                                fillColor: c,
+                                              ),
+                                          shapeKind:
+                                              _currentToolProperties.shapeKind,
+                                          onShapeKindChanged: (k) =>
+                                              _updateActiveToolProperty(
+                                                shapeKind: k,
+                                              ),
+                                          blurStrength: _currentToolProperties
+                                              .blurStrength,
+                                          onBlurStrengthChanged: (v) =>
+                                              _updateActiveToolProperty(
+                                                blurStrength: v,
+                                              ),
+                                          hasShadow:
+                                              _currentToolProperties.hasShadow,
+                                          onShadowChanged: (v) =>
+                                              _updateActiveToolProperty(
+                                                hasShadow: v,
+                                              ),
+                                          strokeWidth: _currentToolProperties
+                                              .strokeWidth,
+                                          onStrokeWidthChanged: (val) =>
+                                              _updateActiveToolProperty(
+                                                strokeWidth: val,
+                                              ),
+                                          opacity:
+                                              _currentToolProperties.opacity,
+                                          onOpacityChanged: (val) =>
+                                              _updateActiveToolProperty(
+                                                opacity: val,
+                                              ),
+                                          fontSize:
+                                              _currentToolProperties.fontSize,
+                                          onFontSizeChanged: (val) =>
+                                              _updateActiveToolProperty(
+                                                fontSize: val,
+                                              ),
+                                          isFilled:
+                                              _currentToolProperties.isFilled,
+                                          onFillChanged: (val) =>
+                                              _updateActiveToolProperty(
+                                                isFilled: val,
+                                              ),
+                                          borderRadius: _currentToolProperties
+                                              .borderRadius,
+                                          onBorderRadiusChanged: (r) =>
+                                              _updateActiveToolProperty(
+                                                borderRadius: r,
+                                              ),
+                                          lineStyle:
+                                              _currentToolProperties.lineStyle,
+                                          onLineStyleChanged: (s) =>
+                                              _updateActiveToolProperty(
+                                                lineStyle: s,
+                                              ),
+                                          blurType:
+                                              _currentToolProperties.blurType,
+                                          onBlurTypeChanged: (b) =>
+                                              _updateActiveToolProperty(
+                                                blurType: b,
+                                              ),
+                                          isDoubleArrow: _currentToolProperties
+                                              .isDoubleArrow,
+                                          onDoubleArrowChanged: (d) =>
+                                              _updateActiveToolProperty(
+                                                isDoubleArrow: d,
+                                              ),
+                                          fillTolerance: _currentToolProperties
+                                              .fillTolerance,
+                                          onFillToleranceChanged: (t) =>
+                                              _updateActiveToolProperty(
+                                                fillTolerance: t,
+                                              ),
+                                          isGlobalFill: _currentToolProperties
+                                              .isGlobalFill,
+                                          onGlobalFillChanged: (g) =>
+                                              _updateActiveToolProperty(
+                                                isGlobalFill: g,
+                                              ),
+                                          activeTool: _activeTool,
+                                          stepCounter: _stepCounter,
+                                          onResetStepCounter: () =>
+                                              setState(() => _stepCounter = 1),
+                                          onRenumberSteps: _renumberStepMarkers,
+                                          onActivateEyedropper: () =>
+                                              _setActiveTool(
+                                                CanvasTool.colorPicker,
+                                              ),
+                                          onFlattenCanvas:
+                                              _annotations.isNotEmpty
+                                              ? _handleFlattenCanvas
+                                              : null,
+                                          // Gene - Dec, 26, 2026: InspectorPanel renders the drawer-close button at the top of the panel
+                                          // onCloseDrawer: () => setState(
+                                          //   () => _isPropertiesOpen = false,
+                                          // ),
+                                          selectedAnnotation:
+                                              _selectedAnnotation,
+                                          onDuplicateSelected:
+                                              _duplicateSelectedAnnotation,
+                                          onDeleteSelected:
+                                              _deleteSelectedAnnotation,
+                                          onBringToFront: () =>
+                                              _reorderSelectedAnnotation(
+                                                toFront: true,
+                                              ),
+                                          onSendToBack: () =>
+                                              _reorderSelectedAnnotation(
+                                                toFront: false,
+                                              ),
+                                          onDeselect: () {
+                                            setState(() {
+                                              _selectedAnnotationId = null;
+                                            });
+                                          },
+                                        ),
+                                        backdropChild: BackdropPanel(
+                                          framing: _activeFraming,
+                                          onFramingChanged:
+                                              _updateActiveFraming,
+                                          autoEdgeColor:
+                                              _activeSampledEdgeColor,
+                                          customPresets: _customFramingPresets,
+                                          onSavePreset:
+                                              _handleSaveCustomFramingPreset,
+                                          onDeletePreset:
+                                              _handleDeleteCustomFramingPreset,
+                                          applyDefaultToNewCaptures:
+                                              _applyDefaultFramingToNewCaptures,
+                                          onToggleDefaultForNewCaptures:
+                                              _handleToggleDefaultFramingForNewCaptures,
+                                          backdropImageMissing:
+                                              _backdropImageMissing,
+                                        ),
                                       ),
                                     ),
                                   ),

@@ -14,6 +14,8 @@ import 'package:image/image.dart' as img;
 import 'package:uuid/uuid.dart';
 
 import '../models/annotation.dart';
+// Gene - Dec, 26, 2026: import framing models, layout, edge sampler, and renderer
+import '../models/canvas_framing.dart';
 import '../services/capture_service.dart';
 import '../services/clipboard_service.dart';
 import '../services/native/rust_image_core.dart';
@@ -21,10 +23,13 @@ import '../services/render_service.dart';
 import '../tools/tool_handler.dart';
 import '../utils/canvas_projection.dart';
 import '../utils/constants.dart';
+import '../utils/framing_edge_sampler.dart';
+import '../utils/framing_layout.dart';
 import '../utils/image_eviction.dart';
 import '../utils/image_operations.dart';
 import '../utils/snip_theme.dart';
 import 'components/annotation_renderer.dart';
+import 'components/framing_renderer.dart';
 
 // Gene - Nov, 08, 2026: Fast level-1 PNG encoder helper for background compute isolates (4x-6x faster than default level-6 compression).
 Uint8List _encodePngFast(img.Image image) =>
@@ -55,46 +60,100 @@ bool _isPanoramicAspect(Size imageSize) {
       (imageSize.width / imageSize.height) > 3.0;
 }
 
+// Gene - Dec, 26, 2026: support optional framed imageRect and bounds overrides in zoom and pan helpers
+// Old implementation:
+// double computeEffectiveMaxZoom({
+//   required Size viewportSize,
+//   required Size imageSize,
+//   double baseMaxZoom = 4.0,
+//   double verticalPadding = 20.0,
+// }) {
+//   if (viewportSize.isEmpty ||
+//       imageSize.isEmpty ||
+//       !_isPanoramicAspect(imageSize)) {
+//     return baseMaxZoom;
+//   }
+//   final canvasSize = Size(
+//     viewportSize.width,
+//     math.max(1.0, viewportSize.height - verticalPadding * 2),
+//   );
+//   final fitScale = math.min(
+//     canvasSize.width / imageSize.width,
+//     canvasSize.height / imageSize.height,
+//   );
+//   if (fitScale <= 0) return baseMaxZoom;
+//   final nativeOneToOne = fitScale < 1.0 ? (1.0 / fitScale) : 1.0;
+//   return math.max(baseMaxZoom, math.min(nativeOneToOne * 2.5, 48.0));
+// }
 double computeEffectiveMaxZoom({
   required Size viewportSize,
   required Size imageSize,
   double baseMaxZoom = 4.0,
   double verticalPadding = 20.0,
+  Rect? imageRectOverride,
 }) {
-  if (viewportSize.isEmpty ||
-      imageSize.isEmpty ||
-      !_isPanoramicAspect(imageSize)) {
+  if (viewportSize.isEmpty || imageSize.isEmpty) {
     return baseMaxZoom;
   }
-  final canvasSize = Size(
-    viewportSize.width,
-    math.max(1.0, viewportSize.height - verticalPadding * 2),
-  );
-  final fitScale = math.min(
-    canvasSize.width / imageSize.width,
-    canvasSize.height / imageSize.height,
-  );
+  final isPanoramic = _isPanoramicAspect(imageSize);
+  if (!isPanoramic && imageRectOverride == null) {
+    return baseMaxZoom;
+  }
+  final double fitScale;
+  if (imageRectOverride != null && !imageRectOverride.isEmpty) {
+    fitScale = imageRectOverride.width / imageSize.width;
+  } else {
+    final canvasSize = Size(
+      viewportSize.width,
+      math.max(1.0, viewportSize.height - verticalPadding * 2),
+    );
+    fitScale = math.min(
+      canvasSize.width / imageSize.width,
+      canvasSize.height / imageSize.height,
+    );
+  }
   if (fitScale <= 0) return baseMaxZoom;
   final nativeOneToOne = fitScale < 1.0 ? (1.0 / fitScale) : 1.0;
-  return math.max(baseMaxZoom, math.min(nativeOneToOne * 2.5, 48.0));
+  final targetMax = isPanoramic ? nativeOneToOne * 2.5 : nativeOneToOne;
+  return math.max(baseMaxZoom, math.min(targetMax, 48.0));
 }
 
+// Old implementation:
+// PanoramicBounds computePanoramicBounds({
+//   required Size viewportSize,
+//   required Size imageSize,
+//   required double scale,
+//   double verticalPadding = 20.0,
+// }) {
+//   final canvasSize = Size(
+//     viewportSize.width,
+//     math.max(1.0, viewportSize.height - verticalPadding * 2),
+//   );
+//   final imgRect = imageSize.isEmpty
+//       ? Rect.zero
+//       : RenderService.imageRectInCanvas(
+//           imageSize: imageSize,
+//           canvasSize: canvasSize,
+//         ).shift(Offset(0, verticalPadding));
 PanoramicBounds computePanoramicBounds({
   required Size viewportSize,
   required Size imageSize,
   required double scale,
   double verticalPadding = 20.0,
+  Rect? imgRectOverride,
 }) {
   final canvasSize = Size(
     viewportSize.width,
     math.max(1.0, viewportSize.height - verticalPadding * 2),
   );
-  final imgRect = imageSize.isEmpty
-      ? Rect.zero
-      : RenderService.imageRectInCanvas(
-          imageSize: imageSize,
-          canvasSize: canvasSize,
-        ).shift(Offset(0, verticalPadding));
+  final imgRect =
+      imgRectOverride ??
+      (imageSize.isEmpty
+          ? Rect.zero
+          : RenderService.imageRectInCanvas(
+              imageSize: imageSize,
+              canvasSize: canvasSize,
+            ).shift(Offset(0, verticalPadding)));
 
   ({double minT, double maxT, bool canPan}) solveAxis(
     double contentStart,
@@ -146,11 +205,29 @@ PanoramicBounds computePanoramicBounds({
   );
 }
 
+// Gene - Dec, 26, 2026: pass optional imgRectOverride when constraining framed canvas transforms
+// Old implementation:
+// Matrix4 constrainCanvasTransform({
+//   required Matrix4 matrix,
+//   required Size viewportSize,
+//   required Size imageSize,
+//   double verticalPadding = 20.0,
+// }) {
+//   if (viewportSize.isEmpty) return matrix;
+//   final scale = matrix.getMaxScaleOnAxis();
+//   final storage = matrix.storage;
+//   final b = computePanoramicBounds(
+//     viewportSize: viewportSize,
+//     imageSize: imageSize,
+//     scale: scale,
+//     verticalPadding: verticalPadding,
+//   );
 Matrix4 constrainCanvasTransform({
   required Matrix4 matrix,
   required Size viewportSize,
   required Size imageSize,
   double verticalPadding = 20.0,
+  Rect? imgRectOverride,
 }) {
   if (viewportSize.isEmpty) return matrix;
   final scale = matrix.getMaxScaleOnAxis();
@@ -160,6 +237,7 @@ Matrix4 constrainCanvasTransform({
     imageSize: imageSize,
     scale: scale,
     verticalPadding: verticalPadding,
+    imgRectOverride: imgRectOverride,
   );
   storage[12] = storage[12].clamp(b.minTx, b.maxTx);
   storage[13] = storage[13].clamp(b.minTy, b.maxTy);
@@ -322,6 +400,12 @@ class EditorCanvas extends StatefulWidget {
   final double fillTolerance;
   final bool isGlobalFill;
 
+  // Gene - Dec, 26, 2026: optional live canvas framing props and callbacks
+  final CanvasFraming? framing;
+  final Color? sampledEdgeColor;
+  final ValueChanged<Color>? onEdgeColorSampled;
+  final ValueChanged<bool>? onBackdropImageMissingChanged;
+
   // Gene - Nov, 08, 2026: Added optional Quick Launchpad callbacks for empty-state onboarding cards.
   final VoidCallback? onQuickSnipArea;
   final VoidCallback? onQuickSnipFull;
@@ -378,6 +462,10 @@ class EditorCanvas extends StatefulWidget {
     this.isDoubleArrow = false,
     this.fillTolerance = 15.0,
     this.isGlobalFill = false,
+    this.framing,
+    this.sampledEdgeColor,
+    this.onEdgeColorSampled,
+    this.onBackdropImageMissingChanged,
     this.onQuickSnipArea,
     this.onQuickSnipFull,
     this.onQuickRecordArea,
@@ -533,6 +621,13 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   // bool _isDecodingSourceImage = false;
   int? _decodingSourceToken;
 
+  // Gene - Dec, 26, 2026: cached custom backdrop ui.Image, load guard, and auto-sampled edge color
+  ui.Image? _backdropUiImage;
+  String? _backdropUiImagePath;
+  int _backdropLoadGeneration = 0;
+  bool _backdropImageMissing = false;
+  Color? _localSampledEdgeColor;
+
   /// When the parent was last told a write could not be placed. See
   /// [_reportUnplaceableEdit].
   DateTime? _lastUnplaceableReport;
@@ -639,6 +734,8 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     super.initState();
     _checkFileExists();
     _loadBaseImage();
+    // Gene - Dec, 26, 2026: load custom framing backdrop image if configured on mount
+    _syncBackdropImage();
     _syncPatchImages();
     _transformationController = TransformationController();
     if (widget.zoomScale != 1.0) {
@@ -676,6 +773,10 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     _patchImages = const {};
     _baseImage?.dispose();
     _baseImage = null;
+    // Gene - Dec, 26, 2026: dispose cached backdrop ui.Image on teardown
+    _backdropUiImage?.dispose();
+    _backdropUiImage = null;
+    _backdropUiImagePath = null;
     _cachedSourceImage = null;
     _floatingSelectionUiImage?.dispose();
     _floatingSelectionUiImage = null;
@@ -825,6 +926,52 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         unawaited(_ensureSourceImageDecoded());
       }
     }
+
+    // Gene - Dec, 26, 2026: sync custom backdrop image and re-anchor crop rect when framing changes
+    if (oldWidget.framing != widget.framing) {
+      if (oldWidget.framing?.enabled != widget.framing?.enabled ||
+          oldWidget.framing?.backdropKind != widget.framing?.backdropKind ||
+          oldWidget.framing?.backgroundImagePath !=
+              widget.framing?.backgroundImagePath) {
+        _syncBackdropImage();
+      }
+      if (_activeCropRect != null) {
+        if (_cropRectIsPristine) {
+          _activeCropRect = null;
+          _cropRectIsPristine = false;
+          _ensureCropRectInitialized();
+        } else if (_baseImage != null && !_canvasSize.isEmpty) {
+          final oldFraming =
+              (oldWidget.framing != null && oldWidget.framing!.enabled)
+              ? oldWidget.framing
+              : null;
+          final oldImageRect = oldFraming == null
+              ? RenderService.imageRectInCanvas(
+                  imageSize: _imageSize,
+                  canvasSize: _canvasSize,
+                )
+              : FramingLayout.compute(
+                  imageSize: _imageSize,
+                  framing: oldFraming,
+                ).fitInViewport(_canvasSize).imageRect;
+          final oldProj = CanvasProjection.fromImageRect(
+            imageSize: _imageSize,
+            canvasSize: _canvasSize,
+            imageRect: oldImageRect,
+          );
+          final newProj = _projectionFor(_canvasSize);
+          if (oldProj.isValid && newProj.isValid) {
+            _activeCropRect = newProj.toCanvasRect(
+              oldProj.toImageRect(_activeCropRect!),
+            );
+          }
+        }
+      }
+      // Gene - Dec, 26, 2026: update reported max zoom when framing changes
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reportEffectiveMaxZoomIfChanged();
+      });
+    }
   }
 
   /// Drops every piece of canvas state that describes the capture the editor
@@ -960,6 +1107,77 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     }
   }
 
+  // Gene - Dec, 26, 2026: active framing helper, effective edge color, and backdrop ui.Image loader
+  CanvasFraming? get _activeFraming =>
+      (widget.framing != null && widget.framing!.enabled)
+      ? widget.framing
+      : null;
+
+  Color? get _effectiveEdgeColor =>
+      widget.sampledEdgeColor ?? _localSampledEdgeColor;
+
+  void _notifyBackdropImageMissing(bool missing, {bool postFrame = false}) {
+    if (_backdropImageMissing == missing) return;
+    _backdropImageMissing = missing;
+    final cb = widget.onBackdropImageMissingChanged;
+    if (cb == null) return;
+    if (postFrame) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _backdropImageMissing == missing) {
+          cb(missing);
+        }
+      });
+    } else {
+      cb(missing);
+    }
+  }
+
+  Future<void> _syncBackdropImage() async {
+    final framing = _activeFraming;
+    final path = framing?.backgroundImagePath;
+    if (framing == null ||
+        framing.backdropKind != FramingBackdropKind.image ||
+        path == null ||
+        path.isEmpty) {
+      _backdropLoadGeneration++;
+      _backdropUiImage?.dispose();
+      _backdropUiImage = null;
+      _backdropUiImagePath = null;
+      _notifyBackdropImageMissing(false, postFrame: true);
+      return;
+    }
+
+    if (_backdropUiImagePath == path && _backdropUiImage != null) {
+      _notifyBackdropImageMissing(false, postFrame: true);
+      return;
+    }
+
+    final gen = ++_backdropLoadGeneration;
+    _backdropUiImagePath = path;
+    final image = await RenderService.decodeImageFile(path);
+    if (!mounted || gen != _backdropLoadGeneration) {
+      image?.dispose();
+      return;
+    }
+
+    if (image == null) {
+      final hadImage = _backdropUiImage != null;
+      _backdropUiImage?.dispose();
+      _backdropUiImage = null;
+      if (hadImage && mounted) {
+        setState(() {});
+      }
+      _notifyBackdropImageMissing(true);
+      return;
+    }
+
+    setState(() {
+      _backdropUiImage?.dispose();
+      _backdropUiImage = image;
+    });
+    _notifyBackdropImageMissing(false);
+  }
+
   // Gene - Oct, 04, 2026: Decoupled native ui.Image decode from pure-Dart img.decodeImage.
   // Decodes native ui.Image immediately via Flutter engine (~20-30ms) so the screenshot
   // renders on screen without delay. img.Image is pre-warmed asynchronously in the background
@@ -974,6 +1192,8 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         setState(() {
           _baseImage = null;
           _cachedSourceImage = null;
+          // Gene - Dec, 26, 2026: clear sampled edge color when no capture is loaded
+          _localSampledEdgeColor = null;
         });
       }
       return;
@@ -991,6 +1211,8 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         _baseImage?.dispose();
         _baseImage = image;
         _cachedSourceImage = null;
+        // Gene - Dec, 26, 2026: reset edge color until sampling completes for the new bitmap
+        _localSampledEdgeColor = null;
       });
       // The crop tool's default box needs the decoded size; if the user picked
       // crop before this landed, `_ensureCropRectInitialized` bailed out and
@@ -1004,6 +1226,24 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         // After the setState, never during it: the listener drives the
         // parent's own setState.
         widget.onImageSizeResolved?.call(path, resolvedSize);
+
+        // Gene - Dec, 26, 2026: sample border color asynchronously for inset framing fill
+        unawaited(
+          FramingEdgeSampler.sampleFromUiImage(image)
+              .then((color) {
+                if (!mounted ||
+                    token != _baseImageToken ||
+                    _baseImage != image ||
+                    color == null) {
+                  return;
+                }
+                setState(() {
+                  _localSampledEdgeColor = color;
+                });
+                widget.onEdgeColorSampled?.call(color);
+              })
+              .catchError((Object _) {}),
+        );
 
         // Gene - Nov, 20, 2026: Unlock dynamic maxZoom and auto fit-to-width top-aligned (or fit-to-height left-aligned) initial view for tall/wide captures.
         if (_autoZoomAppliedForPath != path) {
@@ -1197,11 +1437,25 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   //   storage[13] = axis(storage[13], viewport.height);
   //   return matrix;
   // }
-  double get _effectiveMaxZoom => computeEffectiveMaxZoom(
-    viewportSize: _viewportSize,
-    imageSize: _imageSize,
-    baseMaxZoom: _maxZoom,
-  );
+  // Gene - Dec, 26, 2026: unlock true 1:1 native zoom and pan bounds when framing shrinks the screenshot
+  // Old implementation:
+  // double get _effectiveMaxZoom => computeEffectiveMaxZoom(
+  //   viewportSize: _viewportSize,
+  //   imageSize: _imageSize,
+  //   baseMaxZoom: _maxZoom,
+  // );
+  double get _effectiveMaxZoom {
+    final viewport = _viewportSize;
+    final canvasSize = viewport.isEmpty
+        ? Size.zero
+        : Size(viewport.width, math.max(1.0, viewport.height - 40.0));
+    return computeEffectiveMaxZoom(
+      viewportSize: viewport,
+      imageSize: _imageSize,
+      baseMaxZoom: _maxZoom,
+      imageRectOverride: _framingFitFor(canvasSize)?.imageRect,
+    );
+  }
 
   // Gene - Nov, 20, 2026: Expose live zoom scale and canvas-to-viewport coordinate mapping helpers so tool sizes and chrome stay zoom-invariant.
   double get _viewScale {
@@ -1251,6 +1505,27 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     }
   }
 
+  // Gene - Dec, 26, 2026: constrain framed panning against outer card bounds and zoom 1:1 against framed imageRect
+  // Old implementation:
+  // Matrix4 _constrain(Matrix4 matrix) {
+  //   final viewport = _viewportSize;
+  //   if (viewport.isEmpty) return matrix;
+  //   return constrainCanvasTransform(
+  //     matrix: matrix,
+  //     viewportSize: viewport,
+  //     imageSize: _imageSize,
+  //   );
+  // }
+  Rect? _framedPanBounds(Size viewport) {
+    if (_activeFraming == null || viewport.isEmpty) return null;
+    final canvasSize = Size(
+      viewport.width,
+      math.max(1.0, viewport.height - 40.0),
+    );
+    final fit = _framingFitFor(canvasSize);
+    return fit?.outerRect.shift(const Offset(0, 20.0));
+  }
+
   Matrix4 _constrain(Matrix4 matrix) {
     final viewport = _viewportSize;
     if (viewport.isEmpty) return matrix;
@@ -1258,6 +1533,7 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       matrix: matrix,
       viewportSize: viewport,
       imageSize: _imageSize,
+      imgRectOverride: _framedPanBounds(viewport),
     );
   }
 
@@ -1266,6 +1542,35 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     _notifyZoom();
   }
 
+  // Old implementation:
+  // void _zoomToActualNativeSize() {
+  //   final viewport = _viewportSize;
+  //   final imgSize = _imageSize;
+  //   if (viewport.isEmpty || imgSize.isEmpty) return;
+  //   final canvasSize = Size(
+  //     viewport.width,
+  //     math.max(1.0, viewport.height - 40.0),
+  //   );
+  //   final fitScale = math.min(
+  //     canvasSize.width / imgSize.width,
+  //     canvasSize.height / imgSize.height,
+  //   );
+  //   if (fitScale <= 0) return;
+  //   final target = (1.0 / fitScale).clamp(_minZoom, _effectiveMaxZoom);
+  //   final imgRect = RenderService.imageRectInCanvas(
+  //     imageSize: imgSize,
+  //     canvasSize: canvasSize,
+  //   ).shift(const Offset(0, 20.0));
+  //   final tx = (viewport.width - (imgRect.left + imgRect.right) * target) / 2.0;
+  //   final ty = imgRect.height * target > viewport.height
+  //       ? math.min(0.0, 20.0 - imgRect.top * target)
+  //       : (viewport.height - (imgRect.top + imgRect.bottom) * target) / 2.0;
+  //   final next = Matrix4.identity()
+  //     ..translateByDouble(tx, ty, 0.0, 1.0)
+  //     ..scaleByDouble(target, target, target, 1.0);
+  //   _setTransform(next);
+  //   _notifyZoom();
+  // }
   void _zoomToActualNativeSize() {
     final viewport = _viewportSize;
     final imgSize = _imageSize;
@@ -1274,16 +1579,18 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
       viewport.width,
       math.max(1.0, viewport.height - 40.0),
     );
-    final fitScale = math.min(
-      canvasSize.width / imgSize.width,
-      canvasSize.height / imgSize.height,
-    );
+    final fit = _framingFitFor(canvasSize);
+    final contentRect =
+        fit?.imageRect ??
+        RenderService.imageRectInCanvas(
+          imageSize: imgSize,
+          canvasSize: canvasSize,
+        );
+    if (contentRect.isEmpty) return;
+    final fitScale = contentRect.width / imgSize.width;
     if (fitScale <= 0) return;
     final target = (1.0 / fitScale).clamp(_minZoom, _effectiveMaxZoom);
-    final imgRect = RenderService.imageRectInCanvas(
-      imageSize: imgSize,
-      canvasSize: canvasSize,
-    ).shift(const Offset(0, 20.0));
+    final imgRect = contentRect.shift(const Offset(0, 20.0));
     final tx = (viewport.width - (imgRect.left + imgRect.right) * target) / 2.0;
     final ty = imgRect.height * target > viewport.height
         ? math.min(0.0, 20.0 - imgRect.top * target)
@@ -1507,10 +1814,61 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     return Size.zero;
   }
 
+  // Gene - Dec, 26, 2026: compute framed layout fit inside viewport and route imageRect/projection through it
+  ({FramingLayout layout, Rect outerRect, double displayScale, Rect imageRect})?
+  _framingFitFor(Size canvasSize) {
+    final framing = _activeFraming;
+    if (framing == null || _baseImage == null || canvasSize.isEmpty) {
+      return null;
+    }
+    final layout = FramingLayout.compute(
+      imageSize: _imageSize,
+      framing: framing,
+    );
+    final fit = layout.fitInViewport(canvasSize);
+    if (fit.outerRect.isEmpty || fit.imageRect.isEmpty) return null;
+    return (
+      layout: layout,
+      outerRect: fit.outerRect,
+      displayScale: fit.displayScale,
+      imageRect: fit.imageRect,
+    );
+  }
+
+  RRect _scaledContentClipRRect(
+    FramingLayout layout,
+    CanvasFraming framing,
+    Offset outerTopLeft,
+    double displayScale,
+  ) {
+    final raw = FramingRenderer.contentClipRRect(layout, framing);
+    return RRect.fromLTRBAndCorners(
+      outerTopLeft.dx + raw.left * displayScale,
+      outerTopLeft.dy + raw.top * displayScale,
+      outerTopLeft.dx + raw.right * displayScale,
+      outerTopLeft.dy + raw.bottom * displayScale,
+      topLeft: Radius.circular(raw.tlRadiusX * displayScale),
+      topRight: Radius.circular(raw.trRadiusX * displayScale),
+      bottomLeft: Radius.circular(raw.blRadiusX * displayScale),
+      bottomRight: Radius.circular(raw.brRadiusX * displayScale),
+    );
+  }
+
   /// Region the screenshot actually occupies inside the canvas viewport.
+  // Old implementation:
+  // Rect get _imageRect {
+  //   final image = _baseImage;
+  //   if (image == null) return Offset.zero & _canvasSize;
+  //   return RenderService.imageRectInCanvas(
+  //     imageSize: Size(image.width.toDouble(), image.height.toDouble()),
+  //     canvasSize: _canvasSize,
+  //   );
+  // }
   Rect get _imageRect {
     final image = _baseImage;
     if (image == null) return Offset.zero & _canvasSize;
+    final fit = _framingFitFor(_canvasSize);
+    if (fit != null) return fit.imageRect;
     return RenderService.imageRectInCanvas(
       imageSize: Size(image.width.toDouble(), image.height.toDouble()),
       canvasSize: _canvasSize,
@@ -1531,8 +1889,20 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   /// render box still reports the stale size while layout is in progress.
   CanvasProjection get _projection => _projectionFor(_canvasSize);
 
-  CanvasProjection _projectionFor(Size canvasSize) =>
-      CanvasProjection(imageSize: _imageSize, canvasSize: canvasSize);
+  // Old implementation:
+  // CanvasProjection _projectionFor(Size canvasSize) =>
+  //     CanvasProjection(imageSize: _imageSize, canvasSize: canvasSize);
+  CanvasProjection _projectionFor(Size canvasSize) {
+    final fit = _framingFitFor(canvasSize);
+    if (fit != null) {
+      return CanvasProjection.fromImageRect(
+        imageSize: _imageSize,
+        canvasSize: canvasSize,
+        imageRect: fit.imageRect,
+      );
+    }
+    return CanvasProjection(imageSize: _imageSize, canvasSize: canvasSize);
+  }
 
   /// `widget.annotations` are stored in image pixels; painting and hit-testing
   /// work in canvas coordinates. Memoised because it runs every build.
@@ -3395,10 +3765,23 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
     int imgWidth,
     int imgHeight,
   ) {
-    final rect = RenderService.imageRectInCanvas(
-      imageSize: Size(imgWidth.toDouble(), imgHeight.toDouble()),
-      canvasSize: _canvasSize,
-    );
+    // Gene - Dec, 26, 2026: map pixel sampling against framed imageRect when framing is active
+    // Old implementation:
+    // final rect = RenderService.imageRectInCanvas(
+    //   imageSize: Size(imgWidth.toDouble(), imgHeight.toDouble()),
+    //   canvasSize: _canvasSize,
+    // );
+    final fit = _framingFitFor(_canvasSize);
+    final rect =
+        (fit != null &&
+            _baseImage != null &&
+            imgWidth == _baseImage!.width &&
+            imgHeight == _baseImage!.height)
+        ? fit.imageRect
+        : RenderService.imageRectInCanvas(
+            imageSize: Size(imgWidth.toDouble(), imgHeight.toDouble()),
+            canvasSize: _canvasSize,
+          );
     if (rect.isEmpty || !rect.contains(localPos)) return null;
 
     final x = ((localPos.dx - rect.left) / rect.width * imgWidth).round().clamp(
@@ -3765,6 +4148,33 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   // }
   bool get hasActiveRegionSelection => _floatingSelectionRect != null;
 
+  // Gene - Dec, 26, 2026: map framed canvas rects to unframed canvas rects for RenderService.renderCroppedOrExpandedPng and onApplyCrop
+  Rect _toUnframedCanvasRect(Rect canvasRect) {
+    if (_activeFraming == null) return canvasRect;
+    final canvasSize = _canvasSize;
+    final imgSize = _imageSize;
+    final proj = _projectionFor(canvasSize);
+    if (!proj.isValid || imgSize.isEmpty || canvasSize.isEmpty) {
+      return canvasRect;
+    }
+    final unframedProj = CanvasProjection(
+      imageSize: imgSize,
+      canvasSize: canvasSize,
+    );
+    if (!unframedProj.isValid) return canvasRect;
+    return unframedProj.toCanvasRect(proj.toImageRect(canvasRect));
+  }
+
+  @visibleForTesting
+  Rect? get activeSelectionCopyRectForTest {
+    final rect = _floatingSelectionRect;
+    if (rect == null) return null;
+    final imageRect = _imageRect;
+    final copyRect = imageRect.isEmpty ? rect : rect.intersect(imageRect);
+    if (copyRect.width <= 0 || copyRect.height <= 0) return null;
+    return _toUnframedCanvasRect(copyRect);
+  }
+
   Future<bool> copyActiveSelectionToClipboard() async {
     if (_floatingSelectionRect == null) return false;
     await _copyFloatingSelectionToClipboard(cut: false);
@@ -3800,11 +4210,18 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
         Uint8List? pngBytes;
         final canvasSize = _canvasSize;
         if (!canvasSize.isEmpty) {
+          // Old implementation:
+          // final gpuCropped = await RenderService.renderCroppedOrExpandedPng(
+          //   imagePath: path,
+          //   annotations: widget.annotations,
+          //   canvasSize: canvasSize,
+          //   cropRectInCanvas: copyRect,
+          // );
           final gpuCropped = await RenderService.renderCroppedOrExpandedPng(
             imagePath: path,
             annotations: widget.annotations,
             canvasSize: canvasSize,
-            cropRectInCanvas: copyRect,
+            cropRectInCanvas: _toUnframedCanvasRect(copyRect),
           );
           pngBytes = gpuCropped?.bytes;
         }
@@ -4242,7 +4659,10 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
   void _applyCrop() {
     final rect = _activeCropRect;
     if (rect == null) return;
-    widget.onApplyCrop?.call(rect);
+    // Gene - Dec, 26, 2026: convert framed crop rect to unframed canvas coords expected by RenderService
+    // Old implementation:
+    // widget.onApplyCrop?.call(rect);
+    widget.onApplyCrop?.call(_toUnframedCanvasRect(rect));
     setState(() {
       _activeCropRect = null;
       _cropRectIsPristine = false;
@@ -4550,78 +4970,150 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                           //   fit: BoxFit.contain,
                           //   filterQuality: FilterQuality.medium,
                           // ),
-                          Positioned.fill(
-                            child: RepaintBoundary(
+                          // Gene - Dec, 26, 2026: split framed backdrop/underlay and clipped RawImage into separate RepaintBoundaries while keeping the unframed path unchanged
+                          if (_activeFraming != null && _baseImage != null) ...[
+                            Positioned.fill(
                               child: LayoutBuilder(
                                 builder: (context, constraints) {
-                                  final rect = RenderService.imageRectInCanvas(
-                                    imageSize: _imageSize,
-                                    canvasSize: constraints.biggest,
+                                  final framing = _activeFraming!;
+                                  final fit = _framingFitFor(
+                                    constraints.biggest,
                                   );
-                                  if (rect.isEmpty) {
+                                  if (fit == null) {
                                     return const SizedBox.shrink();
                                   }
-                                  // `imageRectInCanvas` always centres the fitted
-                                  // rect, so Center reproduces its offset without
-                                  // repeating the arithmetic.
-                                  return Center(
-                                    child: SizedBox(
-                                      width: rect.width,
-                                      height: rect.height,
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: Colors.black.withValues(
-                                                alpha: t.isDark ? 0.35 : 0.08,
+                                  final clipRRect = _scaledContentClipRRect(
+                                    fit.layout,
+                                    framing,
+                                    fit.outerRect.topLeft,
+                                    fit.displayScale,
+                                  );
+                                  return Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      RepaintBoundary(
+                                        child: CustomPaint(
+                                          painter:
+                                              _FramedBackdropUnderlayPainter(
+                                                theme: t,
+                                                layout: fit.layout,
+                                                framing: framing,
+                                                outerRect: fit.outerRect,
+                                                displayScale: fit.displayScale,
+                                                backdropImage: _backdropUiImage,
+                                                autoEdgeColor:
+                                                    _effectiveEdgeColor,
                                               ),
-                                              blurRadius: 10,
-                                              offset: const Offset(0, 3),
-                                            ),
-                                          ],
                                         ),
-                                        child: ClipRect(
-                                          child: CustomPaint(
-                                            painter: _SteadyCheckerboardPainter(
-                                              theme: t,
+                                      ),
+                                      Positioned.fromRect(
+                                        rect: fit.imageRect,
+                                        child: RepaintBoundary(
+                                          child: ClipRRect(
+                                            borderRadius: BorderRadius.only(
+                                              topLeft: Radius.circular(
+                                                clipRRect.tlRadiusX,
+                                              ),
+                                              topRight: Radius.circular(
+                                                clipRRect.trRadiusX,
+                                              ),
+                                              bottomLeft: Radius.circular(
+                                                clipRRect.blRadiusX,
+                                              ),
+                                              bottomRight: Radius.circular(
+                                                clipRRect.brRadiusX,
+                                              ),
+                                            ),
+                                            child: RawImage(
+                                              image: _baseImage,
+                                              fit: BoxFit.fill,
+                                              filterQuality:
+                                                  FilterQuality.medium,
                                             ),
                                           ),
                                         ),
                                       ),
-                                    ),
+                                    ],
                                   );
                                 },
                               ),
                             ),
-                          ),
-
-                          // The already-decoded bitmap, not `Image.file`: a
-                          // keyed Image.file remounts on every revision bump
-                          // and paints nothing until its new decode lands —
-                          // the visible flash on fill/crop/undo. `_baseImage`
-                          // swaps atomically inside setState, so the old
-                          // frame stays up until the new one is ready.
-                          // Old:
-                          // RepaintBoundary(
-                          //   child: RawImage(
-                          //     image: _baseImage,
-                          //     fit: BoxFit.contain,
-                          //     filterQuality: FilterQuality.medium,
-                          //   ),
-                          // ),
-                          // Gene - Dec, 7, 2026: expand RawImage to canvas bounds so small captures scale with BoxFit.contain and match CanvasProjection
-                          // RawImage(
-                          //   image: _baseImage,
-                          //   fit: BoxFit.contain,
-                          //   filterQuality: FilterQuality.medium,
-                          // ),
-                          SizedBox.expand(
-                            child: RawImage(
-                              image: _baseImage,
-                              fit: BoxFit.contain,
-                              filterQuality: FilterQuality.medium,
+                          ] else ...[
+                            Positioned.fill(
+                              child: RepaintBoundary(
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final rect =
+                                        RenderService.imageRectInCanvas(
+                                          imageSize: _imageSize,
+                                          canvasSize: constraints.biggest,
+                                        );
+                                    if (rect.isEmpty) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    // `imageRectInCanvas` always centres the fitted
+                                    // rect, so Center reproduces its offset without
+                                    // repeating the arithmetic.
+                                    return Center(
+                                      child: SizedBox(
+                                        width: rect.width,
+                                        height: rect.height,
+                                        child: Container(
+                                          decoration: BoxDecoration(
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: Colors.black.withValues(
+                                                  alpha: t.isDark ? 0.35 : 0.08,
+                                                ),
+                                                blurRadius: 10,
+                                                offset: const Offset(0, 3),
+                                              ),
+                                            ],
+                                          ),
+                                          child: ClipRect(
+                                            child: CustomPaint(
+                                              painter:
+                                                  _SteadyCheckerboardPainter(
+                                                    theme: t,
+                                                  ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
                             ),
-                          ),
+
+                            // The already-decoded bitmap, not `Image.file`: a
+                            // keyed Image.file remounts on every revision bump
+                            // and paints nothing until its new decode lands —
+                            // the visible flash on fill/crop/undo. `_baseImage`
+                            // swaps atomically inside setState, so the old
+                            // frame stays up until the new one is ready.
+                            // Old:
+                            // RepaintBoundary(
+                            //   child: RawImage(
+                            //     image: _baseImage,
+                            //     fit: BoxFit.contain,
+                            //     filterQuality: FilterQuality.medium,
+                            //   ),
+                            // ),
+                            // Gene - Dec, 7, 2026: expand RawImage to canvas bounds so small captures scale with BoxFit.contain and match CanvasProjection
+                            // RawImage(
+                            //   image: _baseImage,
+                            //   fit: BoxFit.contain,
+                            //   filterQuality: FilterQuality.medium,
+                            // ),
+                            SizedBox.expand(
+                              child: RawImage(
+                                image: _baseImage,
+                                fit: BoxFit.contain,
+                                filterQuality: FilterQuality.medium,
+                              ),
+                            ),
+                          ],
 
                           // Annotations + live preview + selection chrome.
                           //
@@ -4636,6 +5128,7 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                           Positioned.fill(
                             child: LayoutBuilder(
                               builder: (context, constraints) {
+                                final fit = _framingFitFor(constraints.biggest);
                                 final projection = _projectionFor(
                                   constraints.biggest,
                                 );
@@ -4653,6 +5146,35 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                                     }
                                   }
                                 }
+                                // Gene - Dec, 26, 2026: clip committed annotations to the card content RRect when framed while leaving active selection handles unclipped
+                                final committedLayer = RepaintBoundary(
+                                  child: CustomPaint(
+                                    painter: _CommittedAnnotationsPainter(
+                                      annotations: canvasAnnotations,
+                                      pixelScale: projection.scale,
+                                      patchImages: _patchImages,
+                                      editingAnnotationId: _editingAnnotationId,
+                                      baseImage: _baseImage,
+                                      imageRect: projection.isValid
+                                          ? projection.imageRect
+                                          : null,
+                                    ),
+                                  ),
+                                );
+                                final clippedCommittedLayer =
+                                    (fit != null && _activeFraming != null)
+                                    ? ClipRRect(
+                                        clipper: _ContentRRectClipper(
+                                          _scaledContentClipRRect(
+                                            fit.layout,
+                                            _activeFraming!,
+                                            fit.outerRect.topLeft,
+                                            fit.displayScale,
+                                          ),
+                                        ),
+                                        child: committedLayer,
+                                      )
+                                    : committedLayer;
                                 return MouseRegion(
                                   cursor: _cursor,
                                   onHover: (e) =>
@@ -4711,23 +5233,35 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                                     //         _isDraggingAnnotation,
                                     //   ),
                                     // ),
+                                    // Old unclipped Stack:
+                                    // child: Stack(
+                                    //   fit: StackFit.expand,
+                                    //   children: [
+                                    //     RepaintBoundary(
+                                    //       child: CustomPaint(
+                                    //         painter:
+                                    //             _CommittedAnnotationsPainter(
+                                    //               annotations:
+                                    //                   canvasAnnotations,
+                                    //               pixelScale: projection.scale,
+                                    //               patchImages: _patchImages,
+                                    //               editingAnnotationId:
+                                    //                   _editingAnnotationId,
+                                    //               baseImage: _baseImage,
+                                    //             ),
+                                    //       ),
+                                    //     ),
+                                    //     RepaintBoundary(
+                                    //       child: CustomPaint(
+                                    //         painter: _ActiveOverlayPainter( ... ),
+                                    //       ),
+                                    //     ),
+                                    //   ],
+                                    // ),
                                     child: Stack(
                                       fit: StackFit.expand,
                                       children: [
-                                        RepaintBoundary(
-                                          child: CustomPaint(
-                                            painter:
-                                                _CommittedAnnotationsPainter(
-                                                  annotations:
-                                                      canvasAnnotations,
-                                                  pixelScale: projection.scale,
-                                                  patchImages: _patchImages,
-                                                  editingAnnotationId:
-                                                      _editingAnnotationId,
-                                                  baseImage: _baseImage,
-                                                ),
-                                          ),
-                                        ),
+                                        clippedCommittedLayer,
                                         RepaintBoundary(
                                           child: CustomPaint(
                                             painter: _ActiveOverlayPainter(
@@ -4741,6 +5275,9 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                                               selectedAnnotation:
                                                   selectedCanvasAnn,
                                               baseImage: _baseImage,
+                                              imageRect: projection.isValid
+                                                  ? projection.imageRect
+                                                  : null,
                                               showHud:
                                                   _currentAnnotation != null ||
                                                   _isResizingAnnotation ||
@@ -4758,6 +5295,34 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
                               },
                             ),
                           ),
+
+                          // Gene - Dec, 26, 2026: card rim border overlay in its own RepaintBoundary
+                          if (_activeFraming != null && _baseImage != null)
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: RepaintBoundary(
+                                  child: LayoutBuilder(
+                                    builder: (context, constraints) {
+                                      final framing = _activeFraming!;
+                                      final fit = _framingFitFor(
+                                        constraints.biggest,
+                                      );
+                                      if (fit == null) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return CustomPaint(
+                                        painter: _FramedCardRimPainter(
+                                          layout: fit.layout,
+                                          framing: framing,
+                                          outerRect: fit.outerRect,
+                                          displayScale: fit.displayScale,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
 
                           // Floating Selection Overlay (Marquee / Cut-and-Move)
                           if (widget.activeTool == CanvasTool.select &&
@@ -5021,10 +5586,30 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
           return const SizedBox.shrink();
         }
         final scale = matrix.getMaxScaleOnAxis();
+        // Gene - Dec, 26, 2026: use framed bounds and framed fitScale in panoramic HUD readout
+        // Old implementation:
+        // final b = computePanoramicBounds(
+        //   viewportSize: viewport,
+        //   imageSize: imgSize,
+        //   scale: scale,
+        // );
+        // final storage = matrix.storage;
+        // final tx = storage[12];
+        // final ty = storage[13];
+        //
+        // final canvasSize = Size(
+        //   viewport.width,
+        //   math.max(1.0, viewport.height - 40.0),
+        // );
+        // final fitScale = math.min(
+        //   canvasSize.width / imgSize.width,
+        //   canvasSize.height / imgSize.height,
+        // );
         final b = computePanoramicBounds(
           viewportSize: viewport,
           imageSize: imgSize,
           scale: scale,
+          imgRectOverride: _framedPanBounds(viewport),
         );
         final storage = matrix.storage;
         final tx = storage[12];
@@ -5034,10 +5619,13 @@ class EditorCanvasState extends State<EditorCanvas> implements ToolDelegate {
           viewport.width,
           math.max(1.0, viewport.height - 40.0),
         );
-        final fitScale = math.min(
-          canvasSize.width / imgSize.width,
-          canvasSize.height / imgSize.height,
-        );
+        final fit = _framingFitFor(canvasSize);
+        final fitScale = fit != null
+            ? (fit.imageRect.width / imgSize.width)
+            : math.min(
+                canvasSize.width / imgSize.width,
+                canvasSize.height / imgSize.height,
+              );
         final nativePct = fitScale > 0
             ? (scale * fitScale * 100.0).round()
             : 100;
@@ -6663,6 +7251,8 @@ class _CommittedAnnotationsPainter extends CustomPainter {
   final ui.Image? baseImage;
   final Map<String, ui.Image> patchImages;
   final double pixelScale;
+  // Gene - Dec, 26, 2026: accept optional framed imageRect so blur/pixelate annotations sample accurately
+  final Rect? imageRect;
 
   _CommittedAnnotationsPainter({
     required this.annotations,
@@ -6670,17 +7260,30 @@ class _CommittedAnnotationsPainter extends CustomPainter {
     required this.patchImages,
     this.editingAnnotationId,
     this.baseImage,
+    this.imageRect,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     final image = baseImage;
-    final imageRect = image == null
-        ? null
-        : RenderService.imageRectInCanvas(
-            imageSize: Size(image.width.toDouble(), image.height.toDouble()),
-            canvasSize: size,
-          );
+    // Old implementation:
+    // final imageRect = image == null
+    //     ? null
+    //     : RenderService.imageRectInCanvas(
+    //         imageSize: Size(image.width.toDouble(), image.height.toDouble()),
+    //         canvasSize: size,
+    //       );
+    final resolvedImageRect =
+        imageRect ??
+        (image == null
+            ? null
+            : RenderService.imageRectInCanvas(
+                imageSize: Size(
+                  image.width.toDouble(),
+                  image.height.toDouble(),
+                ),
+                canvasSize: size,
+              ));
 
     final visibleAnnotations = editingAnnotationId != null
         ? annotations.where((a) => a.id != editingAnnotationId).toList()
@@ -6690,7 +7293,7 @@ class _CommittedAnnotationsPainter extends CustomPainter {
       canvas,
       visibleAnnotations,
       baseImage: image,
-      imageRect: imageRect,
+      imageRect: resolvedImageRect,
       pixelScale: pixelScale,
       patchImages: patchImages,
     );
@@ -6702,6 +7305,7 @@ class _CommittedAnnotationsPainter extends CustomPainter {
         oldDelegate.pixelScale != pixelScale ||
         oldDelegate.editingAnnotationId != editingAnnotationId ||
         oldDelegate.baseImage != baseImage ||
+        oldDelegate.imageRect != imageRect ||
         !identical(oldDelegate.patchImages, patchImages);
   }
 }
@@ -6714,6 +7318,8 @@ class _ActiveOverlayPainter extends CustomPainter {
   final ui.Image? baseImage;
   final Map<String, ui.Image> patchImages;
   final double pixelScale;
+  // Gene - Dec, 26, 2026: accept optional framed imageRect for active blur/pixelate preview
+  final Rect? imageRect;
   final bool showHud;
   final bool hideRotationHandle;
   // Gene - Nov, 20, 2026: Repaint on pan/zoom without rebuilding canvas so selection chrome & HUD stay constant screen pixels at 120fps.
@@ -6727,6 +7333,7 @@ class _ActiveOverlayPainter extends CustomPainter {
     this.currentAnnotation,
     this.selectedAnnotation,
     this.baseImage,
+    this.imageRect,
     this.showHud = false,
     this.hideRotationHandle = false,
   }) : super(repaint: transformationController);
@@ -6739,17 +7346,29 @@ class _ActiveOverlayPainter extends CustomPainter {
 
     if (currentAnnotation != null) {
       final image = baseImage;
-      final imageRect = image == null
-          ? null
-          : RenderService.imageRectInCanvas(
-              imageSize: Size(image.width.toDouble(), image.height.toDouble()),
-              canvasSize: size,
-            );
+      // Old implementation:
+      // final imageRect = image == null
+      //     ? null
+      //     : RenderService.imageRectInCanvas(
+      //         imageSize: Size(image.width.toDouble(), image.height.toDouble()),
+      //         canvasSize: size,
+      //       );
+      final resolvedImageRect =
+          imageRect ??
+          (image == null
+              ? null
+              : RenderService.imageRectInCanvas(
+                  imageSize: Size(
+                    image.width.toDouble(),
+                    image.height.toDouble(),
+                  ),
+                  canvasSize: size,
+                ));
       AnnotationRenderer.paintAll(
         canvas,
         [currentAnnotation!],
         baseImage: image,
-        imageRect: imageRect,
+        imageRect: resolvedImageRect,
         pixelScale: pixelScale,
         patchImages: patchImages,
       );
@@ -6791,11 +7410,130 @@ class _ActiveOverlayPainter extends CustomPainter {
         oldDelegate.currentAnnotation != currentAnnotation ||
         oldDelegate.selectedAnnotation != selectedAnnotation ||
         oldDelegate.pixelScale != pixelScale ||
+        oldDelegate.imageRect != imageRect ||
         oldDelegate.showHud != showHud ||
         oldDelegate.hideRotationHandle != hideRotationHandle ||
         oldDelegate.baseImage != baseImage ||
         oldDelegate.transformationController != transformationController ||
         !identical(oldDelegate.patchImages, patchImages);
+  }
+}
+
+// Gene - Dec, 26, 2026: clippers and painters for framed canvas backdrop, underlay, and rim border
+class _ContentRRectClipper extends CustomClipper<RRect> {
+  final RRect rrect;
+
+  const _ContentRRectClipper(this.rrect);
+
+  @override
+  RRect getClip(Size size) => rrect;
+
+  @override
+  bool shouldReclip(covariant _ContentRRectClipper oldClipper) =>
+      oldClipper.rrect != rrect;
+}
+
+class _FramedBackdropUnderlayPainter extends CustomPainter {
+  final SnipTheme theme;
+  final FramingLayout layout;
+  final CanvasFraming framing;
+  final Rect outerRect;
+  final double displayScale;
+  final ui.Image? backdropImage;
+  final Color? autoEdgeColor;
+
+  _FramedBackdropUnderlayPainter({
+    required this.theme,
+    required this.layout,
+    required this.framing,
+    required this.outerRect,
+    required this.displayScale,
+    required this.backdropImage,
+    required this.autoEdgeColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (outerRect.isEmpty || displayScale <= 0) return;
+    canvas.save();
+    canvas.translate(outerRect.left, outerRect.top);
+    canvas.scale(displayScale);
+    final outRect = Offset.zero & layout.outputSize;
+    // Gene - Dec, 26, 2026: keep transparency grid tiles around 12 logical screen px across display scales
+    // FramingRenderer.paintBackdrop(
+    //   canvas,
+    //   outRect,
+    //   framing,
+    //   backdropImage: backdropImage,
+    //   autoEdgeColor: autoEdgeColor,
+    //   drawTransparencyGrid: true,
+    //   gridTheme: theme,
+    // );
+    FramingRenderer.paintBackdrop(
+      canvas,
+      outRect,
+      framing,
+      backdropImage: backdropImage,
+      autoEdgeColor: autoEdgeColor,
+      drawTransparencyGrid: true,
+      gridTheme: theme,
+      transparencyGridTileSize: displayScale > 1e-4
+          ? (12.0 / displayScale)
+          : 12.0,
+    );
+    FramingRenderer.paintCardUnderlay(
+      canvas,
+      layout,
+      framing,
+      autoEdgeColor: autoEdgeColor,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _FramedBackdropUnderlayPainter oldDelegate) {
+    return oldDelegate.theme != theme ||
+        oldDelegate.framing != framing ||
+        oldDelegate.outerRect != outerRect ||
+        oldDelegate.displayScale != displayScale ||
+        oldDelegate.backdropImage != backdropImage ||
+        oldDelegate.autoEdgeColor != autoEdgeColor ||
+        oldDelegate.layout.outputSize != layout.outputSize ||
+        oldDelegate.layout.cardRect != layout.cardRect;
+  }
+}
+
+class _FramedCardRimPainter extends CustomPainter {
+  final FramingLayout layout;
+  final CanvasFraming framing;
+  final Rect outerRect;
+  final double displayScale;
+
+  _FramedCardRimPainter({
+    required this.layout,
+    required this.framing,
+    required this.outerRect,
+    required this.displayScale,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (outerRect.isEmpty || displayScale <= 0) return;
+    canvas.save();
+    canvas.translate(outerRect.left, outerRect.top);
+    canvas.scale(displayScale);
+    FramingRenderer.paintCardRim(canvas, layout, framing);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _FramedCardRimPainter oldDelegate) {
+    return oldDelegate.framing != framing ||
+        oldDelegate.outerRect != outerRect ||
+        oldDelegate.displayScale != displayScale ||
+        oldDelegate.layout.cardRect != layout.cardRect ||
+        oldDelegate.layout.scaledRim != layout.scaledRim ||
+        oldDelegate.layout.scaledRadius != layout.scaledRadius;
   }
 }
 

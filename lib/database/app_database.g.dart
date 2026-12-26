@@ -127,6 +127,17 @@ class $CapturesTable extends Captures with TableInfo<$CapturesTable, Capture> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _framingJsonMeta = const VerificationMeta(
+    'framingJson',
+  );
+  @override
+  late final GeneratedColumn<String> framingJson = GeneratedColumn<String>(
+    'framing_json',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -140,6 +151,7 @@ class $CapturesTable extends Captures with TableInfo<$CapturesTable, Capture> {
     durationMs,
     hasAudio,
     thumbnailPath,
+    framingJson,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -227,6 +239,15 @@ class $CapturesTable extends Captures with TableInfo<$CapturesTable, Capture> {
         ),
       );
     }
+    if (data.containsKey('framing_json')) {
+      context.handle(
+        _framingJsonMeta,
+        framingJson.isAcceptableOrUnknown(
+          data['framing_json']!,
+          _framingJsonMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -280,6 +301,10 @@ class $CapturesTable extends Captures with TableInfo<$CapturesTable, Capture> {
         DriftSqlType.string,
         data['${effectivePrefix}thumbnail_path'],
       ),
+      framingJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}framing_json'],
+      ),
     );
   }
 
@@ -301,6 +326,7 @@ class Capture extends DataClass implements Insertable<Capture> {
   final int durationMs;
   final bool hasAudio;
   final String? thumbnailPath;
+  final String? framingJson;
   const Capture({
     required this.id,
     required this.filePath,
@@ -313,6 +339,7 @@ class Capture extends DataClass implements Insertable<Capture> {
     required this.durationMs,
     required this.hasAudio,
     this.thumbnailPath,
+    this.framingJson,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -332,6 +359,9 @@ class Capture extends DataClass implements Insertable<Capture> {
     if (!nullToAbsent || thumbnailPath != null) {
       map['thumbnail_path'] = Variable<String>(thumbnailPath);
     }
+    if (!nullToAbsent || framingJson != null) {
+      map['framing_json'] = Variable<String>(framingJson);
+    }
     return map;
   }
 
@@ -350,6 +380,9 @@ class Capture extends DataClass implements Insertable<Capture> {
       thumbnailPath: thumbnailPath == null && nullToAbsent
           ? const Value.absent()
           : Value(thumbnailPath),
+      framingJson: framingJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(framingJson),
     );
   }
 
@@ -370,6 +403,7 @@ class Capture extends DataClass implements Insertable<Capture> {
       durationMs: serializer.fromJson<int>(json['durationMs']),
       hasAudio: serializer.fromJson<bool>(json['hasAudio']),
       thumbnailPath: serializer.fromJson<String?>(json['thumbnailPath']),
+      framingJson: serializer.fromJson<String?>(json['framingJson']),
     );
   }
   @override
@@ -387,6 +421,7 @@ class Capture extends DataClass implements Insertable<Capture> {
       'durationMs': serializer.toJson<int>(durationMs),
       'hasAudio': serializer.toJson<bool>(hasAudio),
       'thumbnailPath': serializer.toJson<String?>(thumbnailPath),
+      'framingJson': serializer.toJson<String?>(framingJson),
     };
   }
 
@@ -402,6 +437,7 @@ class Capture extends DataClass implements Insertable<Capture> {
     int? durationMs,
     bool? hasAudio,
     Value<String?> thumbnailPath = const Value.absent(),
+    Value<String?> framingJson = const Value.absent(),
   }) => Capture(
     id: id ?? this.id,
     filePath: filePath ?? this.filePath,
@@ -416,6 +452,7 @@ class Capture extends DataClass implements Insertable<Capture> {
     thumbnailPath: thumbnailPath.present
         ? thumbnailPath.value
         : this.thumbnailPath,
+    framingJson: framingJson.present ? framingJson.value : this.framingJson,
   );
   Capture copyWithCompanion(CapturesCompanion data) {
     return Capture(
@@ -434,6 +471,9 @@ class Capture extends DataClass implements Insertable<Capture> {
       thumbnailPath: data.thumbnailPath.present
           ? data.thumbnailPath.value
           : this.thumbnailPath,
+      framingJson: data.framingJson.present
+          ? data.framingJson.value
+          : this.framingJson,
     );
   }
 
@@ -450,7 +490,8 @@ class Capture extends DataClass implements Insertable<Capture> {
           ..write('mediaType: $mediaType, ')
           ..write('durationMs: $durationMs, ')
           ..write('hasAudio: $hasAudio, ')
-          ..write('thumbnailPath: $thumbnailPath')
+          ..write('thumbnailPath: $thumbnailPath, ')
+          ..write('framingJson: $framingJson')
           ..write(')'))
         .toString();
   }
@@ -468,6 +509,7 @@ class Capture extends DataClass implements Insertable<Capture> {
     durationMs,
     hasAudio,
     thumbnailPath,
+    framingJson,
   );
   @override
   bool operator ==(Object other) =>
@@ -483,7 +525,8 @@ class Capture extends DataClass implements Insertable<Capture> {
           other.mediaType == this.mediaType &&
           other.durationMs == this.durationMs &&
           other.hasAudio == this.hasAudio &&
-          other.thumbnailPath == this.thumbnailPath);
+          other.thumbnailPath == this.thumbnailPath &&
+          other.framingJson == this.framingJson);
 }
 
 class CapturesCompanion extends UpdateCompanion<Capture> {
@@ -498,6 +541,7 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
   final Value<int> durationMs;
   final Value<bool> hasAudio;
   final Value<String?> thumbnailPath;
+  final Value<String?> framingJson;
   final Value<int> rowid;
   const CapturesCompanion({
     this.id = const Value.absent(),
@@ -511,6 +555,7 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     this.durationMs = const Value.absent(),
     this.hasAudio = const Value.absent(),
     this.thumbnailPath = const Value.absent(),
+    this.framingJson = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   CapturesCompanion.insert({
@@ -525,6 +570,7 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     this.durationMs = const Value.absent(),
     this.hasAudio = const Value.absent(),
     this.thumbnailPath = const Value.absent(),
+    this.framingJson = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        filePath = Value(filePath),
@@ -542,6 +588,7 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     Expression<int>? durationMs,
     Expression<bool>? hasAudio,
     Expression<String>? thumbnailPath,
+    Expression<String>? framingJson,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -556,6 +603,7 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
       if (durationMs != null) 'duration_ms': durationMs,
       if (hasAudio != null) 'has_audio': hasAudio,
       if (thumbnailPath != null) 'thumbnail_path': thumbnailPath,
+      if (framingJson != null) 'framing_json': framingJson,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -572,6 +620,7 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     Value<int>? durationMs,
     Value<bool>? hasAudio,
     Value<String?>? thumbnailPath,
+    Value<String?>? framingJson,
     Value<int>? rowid,
   }) {
     return CapturesCompanion(
@@ -586,6 +635,7 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
       durationMs: durationMs ?? this.durationMs,
       hasAudio: hasAudio ?? this.hasAudio,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+      framingJson: framingJson ?? this.framingJson,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -626,6 +676,9 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
     if (thumbnailPath.present) {
       map['thumbnail_path'] = Variable<String>(thumbnailPath.value);
     }
+    if (framingJson.present) {
+      map['framing_json'] = Variable<String>(framingJson.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -646,6 +699,7 @@ class CapturesCompanion extends UpdateCompanion<Capture> {
           ..write('durationMs: $durationMs, ')
           ..write('hasAudio: $hasAudio, ')
           ..write('thumbnailPath: $thumbnailPath, ')
+          ..write('framingJson: $framingJson, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -2505,6 +2559,7 @@ typedef $$CapturesTableCreateCompanionBuilder =
       Value<int> durationMs,
       Value<bool> hasAudio,
       Value<String?> thumbnailPath,
+      Value<String?> framingJson,
       Value<int> rowid,
     });
 typedef $$CapturesTableUpdateCompanionBuilder =
@@ -2520,6 +2575,7 @@ typedef $$CapturesTableUpdateCompanionBuilder =
       Value<int> durationMs,
       Value<bool> hasAudio,
       Value<String?> thumbnailPath,
+      Value<String?> framingJson,
       Value<int> rowid,
     });
 
@@ -2584,6 +2640,11 @@ class $$CapturesTableFilterComposer
 
   ColumnFilters<String> get thumbnailPath => $composableBuilder(
     column: $table.thumbnailPath,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get framingJson => $composableBuilder(
+    column: $table.framingJson,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -2651,6 +2712,11 @@ class $$CapturesTableOrderingComposer
     column: $table.thumbnailPath,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get framingJson => $composableBuilder(
+    column: $table.framingJson,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$CapturesTableAnnotationComposer
@@ -2698,6 +2764,11 @@ class $$CapturesTableAnnotationComposer
     column: $table.thumbnailPath,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get framingJson => $composableBuilder(
+    column: $table.framingJson,
+    builder: (column) => column,
+  );
 }
 
 class $$CapturesTableTableManager
@@ -2739,6 +2810,7 @@ class $$CapturesTableTableManager
                 Value<int> durationMs = const Value.absent(),
                 Value<bool> hasAudio = const Value.absent(),
                 Value<String?> thumbnailPath = const Value.absent(),
+                Value<String?> framingJson = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CapturesCompanion(
                 id: id,
@@ -2752,6 +2824,7 @@ class $$CapturesTableTableManager
                 durationMs: durationMs,
                 hasAudio: hasAudio,
                 thumbnailPath: thumbnailPath,
+                framingJson: framingJson,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2767,6 +2840,7 @@ class $$CapturesTableTableManager
                 Value<int> durationMs = const Value.absent(),
                 Value<bool> hasAudio = const Value.absent(),
                 Value<String?> thumbnailPath = const Value.absent(),
+                Value<String?> framingJson = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CapturesCompanion.insert(
                 id: id,
@@ -2780,6 +2854,7 @@ class $$CapturesTableTableManager
                 durationMs: durationMs,
                 hasAudio: hasAudio,
                 thumbnailPath: thumbnailPath,
+                framingJson: framingJson,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

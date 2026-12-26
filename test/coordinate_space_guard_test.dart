@@ -7,7 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 String _bodyOf(String source, String signature) {
   final start = source.indexOf(signature);
   expect(start, isNot(-1), reason: 'could not find `$signature` in the source');
-  final end = source.indexOf('\n  }', start);
+  // Gene - Dec, 26, 2026: match a standalone closing brace line so multi-line parameter lists closing with `) async {` do not truncate the body
+  // final end = source.indexOf('\n  }', start);
+  final end = source.indexOf('\n  }\n', start);
   expect(end, isNot(-1), reason: 'could not find the end of `$signature`');
   return source.substring(start, end);
 }

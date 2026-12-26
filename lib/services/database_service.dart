@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../database/app_database.dart';
 import '../models/annotation.dart';
 import '../models/app_shortcut.dart';
+import '../models/canvas_framing.dart';
 import '../models/capture_item.dart';
 import '../utils/canvas_projection.dart';
 import '../utils/constants.dart';
@@ -206,6 +207,28 @@ class DatabaseService {
     return (filePaths: filePaths, thumbnailPaths: thumbnailPaths);
   }
 
+  // Gene - Dec, 26, 2026: hydrate CanvasFraming from row.framingJson
+  // static CaptureItem _captureItemFromRow(
+  //   Capture row,
+  //   Map<String, List<DbAnnotation>> annsByCaptureId,
+  // ) {
+  //   final annRows = annsByCaptureId[row.id] ?? const <DbAnnotation>[];
+  //   final parsed = _annotationsFor(annRows);
+  //   return CaptureItem(
+  //     id: row.id,
+  //     filePath: row.filePath,
+  //     title: row.title,
+  //     createdAt: row.createdAt,
+  //     width: row.width,
+  //     height: row.height,
+  //     annotations: parsed.annotations,
+  //     annotationsNeedConversion: parsed.needsConversion,
+  //     mediaType: CaptureMediaType.fromString(row.mediaType),
+  //     durationMs: row.durationMs,
+  //     hasAudio: row.hasAudio,
+  //     thumbnailPath: row.thumbnailPath,
+  //   );
+  // }
   static CaptureItem _captureItemFromRow(
     Capture row,
     Map<String, List<DbAnnotation>> annsByCaptureId,
@@ -225,6 +248,7 @@ class DatabaseService {
       durationMs: row.durationMs,
       hasAudio: row.hasAudio,
       thumbnailPath: row.thumbnailPath,
+      framing: CanvasFraming.tryFromJsonString(row.framingJson),
     );
   }
 
@@ -287,6 +311,21 @@ class DatabaseService {
   static Future<void> saveCaptureToDb(CaptureItem item) async {
     // Gene - Nov, 13, 2026: Snapshot annotations synchronously before awaiting DB writes so concurrent canvas edits cannot mutate the list during iteration.
     final annotationsSnapshot = List<Annotation>.of(item.annotations);
+    // Gene - Dec, 26, 2026: persist framingJson on capture save
+    // await db.insertOrUpdateCapture(
+    //   CapturesCompanion(
+    //     id: Value(item.id),
+    //     filePath: Value(item.filePath),
+    //     title: Value(item.title),
+    //     createdAt: Value(item.createdAt),
+    //     width: Value(item.width),
+    //     height: Value(item.height),
+    //     mediaType: Value(item.mediaType.name),
+    //     durationMs: Value(item.durationMs),
+    //     hasAudio: Value(item.hasAudio),
+    //     thumbnailPath: Value(item.thumbnailPath),
+    //   ),
+    // );
     await db.insertOrUpdateCapture(
       CapturesCompanion(
         id: Value(item.id),
@@ -299,6 +338,7 @@ class DatabaseService {
         durationMs: Value(item.durationMs),
         hasAudio: Value(item.hasAudio),
         thumbnailPath: Value(item.thumbnailPath),
+        framingJson: Value(item.framing?.toJsonString()),
       ),
     );
 

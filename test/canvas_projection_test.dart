@@ -75,4 +75,31 @@ void main() {
     expect(invalid.scale, 1.0);
     expect(invalid.toImage(const Offset(5, 5)), const Offset(5, 5));
   });
+
+  // Gene - Dec, 26, 2026: test CanvasProjection.fromImageRect and imageRect equality
+  test('fromImageRect uses caller rect and includes imageRect in equality', () {
+    final p1 = CanvasProjection.fromImageRect(
+      imageSize: const Size(800, 600),
+      canvasSize: const Size(500, 800),
+      imageRect: const Rect.fromLTWH(50, 250, 400, 300),
+    );
+    final p2 = CanvasProjection.fromImageRect(
+      imageSize: const Size(800, 600),
+      canvasSize: const Size(500, 800),
+      imageRect: const Rect.fromLTWH(50, 250, 400, 300),
+    );
+    final p3 = CanvasProjection.fromImageRect(
+      imageSize: const Size(800, 600),
+      canvasSize: const Size(500, 800),
+      imageRect: const Rect.fromLTWH(0, 200, 500, 375),
+    );
+
+    expect(p1.isValid, isTrue);
+    expect(p1.scale, closeTo(2.0, 1e-9));
+    expect(p1.toImage(const Offset(50, 250)), Offset.zero);
+    expect(p1.toImage(const Offset(450, 550)), const Offset(800, 600));
+    expect(p1, equals(p2));
+    expect(p1.hashCode, equals(p2.hashCode));
+    expect(p1 == p3, isFalse);
+  });
 }
