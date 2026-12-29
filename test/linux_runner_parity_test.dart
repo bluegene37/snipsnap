@@ -478,7 +478,9 @@ void main() {
           'linux_video_player.cc',
         ]);
 
-        expect(src, contains('FL_TYPE_PIXEL_BUFFER_TEXTURE'));
+        // Gene - Dec, 30, 2026: FlPixelBufferTexture exposes fl_pixel_buffer_texture_get_type() rather than FL_TYPE_PIXEL_BUFFER_TEXTURE
+        // expect(src, contains('FL_TYPE_PIXEL_BUFFER_TEXTURE'));
+        expect(src, contains('fl_pixel_buffer_texture_get_type()'));
         expect(src, contains('fl_texture_registrar_register_texture('));
         expect(
           src,

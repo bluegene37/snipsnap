@@ -410,6 +410,20 @@ extension _MainScreenLibrary on _MainScreenState {
     }
   }
 
+  // Gene - Dec, 30, 2026: retry file deletion briefly on Windows when image handles are still closing
+  Future<void> _deleteFileWithRetry(File file) async {
+    for (var attempt = 0; attempt < 8; attempt++) {
+      if (!file.existsSync()) return;
+      try {
+        await file.delete();
+        return;
+      } on FileSystemException {
+        if (attempt == 7) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 25 * (attempt + 1)));
+      }
+    }
+  }
+
   Future<void> _removeCaptureFromStateAndDisk(CaptureItem item) async {
     // Gene - Dec, 26, 2026: dismiss any active quick-access card when removing a capture
     unawaited(_quickAccessOverlayService.dismissCard(item.id));
@@ -486,16 +500,24 @@ extension _MainScreenLibrary on _MainScreenState {
         await _captureService.releaseVideoPlayersForPath(
           VideoStudioStorage.webcamPathForVideo(item.filePath),
         );
+      } else {
+        // Gene - Dec, 30, 2026: evict cached FileImage/ResizeImage before deleting on Windows
+        await evictImageFileFromCaches(item.filePath);
       }
-      final file = File(item.filePath);
-      if (file.existsSync()) {
-        await file.delete();
-      }
+      // Gene - Dec, 30, 2026: retry file deletion briefly on Windows when image handles are closing
+      // final file = File(item.filePath);
+      // if (file.existsSync()) {
+      //   await file.delete();
+      // }
+      // if (item.thumbnailPath != null) {
+      //   final thumb = File(item.thumbnailPath!);
+      //   if (thumb.existsSync()) {
+      //     await thumb.delete();
+      //   }
+      // }
+      await _deleteFileWithRetry(File(item.filePath));
       if (item.thumbnailPath != null) {
-        final thumb = File(item.thumbnailPath!);
-        if (thumb.existsSync()) {
-          await thumb.delete();
-        }
+        await _deleteFileWithRetry(File(item.thumbnailPath!));
       }
       if (item.isVideo) {
         // Gene - Dec, 26, 2026: delete studio sidecar files alongside deleted video capture

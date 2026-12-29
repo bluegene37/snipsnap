@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
+// Gene - Dec, 30, 2026: use path.join so Windows temp paths keep native separators
+import 'package:path/path.dart' as p;
 import 'package:snipsnap/database/app_database.dart';
 import 'package:snipsnap/models/capture_item.dart';
 import 'package:snipsnap/services/batch_export_service.dart';
@@ -117,14 +119,16 @@ _bootMainScreenWithCaptures(
   final db = AppDatabase(NativeDatabase.memory());
   DatabaseService.db = db;
 
-  final capturesDir = Directory('${dir.path}/SnipSnap/Captures')
+  // final capturesDir = Directory('${dir.path}/SnipSnap/Captures')
+  final capturesDir = Directory(p.join(dir.path, 'SnipSnap', 'Captures'))
     ..createSync(recursive: true);
 
   final captures = <CaptureItem>[];
   for (final spec in specs) {
     final image = img.Image(width: 800, height: 600);
     img.fill(image, color: img.ColorRgb8(236, 240, 245));
-    final path = '${capturesDir.path}/${spec.id}.png';
+    // final path = '${capturesDir.path}/${spec.id}.png';
+    final path = p.join(capturesDir.path, '${spec.id}.png');
     File(path).writeAsBytesSync(img.encodePng(image));
 
     captures.add(

@@ -91,9 +91,32 @@ class VideoStudioStorage {
       if (!await sidecarFile.parent.exists()) {
         await sidecarFile.parent.create(recursive: true);
       }
+      // Gene - Dec, 30, 2026: retry rename when Windows holds a brief read lock on the sidecar, then fall back to direct write
+      // final tmpFile = File('$sidecarPath.tmp');
+      // await tmpFile.writeAsString(jsonEncode(config.toJson()), flush: true);
+      // await tmpFile.rename(sidecarPath);
+      final payload = jsonEncode(config.toJson());
       final tmpFile = File('$sidecarPath.tmp');
-      await tmpFile.writeAsString(jsonEncode(config.toJson()), flush: true);
-      await tmpFile.rename(sidecarPath);
+      await tmpFile.writeAsString(payload, flush: true);
+      for (var attempt = 0; attempt < 5; attempt++) {
+        try {
+          await tmpFile.rename(sidecarPath);
+          return;
+        } on FileSystemException {
+          if (attempt == 4) {
+            await sidecarFile.writeAsString(payload, flush: true);
+            try {
+              if (await tmpFile.exists()) {
+                await tmpFile.delete();
+              }
+            } catch (_) {}
+            return;
+          }
+          await Future<void>.delayed(
+            Duration(milliseconds: 15 * (attempt + 1)),
+          );
+        }
+      }
     });
     _pendingSaves[sidecarPath] = next;
     return next.whenComplete(() {

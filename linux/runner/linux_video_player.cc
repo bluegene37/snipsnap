@@ -69,6 +69,9 @@ struct PlayerState {
   std::thread worker;
 };
 
+// Gene - Dec, 30, 2026: define SNIPSNAP_TYPE_VIDEO_TEXTURE and use fl_pixel_buffer_texture_get_type() for GLib registration
+#define SNIPSNAP_TYPE_VIDEO_TEXTURE (snipsnap_video_texture_get_type())
+
 G_DECLARE_FINAL_TYPE(SnipSnapVideoTexture,
                      snipsnap_video_texture,
                      SNIPSNAP,
@@ -80,9 +83,12 @@ struct _SnipSnapVideoTexture {
   std::shared_ptr<PlayerState>* state_holder;
 };
 
+// G_DEFINE_TYPE(SnipSnapVideoTexture,
+//               snipsnap_video_texture,
+//               FL_TYPE_PIXEL_BUFFER_TEXTURE)
 G_DEFINE_TYPE(SnipSnapVideoTexture,
               snipsnap_video_texture,
-              FL_TYPE_PIXEL_BUFFER_TEXTURE)
+              fl_pixel_buffer_texture_get_type())
 
 namespace {
 
