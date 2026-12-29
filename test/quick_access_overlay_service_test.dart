@@ -25,6 +25,8 @@ void main() {
 
     CaptureService.debugIsMacOSOverride = true;
     CaptureService.debugIsWindowsOverride = false;
+    // Gene - Dec, 29, 2026: force Linux override off in mock channel tests on Ubuntu runners
+    CaptureService.debugIsLinuxOverride = false;
     CaptureService.clearCallbacks();
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -46,6 +48,8 @@ void main() {
   tearDown(() async {
     CaptureService.debugIsMacOSOverride = null;
     CaptureService.debugIsWindowsOverride = null;
+    // Gene - Dec, 29, 2026: reset Linux override between tests
+    CaptureService.debugIsLinuxOverride = null;
     CaptureService.clearCallbacks();
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -203,6 +207,8 @@ void main() {
 
         CaptureService.debugIsMacOSOverride = false;
         CaptureService.debugIsWindowsOverride = false;
+        // Gene - Dec, 29, 2026: gate off Linux too when testing unsupported OS fallback
+        CaptureService.debugIsLinuxOverride = false;
         methodCalls.clear();
         expect(await service.isMainWindowFrontmost(), isTrue);
         expect(methodCalls, isEmpty);
@@ -274,6 +280,8 @@ void main() {
 
         CaptureService.debugIsMacOSOverride = false;
         CaptureService.debugIsWindowsOverride = false;
+        // Gene - Dec, 29, 2026: gate off Linux too when testing unsupported OS behavior
+        CaptureService.debugIsLinuxOverride = false;
         methodCalls.clear();
         expect(
           await service.showQuickAccessOverlay(

@@ -5,6 +5,8 @@ import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+// Gene - Dec, 29, 2026: use path.join so Windows paths match native separators
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:snipsnap/database/app_database.dart';
 import 'package:snipsnap/models/capture_item.dart';
@@ -125,6 +127,8 @@ Future<_Harness> _bootMainScreenWithVideos(
   SharedPreferences.setMockInitialValues(initialPrefs);
   CaptureService.debugIsMacOSOverride = !simulateWindows;
   CaptureService.debugIsWindowsOverride = simulateWindows;
+  // Gene - Dec, 29, 2026: disable Linux override so channel handlers run on Ubuntu CI
+  CaptureService.debugIsLinuxOverride = false;
   CaptureService.clearCallbacks();
   CaptureService.resetScreenCapturePromptForTesting();
 
@@ -196,12 +200,14 @@ Future<_Harness> _bootMainScreenWithVideos(
   final db = AppDatabase(NativeDatabase.memory());
   DatabaseService.db = db;
 
-  final capturesDir = Directory('${dir.path}/SnipSnap/Captures')
+  // final capturesDir = Directory('${dir.path}/SnipSnap/Captures')
+  final capturesDir = Directory(p.join(dir.path, 'SnipSnap', 'Captures'))
     ..createSync(recursive: true);
 
   final captures = <CaptureItem>[];
   for (final spec in specs) {
-    final path = '${capturesDir.path}/${spec.id}.mp4';
+    // final path = '${capturesDir.path}/${spec.id}.mp4';
+    final path = p.join(capturesDir.path, '${spec.id}.mp4');
     File(path).writeAsBytesSync(const <int>[0, 0, 0, 24, 102, 116, 121, 112]);
     if (spec.webcamBytes != null) {
       File(
@@ -282,6 +288,8 @@ void main() {
   tearDown(() {
     CaptureService.debugIsMacOSOverride = null;
     CaptureService.debugIsWindowsOverride = null;
+    // Gene - Dec, 29, 2026: reset Linux override between tests
+    CaptureService.debugIsLinuxOverride = null;
     CaptureService.clearCallbacks();
     StorageService.debugSaveFileOverride = null;
     ClipboardService.debugCopyImageBytesOverride = null;
@@ -439,7 +447,8 @@ void main() {
       await _withStrictFlutterErrors(capturedErrors, () async {
         final app = await _bootMainScreenWithVideos(tester, capturedErrors);
         try {
-          final recordedPath = '${app.capturesDir.path}/rec_cam_only.mp4';
+          // final recordedPath = '${app.capturesDir.path}/rec_cam_only.mp4';
+          final recordedPath = p.join(app.capturesDir.path, 'rec_cam_only.mp4');
           final webcamPath = VideoStudioStorage.webcamPathForVideo(
             recordedPath,
           );
@@ -852,7 +861,8 @@ void main() {
           final savedTargets = <String>[];
           StorageService.debugSaveFileOverride =
               ({required fileName, required bytes, dialogTitle}) async {
-                final out = '${app.dir.path}/$fileName';
+                // final out = '${app.dir.path}/$fileName';
+                final out = p.join(app.dir.path, fileName);
                 savedTargets.add(out);
                 return Uri.file(out);
               };

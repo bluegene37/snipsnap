@@ -405,12 +405,20 @@ void main() {
               return null;
             });
         addTearDown(() {
+          // Gene - Dec, 29, 2026: reset OS overrides after MethodChannel test
+          CaptureService.debugIsMacOSOverride = null;
+          CaptureService.debugIsWindowsOverride = null;
+          CaptureService.debugIsLinuxOverride = null;
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
               .setMockMethodCallHandler(channel, null);
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
               .setMockMethodCallHandler(pathChannel, null);
         });
 
+        // Gene - Dec, 29, 2026: route through MethodChannel instead of LinuxMediaService when running on Ubuntu CI
+        CaptureService.debugIsMacOSOverride = true;
+        CaptureService.debugIsWindowsOverride = false;
+        CaptureService.debugIsLinuxOverride = false;
         final failedMessages = <String?>[];
         final realService = CaptureService();
         final realController = ScreenRecordingController(

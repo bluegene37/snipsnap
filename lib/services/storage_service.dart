@@ -525,6 +525,11 @@ class StorageService {
   }) async {
     final adopted = <CaptureItem>[];
     try {
+      // Gene - Dec, 29, 2026: normalize paths before lookup so mixed slashes on Windows don't re-adopt existing files
+      final normalizedKnownPaths = knownPaths.map(p.normalize).toSet();
+      final normalizedKnownThumbnails = knownThumbnails
+          .map(p.normalize)
+          .toSet();
       final docsDir = await getApplicationDocumentsDirectory();
       final snapDir = Directory(p.join(docsDir.path, 'SnipSnap', 'Captures'));
       if (!await snapDir.exists()) return adopted;
@@ -550,12 +555,19 @@ class StorageService {
                 lowerPath.endsWith('.jpeg') ||
                 lowerPath.endsWith('.mp4'))) {
           final baseName = p.basename(f.path);
+          final normalizedPath = p.normalize(f.path);
+          // if (baseName.startsWith('.') ||
+          //     baseName.startsWith('rec_thumb_') ||
+          //     knownThumbnails.contains(f.path)) {
+          //   continue;
+          // }
+          // if (!knownPaths.contains(f.path)) {
           if (baseName.startsWith('.') ||
               baseName.startsWith('rec_thumb_') ||
-              knownThumbnails.contains(f.path)) {
+              normalizedKnownThumbnails.contains(normalizedPath)) {
             continue;
           }
-          if (!knownPaths.contains(f.path)) {
+          if (!normalizedKnownPaths.contains(normalizedPath)) {
             // final isVideo = f.path.endsWith('.mp4');
             final isVideo = lowerPath.endsWith('.mp4');
             if (isVideo && !await _isFinalizedMp4File(f)) {

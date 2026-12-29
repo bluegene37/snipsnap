@@ -781,7 +781,9 @@ extension _MainScreenCapture on _MainScreenState {
       return;
     }
     // Gene - Dec, 02, 2026: Inform Linux users cleanly instead of falling through to a still screenshot, and handle Record->Snip->Scroll transitions without stranding the hidden main window.
-    if (Platform.isLinux) {
+    // Gene - Dec, 29, 2026: check CaptureService.isLinuxPlatform so OS test overrides work on Linux runners
+    // if (Platform.isLinux) {
+    if (CaptureService.isLinuxPlatform) {
       if (mounted) {
         _showToast(
           'Screen recording is currently available on macOS and Windows.',
@@ -843,14 +845,15 @@ extension _MainScreenCapture on _MainScreenState {
   // Gene - Nov, 24, 2026: Guard against overlapping captures in _handleRecordFullScreen.
   // Gene - Dec, 02, 2026: Show clear platform availability message on Linux.
   Future<void> _handleRecordFullScreen() async {
-    if (Platform.isLinux) {
-      if (mounted) {
-        _showToast(
-          'Screen recording is currently available on macOS and Windows.',
-        );
-      }
-      return;
-    }
+    // Gene - Dec, 29, 2026: allow full-screen recording on Linux via LinuxMediaService and respect test OS overrides
+    // if (Platform.isLinux) {
+    //   if (mounted) {
+    //     _showToast(
+    //       'Screen recording is currently available on macOS and Windows.',
+    //     );
+    //   }
+    //   return;
+    // }
     if (_recordingController.isRecording) {
       await _recordingController.stopRecording();
       return;

@@ -526,8 +526,15 @@ extension _MainScreenExport on _MainScreenState {
       _showToast('Video recordings cannot be pinned.');
       return;
     }
-    if (!(Platform.isMacOS || Platform.isWindows)) {
-      _showToast('Pin to Screen is available on macOS and Windows.');
+    // Gene - Dec, 29, 2026: include Linux pin support and respect test OS overrides
+    // if (!(Platform.isMacOS || Platform.isWindows)) {
+    //   _showToast('Pin to Screen is available on macOS and Windows.');
+    //   return;
+    // }
+    if (!(CaptureService.isMacOSPlatform ||
+        CaptureService.isWindowsPlatform ||
+        CaptureService.isLinuxPlatform)) {
+      _showToast('Pin to Screen is available on macOS, Windows, and Linux.');
       return;
     }
 

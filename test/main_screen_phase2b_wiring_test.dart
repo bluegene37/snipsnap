@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
+// Gene - Dec, 29, 2026: use path.join so Windows paths keep native separators
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:snipsnap/database/app_database.dart';
 import 'package:snipsnap/models/capture_item.dart';
@@ -124,6 +126,8 @@ Future<_Harness> _bootMainScreen(
   SharedPreferences.setMockInitialValues(initialPrefs);
   CaptureService.debugIsMacOSOverride = true;
   CaptureService.debugIsWindowsOverride = false;
+  // Gene - Dec, 29, 2026: disable Linux override so channel handlers run on Ubuntu CI
+  CaptureService.debugIsLinuxOverride = false;
   CaptureService.clearCallbacks();
   CaptureService.resetScreenCapturePromptForTesting();
 
@@ -180,13 +184,15 @@ Future<_Harness> _bootMainScreen(
   final db = AppDatabase(NativeDatabase.memory());
   DatabaseService.db = db;
 
-  final capturesDir = Directory('${dir.path}/SnipSnap/Captures')
+  // final capturesDir = Directory('${dir.path}/SnipSnap/Captures')
+  final capturesDir = Directory(p.join(dir.path, 'SnipSnap', 'Captures'))
     ..createSync(recursive: true);
 
   final pngBytes = _encodeTestPng(width: 800, height: 600);
   final captures = <CaptureItem>[];
   for (final spec in specs) {
-    final path = '${capturesDir.path}/${spec.id}.png';
+    // final path = '${capturesDir.path}/${spec.id}.png';
+    final path = p.join(capturesDir.path, '${spec.id}.png');
     File(path).writeAsBytesSync(pngBytes);
     captures.add(
       CaptureItem(
@@ -261,6 +267,8 @@ void main() {
   tearDown(() {
     CaptureService.debugIsMacOSOverride = null;
     CaptureService.debugIsWindowsOverride = null;
+    // Gene - Dec, 29, 2026: reset Linux override between tests
+    CaptureService.debugIsLinuxOverride = null;
     CaptureService.clearCallbacks();
     ClipboardService.debugCopyImageBytesOverride = null;
 

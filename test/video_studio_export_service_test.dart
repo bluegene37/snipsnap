@@ -24,12 +24,16 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('snipsnap_studio_export_');
     CaptureService.debugIsMacOSOverride = true;
     CaptureService.debugIsWindowsOverride = false;
+    // Gene - Dec, 29, 2026: keep Linux override off in mock channel tests
+    CaptureService.debugIsLinuxOverride = false;
     CaptureService.clearCallbacks();
   });
 
   tearDown(() async {
     CaptureService.debugIsMacOSOverride = null;
     CaptureService.debugIsWindowsOverride = null;
+    // Gene - Dec, 29, 2026: reset Linux override between tests
+    CaptureService.debugIsLinuxOverride = null;
     CaptureService.clearCallbacks();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(captureChannel, null);
@@ -550,6 +554,7 @@ void main() {
         methodCalls.clear();
         CaptureService.debugIsMacOSOverride = false;
         CaptureService.debugIsWindowsOverride = false;
+        CaptureService.debugIsLinuxOverride = false;
         await service.cancelExport();
         expect(methodCalls, isEmpty);
 
@@ -653,6 +658,7 @@ void main() {
         // Unsupported platforms return empty devices and true for permission helpers.
         CaptureService.debugIsMacOSOverride = false;
         CaptureService.debugIsWindowsOverride = false;
+        CaptureService.debugIsLinuxOverride = false;
         expect(await captureService.listVideoInputDevices(), isEmpty);
         expect(await captureService.cameraAuthorized(), isTrue);
         expect(await captureService.requestCameraAccess(), isTrue);

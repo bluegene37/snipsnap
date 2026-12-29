@@ -161,6 +161,23 @@ Future<void> _sendChord(
   await tester.pumpAndSettle();
 }
 
+// Gene - Dec, 29, 2026: unmount widget tree and clear imageCache before deleting temp dir on Windows
+Future<void> _disposeAndDeleteDir(WidgetTester tester, Directory dir) async {
+  await tester.pumpWidget(const SizedBox());
+  imageCache.clear();
+  imageCache.clearLiveImages();
+  for (var attempt = 0; attempt < 10; attempt++) {
+    try {
+      if (dir.existsSync()) {
+        dir.deleteSync(recursive: true);
+      }
+      return;
+    } on FileSystemException {
+      sleep(const Duration(milliseconds: 50));
+    }
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -172,7 +189,8 @@ void main() {
 
     const imageSize = Size(800, 600);
     final h = await _pumpMultiCanvas(tester, seed: const [], dimOpacity: 0.75);
-    addTearDown(() => h.dir.deleteSync(recursive: true));
+    // addTearDown(() => h.dir.deleteSync(recursive: true));
+    addTearDown(() => _disposeAndDeleteDir(tester, h.dir));
 
     await tester.sendKeyDownEvent(LogicalKeyboardKey.keyO);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.keyO);
@@ -206,7 +224,8 @@ void main() {
         seed: const [],
         magnification: 3.0,
       );
-      addTearDown(() => h.dir.deleteSync(recursive: true));
+      // addTearDown(() => h.dir.deleteSync(recursive: true));
+      addTearDown(() => _disposeAndDeleteDir(tester, h.dir));
 
       await tester.sendKeyDownEvent(LogicalKeyboardKey.keyZ);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.keyZ);
@@ -284,7 +303,8 @@ void main() {
     );
 
     final h = await _pumpMultiCanvas(tester, seed: [hidden, locked]);
-    addTearDown(() => h.dir.deleteSync(recursive: true));
+    // addTearDown(() => h.dir.deleteSync(recursive: true));
+    addTearDown(() => _disposeAndDeleteDir(tester, h.dir));
 
     // Tap hidden shape.
     await tester.tapAt(
@@ -347,7 +367,8 @@ void main() {
       );
 
       final h = await _pumpMultiCanvas(tester, seed: [s1, s2]);
-      addTearDown(() => h.dir.deleteSync(recursive: true));
+      // addTearDown(() => h.dir.deleteSync(recursive: true));
+      addTearDown(() => _disposeAndDeleteDir(tester, h.dir));
 
       await tester.tapAt(
         _imageToGlobal(const Offset(150, 150), imageSize, h.box),
@@ -441,7 +462,8 @@ void main() {
       );
 
       final h = await _pumpMultiCanvas(tester, seed: [s1, s2, s3]);
-      addTearDown(() => h.dir.deleteSync(recursive: true));
+      // addTearDown(() => h.dir.deleteSync(recursive: true));
+      addTearDown(() => _disposeAndDeleteDir(tester, h.dir));
 
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       await _dragGlobal(
@@ -513,7 +535,8 @@ void main() {
         tester,
         seed: [s1, s2, sHidden, sLocked],
       );
-      addTearDown(() => h.dir.deleteSync(recursive: true));
+      // addTearDown(() => h.dir.deleteSync(recursive: true));
+      addTearDown(() => _disposeAndDeleteDir(tester, h.dir));
 
       await _sendChord(
         tester,
@@ -542,7 +565,8 @@ void main() {
       );
 
       final h1 = await _pumpMultiCanvas(tester, seed: [box1]);
-      addTearDown(() => h1.dir.deleteSync(recursive: true));
+      // addTearDown(() => h1.dir.deleteSync(recursive: true));
+      addTearDown(() => _disposeAndDeleteDir(tester, h1.dir));
 
       // Drag center (150, 300) by +247 px so raw center is 397 (within 6px of 400).
       await _dragGlobal(
@@ -567,7 +591,8 @@ void main() {
         endPoint: const Offset(200, 200),
       );
       final h2 = await _pumpMultiCanvas(tester, seed: [box2]);
-      addTearDown(() => h2.dir.deleteSync(recursive: true));
+      // addTearDown(() => h2.dir.deleteSync(recursive: true));
+      addTearDown(() => _disposeAndDeleteDir(tester, h2.dir));
 
       await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
       await _dragGlobal(
@@ -595,7 +620,8 @@ void main() {
 
       const imageSize = Size(800, 600);
       final dir = Directory.systemTemp.createTempSync('snipsnap_single_parent');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      // addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => _disposeAndDeleteDir(tester, dir));
       final imagePath = '${dir.path}/capture.png';
       final image = img.Image(width: 800, height: 600);
       img.fill(image, color: img.ColorRgb8(240, 240, 240));
@@ -744,7 +770,8 @@ void main() {
           });
         },
       );
-      addTearDown(() => h.dir.deleteSync(recursive: true));
+      // addTearDown(() => h.dir.deleteSync(recursive: true));
+      addTearDown(() => _disposeAndDeleteDir(tester, h.dir));
 
       await tester.tapAt(
         _imageToGlobal(const Offset(150, 150), imageSize, h.box),

@@ -133,6 +133,8 @@ void main() {
     CaptureService.debugIsWindowsOverride = null;
     // Gene - Dec, 20, 2026: reset macOS platform override between tests
     CaptureService.debugIsMacOSOverride = null;
+    // Gene - Dec, 29, 2026: reset Linux platform override between tests
+    CaptureService.debugIsLinuxOverride = null;
     CaptureService.resetNativeCallbacksForTesting();
     StorageService.debugSaveFileOverride = null;
 
@@ -1050,57 +1052,60 @@ void main() {
     );
 
     // Gene - Dec, 20, 2026: verify Floating Screen Pin channel calls and native source guards
-    test(
-      'CaptureService.pinImageToScreen and closeAllPins gate by OS',
-      () async {
-        const channel = MethodChannel('snipsnap/capture');
-        final calls = <MethodCall>[];
+    test('CaptureService.pinImageToScreen and closeAllPins gate by OS', () async {
+      const channel = MethodChannel('snipsnap/capture');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            if (call.method == 'pinImage') return 'pin_1';
+            if (call.method == 'closeAllPins') return 2;
+            return null;
+          });
+      addTearDown(() {
+        CaptureService.debugIsWindowsOverride = null;
+        CaptureService.debugIsMacOSOverride = null;
+        // Gene - Dec, 29, 2026: reset Linux override after pin gate test
+        CaptureService.debugIsLinuxOverride = null;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(channel, (call) async {
-              calls.add(call);
-              if (call.method == 'pinImage') return 'pin_1';
-              if (call.method == 'closeAllPins') return 2;
-              return null;
-            });
-        addTearDown(() {
-          CaptureService.debugIsWindowsOverride = null;
-          CaptureService.debugIsMacOSOverride = null;
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-              .setMockMethodCallHandler(channel, null);
-        });
+            .setMockMethodCallHandler(channel, null);
+      });
 
-        final service = CaptureService();
-        final bytes = Uint8List.fromList(<int>[137, 80, 78, 71]);
+      final service = CaptureService();
+      final bytes = Uint8List.fromList(<int>[137, 80, 78, 71]);
 
-        CaptureService.debugIsWindowsOverride = true;
-        CaptureService.debugIsMacOSOverride = false;
-        expect(
-          await service.pinImageToScreen(pngBytes: bytes, title: 'Ref'),
-          'pin_1',
-        );
-        expect(await service.closeAllPins(), 2);
-        expect(calls.length, 2);
-        expect(calls[0].method, 'pinImage');
-        final args = calls[0].arguments as Map<Object?, Object?>;
-        expect(args['title'], 'Ref');
-        expect(args['bytes'], bytes);
-        expect(calls[1].method, 'closeAllPins');
+      CaptureService.debugIsWindowsOverride = true;
+      CaptureService.debugIsMacOSOverride = false;
+      CaptureService.debugIsLinuxOverride = false;
+      expect(
+        await service.pinImageToScreen(pngBytes: bytes, title: 'Ref'),
+        'pin_1',
+      );
+      expect(await service.closeAllPins(), 2);
+      expect(calls.length, 2);
+      expect(calls[0].method, 'pinImage');
+      final args = calls[0].arguments as Map<Object?, Object?>;
+      expect(args['title'], 'Ref');
+      expect(args['bytes'], bytes);
+      expect(calls[1].method, 'closeAllPins');
 
-        calls.clear();
-        CaptureService.debugIsWindowsOverride = false;
-        CaptureService.debugIsMacOSOverride = true;
-        expect(await service.pinImageToScreen(pngBytes: bytes), 'pin_1');
-        expect(await service.closeAllPins(), 2);
-        expect(calls.length, 2);
+      calls.clear();
+      CaptureService.debugIsWindowsOverride = false;
+      CaptureService.debugIsMacOSOverride = true;
+      CaptureService.debugIsLinuxOverride = false;
+      expect(await service.pinImageToScreen(pngBytes: bytes), 'pin_1');
+      expect(await service.closeAllPins(), 2);
+      expect(calls.length, 2);
 
-        calls.clear();
-        CaptureService.debugIsWindowsOverride = false;
-        CaptureService.debugIsMacOSOverride = false;
-        expect(await service.pinImageToScreen(pngBytes: bytes), isNull);
-        expect(await service.closeAllPins(), 0);
-        expect(calls, isEmpty);
-      },
-    );
+      calls.clear();
+      CaptureService.debugIsWindowsOverride = false;
+      CaptureService.debugIsMacOSOverride = false;
+      // Gene - Dec, 29, 2026: Linux now supports native pinImage/closeAllPins, so disable all three OS overrides for the unsupported check
+      CaptureService.debugIsLinuxOverride = false;
+      expect(await service.pinImageToScreen(pngBytes: bytes), isNull);
+      expect(await service.closeAllPins(), 0);
+      expect(calls, isEmpty);
+    });
 
     test('Windows and macOS runners wire floating pin window implementations', () {
       final root = findRepoRoot();

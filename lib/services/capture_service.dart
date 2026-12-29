@@ -213,6 +213,11 @@ class CaptureService {
   static bool get _isLinux =>
       debugIsLinuxOverride ?? (Platform.isLinux && !_isMacOS && !_isWindows);
 
+  // Gene - Dec, 29, 2026: expose OS checks so UI handlers respect test overrides
+  static bool get isWindowsPlatform => _isWindows;
+  static bool get isMacOSPlatform => _isMacOS;
+  static bool get isLinuxPlatform => _isLinux;
+
   static final LinuxMediaService _defaultLinuxMediaService = LinuxMediaService(
     onRecordingStopped: (info) => _onRecordingStopped?.call(info),
     onRecordingCancelled: () => _onRecordingCancelled?.call(),
