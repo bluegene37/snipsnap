@@ -680,36 +680,81 @@ class _CaptureHistoryDialogState extends State<CaptureHistoryDialog> {
     );
     if (confirmed != true || !mounted) return;
 
-    setState(() => _isBatchBusy = true);
-    final deletedIds = <String>{};
+    // Gene - Dec, 30, 2026: unmount deleted cards before disk deletion so Windows releases open image handles
+    // setState(() => _isBatchBusy = true);
+    // final deletedIds = <String>{};
+    // try {
+    //   if (widget.onBatchDelete != null) {
+    //     await widget.onBatchDelete!(selectedItems);
+    //     deletedIds.addAll(selectedItems.map((i) => i.id));
+    //   } else {
+    //     for (final item in selectedItems) {
+    //       await widget.onDeleteItem(item);
+    //       deletedIds.add(item.id);
+    //     }
+    //   }
+    // } catch (e) {
+    //   debugPrint('SnipSnap batch delete error: $e');
+    // } finally {
+    //   if (mounted) {
+    //     setState(() {
+    //       _isBatchBusy = false;
+    //       if (deletedIds.isNotEmpty) {
+    //         _items.removeWhere((c) => deletedIds.contains(c.id));
+    //         _selectedIds.removeAll(deletedIds);
+    //         for (final id in deletedIds) {
+    //           _ocrSnippets.remove(id);
+    //         }
+    //         if (_selectedIds.isEmpty) {
+    //           _isSelecting = false;
+    //         }
+    //       }
+    //     });
+    //     if (deletedIds.isNotEmpty) {
+    //       unawaited(_loadAvailableTags());
+    //     }
+    //   }
+    // }
+    final targetIds = selectedItems.map((i) => i.id).toSet();
+    final previousItems = List<CaptureItem>.of(_items);
+    final previousSnippets = Map<String, String?>.of(_ocrSnippets);
+    setState(() {
+      _isBatchBusy = true;
+      _items.removeWhere((c) => targetIds.contains(c.id));
+      _selectedIds.removeAll(targetIds);
+      for (final id in targetIds) {
+        _ocrSnippets.remove(id);
+      }
+      if (_selectedIds.isEmpty) {
+        _isSelecting = false;
+      }
+    });
+    var deleteFailed = false;
     try {
       if (widget.onBatchDelete != null) {
         await widget.onBatchDelete!(selectedItems);
-        deletedIds.addAll(selectedItems.map((i) => i.id));
       } else {
         for (final item in selectedItems) {
           await widget.onDeleteItem(item);
-          deletedIds.add(item.id);
         }
       }
     } catch (e) {
+      deleteFailed = true;
       debugPrint('SnipSnap batch delete error: $e');
     } finally {
       if (mounted) {
         setState(() {
           _isBatchBusy = false;
-          if (deletedIds.isNotEmpty) {
-            _items.removeWhere((c) => deletedIds.contains(c.id));
-            _selectedIds.removeAll(deletedIds);
-            for (final id in deletedIds) {
-              _ocrSnippets.remove(id);
-            }
-            if (_selectedIds.isEmpty) {
-              _isSelecting = false;
-            }
+          if (deleteFailed) {
+            _items
+              ..clear()
+              ..addAll(previousItems);
+            _ocrSnippets
+              ..clear()
+              ..addAll(previousSnippets);
           }
         });
-        if (deletedIds.isNotEmpty) {
+        if (!deleteFailed && targetIds.isNotEmpty) {
           unawaited(_loadAvailableTags());
         }
       }

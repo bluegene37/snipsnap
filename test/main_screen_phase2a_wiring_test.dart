@@ -375,7 +375,9 @@ void main() {
                 break;
               }
               await Future<void>.delayed(const Duration(milliseconds: 50));
-              await tester.pump();
+              // Gene - Dec, 30, 2026: advance fake clock so Windows file-delete retry timers complete
+              // await tester.pump();
+              await tester.pump(const Duration(milliseconds: 50));
             }
           });
           await _settle(tester, capturedErrors);
@@ -610,7 +612,9 @@ void main() {
                 break;
               }
               await Future<void>.delayed(const Duration(milliseconds: 50));
-              await tester.pump();
+              // Gene - Dec, 30, 2026: advance fake clock so Windows file-delete retry timers complete
+              // await tester.pump();
+              await tester.pump(const Duration(milliseconds: 50));
             }
           });
           await _settle(tester, capturedErrors);

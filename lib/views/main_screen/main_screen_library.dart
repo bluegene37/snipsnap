@@ -410,7 +410,19 @@ extension _MainScreenLibrary on _MainScreenState {
     }
   }
 
-  // Gene - Dec, 30, 2026: retry file deletion briefly on Windows when image handles are still closing
+  // Gene - Dec, 30, 2026: retry file deletion briefly on Windows and clear live image cache if a handle is still held
+  // Future<void> _deleteFileWithRetry(File file) async {
+  //   for (var attempt = 0; attempt < 8; attempt++) {
+  //     if (!file.existsSync()) return;
+  //     try {
+  //       await file.delete();
+  //       return;
+  //     } on FileSystemException {
+  //       if (attempt == 7) rethrow;
+  //       await Future<void>.delayed(Duration(milliseconds: 25 * (attempt + 1)));
+  //     }
+  //   }
+  // }
   Future<void> _deleteFileWithRetry(File file) async {
     for (var attempt = 0; attempt < 8; attempt++) {
       if (!file.existsSync()) return;
@@ -419,6 +431,7 @@ extension _MainScreenLibrary on _MainScreenState {
         return;
       } on FileSystemException {
         if (attempt == 7) rethrow;
+        imageCache.clearLiveImages();
         await Future<void>.delayed(Duration(milliseconds: 25 * (attempt + 1)));
       }
     }
@@ -501,8 +514,11 @@ extension _MainScreenLibrary on _MainScreenState {
           VideoStudioStorage.webcamPathForVideo(item.filePath),
         );
       } else {
-        // Gene - Dec, 30, 2026: evict cached FileImage/ResizeImage before deleting on Windows
+        // Gene - Dec, 30, 2026: evict cached image and thumbnail entries before deleting on Windows
         await evictImageFileFromCaches(item.filePath);
+        if (item.thumbnailPath != null) {
+          await evictImageFileFromCaches(item.thumbnailPath!);
+        }
       }
       // Gene - Dec, 30, 2026: retry file deletion briefly on Windows when image handles are closing
       // final file = File(item.filePath);
